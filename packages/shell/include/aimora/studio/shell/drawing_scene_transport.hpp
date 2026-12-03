@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
 
 namespace aimora::studio::shell {
@@ -13,6 +14,7 @@ struct DrawingSceneDecodeResult final {
     std::shared_ptr<const canvas::RetainedScene> scene;
     QHash<quint64, QString> ownerIds;
     QHash<quint64, QString> memberIds;
+    QSet<quint64> editableTextIds;
     QStringList unsupportedOwnerIds;
     QString error;
 };

@@ -80,6 +80,7 @@ class DrawingWorkspace final : public QWidget {
     void setElectricalPortSnaps(QVector<commands::SnapCandidate> ports);
     void setSemanticItemIds(QHash<quint64, QString> semanticItemIds);
     void setSemanticMemberIds(QHash<quint64, QString> semanticMemberIds);
+    void setEditableTextIds(QSet<quint64> editableTextIds);
     [[nodiscard]] bool replaceSelectionForSemanticIds(const QStringList& semanticIds,
                                                       bool includeBlockMembers = false);
     [[nodiscard]] bool beginSemanticCommand(QStringView command, QStringList semanticIds);
@@ -140,6 +141,7 @@ class DrawingWorkspace final : public QWidget {
     QVector<commands::SnapCandidate> electricalPortSnaps_;
     QHash<quint64, QString> semanticItemIds_;
     QHash<quint64, QString> semanticMemberIds_;
+    QSet<quint64> editableTextIds_;
     QStringList commandSemanticIds_;
     CanonicalEditHandler canonicalEditHandler_;
     InspectionSelectionHandler inspectionSelectionHandler_;

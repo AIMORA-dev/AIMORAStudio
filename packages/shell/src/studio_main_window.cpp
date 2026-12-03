@@ -622,6 +622,7 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
     activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setSemanticItemIds(std::move(decoded.ownerIds));
     drawingWorkspace_->setSemanticMemberIds(std::move(decoded.memberIds));
+    drawingWorkspace_->setEditableTextIds(std::move(decoded.editableTextIds));
     const QString previousDisplayWarning = property("aimoraDrawingDisplayWarning").toString();
     QStringList unsupportedOwners;
     for (const auto& owner : decoded.unsupportedOwnerIds) {

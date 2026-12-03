@@ -36,6 +36,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextEdit>
 #include <QTimer>
 #include <QTransform>
 #include <QTreeWidget>
@@ -3921,7 +3922,10 @@ class JuliaDraftingIntegrationTests final : public QObject {
         window.bindProjectService(service.client());
         QSignalSpy responses{service.client(), &ServiceClient::responseReceived};
         QStringList errors;
-        QStringList answers{QStringLiteral("Feeder A"), QStringLiteral("Feeder B")};
+        const QString engineeringText = QStringLiteral("馈线 β\nCurrent \\(I_{\\alpha}\\)");
+        QStringList answers{QStringLiteral("Feeder A"), engineeringText};
+        bool cancelNextTextEdit = false;
+        int verifiedLivePreviews = 0;
         int typographyDialogs = 0;
         QTimer dialogs;
         connect(&dialogs, &QTimer::timeout, &window, [&]() {
@@ -3931,11 +3935,39 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 service.stop();
             } else if (auto* prompt =
                            qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
-                if (answers.isEmpty()) {
+                if (cancelNextTextEdit) {
+                    cancelNextTextEdit = false;
+                    prompt->reject();
+                } else if (answers.isEmpty()) {
                     errors.append(QStringLiteral("Unexpected text prompt"));
                     prompt->reject();
                 } else {
-                    prompt->setTextValue(answers.takeFirst());
+                    const QString answer = answers.takeFirst();
+                    if (answer == engineeringText) {
+                        auto* preview =
+                            prompt->findChild<QTextEdit*>(QStringLiteral("draftingTextPreview"));
+                        auto* accept = prompt->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+                        if (prompt->textValue() != QStringLiteral("Feeder A") || preview == nullptr) {
+                            errors.append(QStringLiteral("Missing source or live preview"));
+                            prompt->reject();
+                            return;
+                        }
+                        prompt->setTextValue(QStringLiteral("Invalid \\(\\input\\)"));
+                        if (accept->isEnabled()) {
+                            errors.append(QStringLiteral("Unsupported math was accepted"));
+                        }
+                        prompt->setTextValue(answer);
+                        QTextCursor script{preview->document()};
+                        script.movePosition(QTextCursor::End);
+                        if (!accept->isEnabled() ||
+                            preview->toPlainText() != QStringLiteral("馈线 β\nCurrent Iα") ||
+                            script.charFormat().verticalAlignment() != QTextCharFormat::AlignSubScript) {
+                            errors.append(QStringLiteral("Live preview did not recover and format Unicode math"));
+                        }
+                        ++verifiedLivePreviews;
+                    } else {
+                        prompt->setTextValue(answer);
+                    }
                     prompt->accept();
                 }
             } else if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -3981,10 +4013,26 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QCOMPARE(originalScene.value(QStringLiteral("items")).toArray().size(), 1);
         QCOMPARE(answers.size(), 1);
         QVERIFY(window.commandAction(QStringView{u"modify.text"})->isEnabled());
-        QVERIFY(window.drawingWorkspace()->executeCommandText(QStringView{u"selectall"}));
+        window.resize(900, 600);
+        window.show();
+        QCoreApplication::processEvents();
+        auto* workspace = window.drawingWorkspace();
+        auto* surface = workspace->interactionSurface();
+        const auto textScene = workspace->sceneSurface()->scene();
+        QCOMPARE(textScene->texts().size(), 1);
+        const QPoint textPixel = workspace->precisionViewport()
+                                     .pixelPoint(textScene->texts().front().bounds.center(),
+                                                 surface->size())
+                                     .toPoint();
+        QVERIFY(surface->rect().contains(textPixel));
         const QString beforeEdit = window.semanticRevision();
-        QVERIFY(window.drawingWorkspace()->executeCommandText(QStringView{u"ed"}));
-        QVERIFY(window.drawingWorkspace()->executeCommandText(QStringView{}));
+        const auto beforeCancelReplies = responses.size();
+        cancelNextTextEdit = true;
+        QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, textPixel);
+        QVERIFY(!cancelNextTextEdit);
+        QCOMPARE(window.semanticRevision(), beforeEdit);
+        QCOMPARE(responses.size(), beforeCancelReplies);
+        QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, textPixel);
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != beforeEdit || !errors.isEmpty(),
                                  120000);
         QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
@@ -3996,7 +4044,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
             originalScene.value(QStringLiteral("items")).toArray()[0].toObject();
         const QJsonObject editedItem =
             editedScene.value(QStringLiteral("items")).toArray()[0].toObject();
-        QCOMPARE(editedItem.value(QStringLiteral("text")).toString(), QStringLiteral("Feeder B"));
+        QCOMPARE(verifiedLivePreviews, 1);
+        QCOMPARE(editedItem.value(QStringLiteral("text")).toString(), engineeringText);
         QCOMPARE(editedItem.value(QStringLiteral("owner_id")),
                  originalItem.value(QStringLiteral("owner_id")));
         QCOMPARE(editedItem.value(QStringLiteral("points")),
@@ -4175,6 +4224,24 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
         service.stop();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 10000);
+
+        ServiceProcess freshService{configuration};
+        freshService.start();
+        QTRY_VERIFY_WITH_TIMEOUT(freshService.state() == ServiceProcess::State::Ready ||
+                                     freshService.state() == ServiceProcess::State::Failed,
+                                 120000);
+        QCOMPARE(freshService.state(), ServiceProcess::State::Ready);
+        aimora::studio::shell::StudioMainWindow freshWindow{themeController, settings};
+        freshWindow.bindProjectService(freshService.client());
+        QSignalSpy freshResponses{freshService.client(), &ServiceClient::responseReceived};
+        QVERIFY(freshWindow.openDrawingProject(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!freshWindow.semanticRevision().isEmpty(), 120000);
+        QCOMPARE(qvariant_cast<QJsonObject>(freshResponses.last().at(2))
+                     .value(QStringLiteral("drawing_scene"))
+                     .toObject(),
+                 typographyScene);
+        freshService.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(freshService.state(), ServiceProcess::State::Stopped, 10000);
     }
 
     void nativeLayerControlsPersistAndUndoThroughJulia() {

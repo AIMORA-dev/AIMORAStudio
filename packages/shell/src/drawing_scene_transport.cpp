@@ -147,7 +147,15 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                                item.contains(QStringLiteral("font_italic")))) {
             return fail(QStringLiteral("Typography requires a text display item."));
         }
+        const auto editableText = item.value(QStringLiteral("editable_text"));
+        if (!editableText.isUndefined() &&
+            (kind != QStringLiteral("text") || !editableText.isBool())) {
+            return fail(QStringLiteral("Invalid editable text metadata."));
+        }
         if (kind == QStringLiteral("text")) {
+            if (editableText.toBool()) {
+                result.editableTextIds.insert(id);
+            }
             if (points.size() != 1 || !item.value(QStringLiteral("text")).isString()) {
                 return fail(QStringLiteral("Invalid drawing text."));
             }

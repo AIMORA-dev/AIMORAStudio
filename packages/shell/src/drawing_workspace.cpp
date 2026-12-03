@@ -974,6 +974,7 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
 
 void DrawingWorkspace::setScene(std::shared_ptr<const canvas::RetainedScene> scene) {
     paragraphResize_.reset();
+    editableTextIds_.clear();
     sceneSurface_->setHiddenDrawingOwners({});
     radialGripDrag_.reset();
     sceneSurface_->setScene(std::move(scene));
@@ -1057,6 +1058,10 @@ void DrawingWorkspace::setSemanticMemberIds(QHash<quint64, QString> semanticMemb
         }
     }
     semanticMemberIds_ = std::move(semanticMemberIds);
+}
+
+void DrawingWorkspace::setEditableTextIds(QSet<quint64> editableTextIds) {
+    editableTextIds_ = std::move(editableTextIds);
 }
 
 bool DrawingWorkspace::replaceSelectionForSemanticIds(const QStringList& semanticIds,
@@ -2043,16 +2048,33 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         interactionSurface_->update();
         return true;
     }
-    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseButtonDblClick: {
         if (commandSession_.isActive()) {
             completeCommand();
             return true;
+        }
+        const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (mouseEvent->button() == Qt::LeftButton && mouseEvent->modifiers() == Qt::NoModifier &&
+            canonicalEditHandler_ && !submittedCommand_.has_value() && !editableTextIds_.isEmpty()) {
+            const auto hits =
+                sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
+            if (!hits.isEmpty() && editableTextIds_.contains(hits.front()) &&
+                commandSession_.begin(QStringView{u"modify.text"}) ==
+                    commands::CommandStartResult::Started) {
+                selection_.applyHit({hits.front()}, commands::SelectionOperation::Replace);
+                commandSemanticIds_.clear();
+                if (!completeCommand()) {
+                    commandSession_.cancel();
+                }
+                return true;
+            }
         }
         if (inspectionSelectionHandler_ && !selection_.selectedIds().isEmpty()) {
             inspectionSelectionHandler_(selection_.selectedIds(), true);
             return true;
         }
         return false;
+    }
     case QEvent::Wheel: {
         auto* wheelEvent = static_cast<QWheelEvent*>(event);
         const qreal wheelSteps = wheelEvent->angleDelta().y() != 0
