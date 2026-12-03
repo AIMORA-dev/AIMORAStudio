@@ -496,6 +496,9 @@ void StudioMainWindow::createMenus() {
                      tr("Move (M)"),
                      QStringLiteral("Modify"),
                      QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.move"})
+        ->setStatusTip(tr("Shift-drag a selected path segment to move it. Drag a midpoint grip "
+                          "without Shift to add a bend."));
     addDrawingAction(QStringLiteral("modify.rotate"),
                      tr("Rotate by Angle (RO)"),
                      QStringLiteral("Modify"),

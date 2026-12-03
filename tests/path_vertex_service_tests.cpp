@@ -546,10 +546,11 @@ class PathVertexServiceTests final : public QObject {
         workspace.setScene(segmented.scene);
         workspace.setSemanticItemIds(segmented.ownerIds);
         QVERIFY(workspace.replaceSelectionForSemanticIds({routeOwner}));
-        const QPointF segmentDestination = midpoint + (bend - midpoint);
+        const QPointF grabPoint = firstBend * 0.875 + secondBend * 0.125;
+        const QPointF segmentDestination = grabPoint + (bend - midpoint);
         const auto beforeSegmentDrag = requests.size();
         pointer(
-            QEvent::MouseButtonPress, midpoint, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+            QEvent::MouseButtonPress, grabPoint, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
         pointer(
             QEvent::MouseMove, segmentDestination, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
         QCOMPARE(requests.size(), beforeSegmentDrag);
@@ -574,7 +575,7 @@ class PathVertexServiceTests final : public QObject {
         const auto movedScene = segmentAccepted->value(QStringLiteral("drawing_scene")).toObject();
         auto expectedSegmentItem = routeItem(segmentedScene);
         auto expectedSegmentPoints = expectedSegmentItem.value(QStringLiteral("points")).toArray();
-        const QPointF delta = segmentDestination - midpoint;
+        const QPointF delta = segmentDestination - grabPoint;
         expectedSegmentPoints[chosenSegment + 1] =
             QJsonArray{firstBend.x() + delta.x(), firstBend.y() + delta.y()};
         expectedSegmentPoints[chosenSegment + 2] =

@@ -1889,18 +1889,51 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                             return true;
                         }
                     }
-                    for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
-                        const QPointF midpoint =
-                            pathPoints[segment - 1] / 2 + pathPoints[segment] / 2;
-                        const auto pixel = precisionViewport_.pixelPoint(midpoint, pixelExtent);
-                        if (QLineF{pixel, mouseEvent->position()}.length() <=
-                                snapSettings_.tolerancePixels &&
-                            beginPathGrip(static_cast<int>(segment),
+                    if (mouseEvent->modifiers() == Qt::ShiftModifier) {
+                        const QPointF cursor =
+                            precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent);
+                        qreal bestDistance = snapSettings_.tolerancePixels / precisionViewport_.zoom;
+                        qsizetype bestSegment = 0;
+                        QPointF grabPoint;
+                        for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
+                            const auto nearest = commands::projectSegmentSnap(
+                                QLineF{pathPoints[segment - 1], pathPoints[segment]},
+                                cursor,
+                                commands::SnapKind::Nearest);
+                            if (!nearest.has_value()) {
+                                continue;
+                            }
+                            const qreal distance = QLineF{cursor, *nearest}.length();
+                            if (distance <= bestDistance &&
+                                (bestSegment == 0 || distance < bestDistance)) {
+                                bestDistance = distance;
+                                bestSegment = segment;
+                                grabPoint = *nearest;
+                            }
+                        }
+                        if (bestSegment != 0 &&
+                            beginPathGrip(static_cast<int>(bestSegment),
                                           pathPoints,
+                                          false,
                                           true,
-                                          mouseEvent->modifiers() == Qt::ShiftModifier,
-                                          midpoint)) {
+                                          grabPoint)) {
                             return true;
+                        }
+                    } else {
+                        for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
+                            const QPointF midpoint =
+                                pathPoints[segment - 1] / 2 + pathPoints[segment] / 2;
+                            const auto pixel =
+                                precisionViewport_.pixelPoint(midpoint, pixelExtent);
+                            if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                    snapSettings_.tolerancePixels &&
+                                beginPathGrip(static_cast<int>(segment),
+                                              pathPoints,
+                                              true,
+                                              false,
+                                              midpoint)) {
+                                return true;
+                            }
                         }
                     }
                 }
