@@ -2,7 +2,7 @@ name: Native Studio CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   schedule:
     - cron: "0 3 * * 0"
@@ -62,6 +62,30 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Run light and dark shell smoke
         run: cmake --build build --config Release --target aimora_studio_smoke
+      - name: Qualify native Windows accessibility at 200 percent
+        if: runner.os == 'Windows'
+        run: >-
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/Release/aimora_studio_accessibility_tests.exe"
+          -P cmake/VerifyNativeAccessibility.cmake
+      - name: Qualify native macOS accessibility at 200 percent
+        if: runner.os == 'macOS'
+        run: >-
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/aimora_studio_accessibility_tests"
+          -P cmake/VerifyNativeAccessibility.cmake
+      - name: Provision Linux display qualification
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb xauth libxcb-cursor0
+      - name: Qualify Linux X11 accessibility at 200 percent
+        if: runner.os == 'Linux'
+        run: >-
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/aimora_studio_accessibility_tests"
+          -P cmake/VerifyNativeAccessibility.cmake
       - name: Verify architecture command
         run: build/apps/studio/aimora-studio --architecture
         if: runner.os != 'Windows'
@@ -70,6 +94,12 @@ jobs:
         if: runner.os == 'Windows'
       - name: Verify install tree
         run: cmake --install build --config Release --prefix staging
+      - name: Verify installed Windows shell without SDK paths
+        if: runner.os == 'Windows'
+        run: >-
+          cmake
+          "-DAIMORA_INSTALLED_EXECUTABLE=${{ github.workspace }}/staging/bin/aimora-studio.exe"
+          -P cmake/VerifyInstalledShell.cmake
 
   quality:
     name: Formatting and clang-tidy

@@ -25,6 +25,8 @@ struct SurfaceStatistics final {
     quint64 sceneGeneration{0};
     qsizetype cpuSceneBytes{0};
     qsizetype gpuVertexBytes{0};
+    qsizetype softwareBackingBytes{0};
+    quint64 softwareSceneRebuilds{0};
     canvas::RenderStatistics lastRender;
 };
 
@@ -38,6 +40,8 @@ class SceneSurface final : public QWidget {
     SceneSurface& operator=(const SceneSurface&) = delete;
 
     void setScene(std::shared_ptr<const canvas::RetainedScene> scene);
+    // Transient pointer-preview presentation only; retained geometry and hit tests stay intact.
+    void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners);
     [[nodiscard]] std::shared_ptr<const canvas::RetainedScene> scene() const noexcept;
 
     void setViewport(const canvas::ViewportState& viewport);

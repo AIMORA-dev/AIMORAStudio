@@ -1,0 +1,180 @@
+[gates.resource-lifecycle]
+description = "Bounded workspace snapshots, object counts, destruction and idle redraw; not RSS/leak or large-project performance qualification"
+source_roots = ["packages", "tests", "tools"]
+
+[[gates.resource-lifecycle.targets]]
+ctest = "aimora.resource-lifecycle"
+executable = "tests/aimora_studio_resource_tests"
+connected = false
+required_functions = ["closingWorkspacesReleasesTheirFinalSnapshots", "repeatedSceneReplacementRetiresSnapshotsAndKeepsWidgetCountBounded", "loadedIdleWorkspaceDoesNotContinuouslyRepaint"]
+
+[gates.destination-retry]
+description = "Local command retry matrix preserves exact anchors, destination inputs and selected owners; connected evidence remains separate"
+source_roots = ["packages", "tests", "tools"]
+
+[[gates.destination-retry.targets]]
+ctest = "aimora.endpoint-preview"
+executable = "tests/aimora_studio_endpoint_preview_tests"
+connected = false
+required_functions = ["rejectedDestinationRetainsAnchorAndExactInput", "rejectedDestinationRetryDoesNotResetAnUnrelatedDrawingCommand", "endpointPreviewKeepsTheOppositeEndFixed", "secondEndpointPreviewDoesNotReuseTheFirstEndpointContext"]
+required_rows = ["split", "offset", "trim", "extend"]
+
+[gates.drafting-workflows]
+description = "Current real-Julia native drafting workflows across the admitted geometry, annotation, organization and persistence foundations"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAProject/test", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAFormats/src", "../AIMORAPlatform/AIMORALayout/src", "../AIMORAPlatform/AIMORASymbols/src", "../AIMORAResources/AIMORACatalogs/src", "../AIMORAResources/AIMORACatalogs/equipment"]
+
+[[gates.drafting-workflows.targets]]
+ctest = "aimora.julia-drafting.canonicalDrawingCommitsSavesAndReopensThroughNativeTransport"
+executable = "tests/aimora_studio_julia_drafting_tests"
+connected = true
+required_functions = ["nativeMouseEndpointEditsRoundTrip", "nativePathSplitReverseAndJoinRoundTrip", "nativeArrangementsRoundTrip", "nativeCurveGripsKeysAndPersistence", "nativeDimensionsTablesAndHatchesRoundTrip", "nativeLineTrimRoundTrip", "nativeGroupRenameRoundTrip", "nativeSharedBlockMembershipRoundTrip", "nativeAnnotatedBlocksRoundTrip", "nativeReadOnlyMeasurements", "nativeReusableGeometryBlocksRoundTrip", "nativeClipboardCrossProjectRoundTrip", "nativeTextAndPathEditsThroughJulia", "nativeLayerControlsPersistAndUndoThroughJulia", "nativeSemanticSymbolSnapsAfterOpen", "canonicalDrawingCommitsSavesAndReopensThroughNativeTransport"]
+required_environment = { AIMORA_NATIVE_DRAWING_FIXTURE = "../../../AIMORAPlatform/AIMORAProject/test/native_drawing_fixture.jl", QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+
+[gates.connected-path-tool]
+description = "Connected drafting is the primary drawing action; one-path body/grip editing survives real Julia history and persistence"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAFormats/src"]
+
+[[gates.connected-path-tool.targets]]
+ctest = "aimora.shell"
+executable = "tests/aimora_studio_shell_tests"
+connected = false
+required_functions = ["connectedPathIsThePrimaryDrawingAction", "themeSwitchRefreshesDrawingInkWithoutEditingTheProject"]
+required_environment = { AIMORA_MOCK_SERVICE_PATH = "tests/aimora_studio_mock_service", QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+
+[[gates.connected-path-tool.targets]]
+ctest = "aimora.julia-path-vertex"
+executable = "tests/aimora_studio_path_vertex_service_tests"
+connected = true
+required_functions = ["nativeCanonicalEditToReferenceFrameLatency", "nativeGeneratedConnectionRouteBendsPreservePhysicsAndPersistence", "nativeRemovalHasExactJuliaHistoryAndPersistence", "nativePathGripsRoundTrip"]
+required_rows = ["body", "first-endpoint", "last-endpoint", "intermediate-vertex", "first-breakpoint", "second-breakpoint", "vertex-at-bounds-center", "endpoint-near-intermediate-vertex", "independent-line-endpoint", "rejected-vertex-recovery", "canceled-vertex-retry"]
+
+[gates.interface-appearance]
+description = "Native whole-interface scaling, compact window controls, typography and accessibility regressions"
+source_roots = ["packages", "tests", "tools"]
+
+[[gates.interface-appearance.targets]]
+ctest = "aimora.interface-scaling"
+executable = "tests/aimora_studio_interface_scaling_tests"
+connected = false
+required_functions = ["applicationDestroysItsInstalledMetricStyleWhenReplaced", "controlsAndLayoutMetricsScaleWithoutCumulativeGrowth", "widgetFootprintsGrowAndReturnToTheirOriginalSize", "repeatedScalingUsesTheOriginalFontAndPersistsClampedValues", "generatedFontRuleDoesNotDiscardOtherStyleRules", "pixelFontRuleIsReplacedWithoutDroppingTrailingRules"]
+
+[[gates.interface-appearance.targets]]
+ctest = "aimora.compact-window-chrome"
+executable = "tests/aimora_studio_compact_window_chrome_tests"
+connected = false
+
+[[gates.interface-appearance.targets]]
+ctest = "aimora.typography"
+executable = "tests/aimora_studio_typography_tests"
+connected = false
+required_environment = { QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+required_functions = ["stylesControlFontMetricsAndRetainedState", "malformedTypographyIsRejected", "appearanceDialogPreservesUnspecifiedFieldsAndRejectedInput", "plotLineweightDialogRetainsInvalidInput", "painterUsesTheRequestedFont", "multilineBoundsIncludeEveryBaseline", "paragraphWidthWrapsWithoutChangingText", "paragraphResizePreviewsLocallyAndCommitsOnce", "inlineMathPreservesSourceAndRejectsUnsupportedCommands", "inlineMathScriptsRequireABaseWithinTheirOwnSpan", "annotationPromptRetainsRejectedTextAndAllowsCorrection"]
+required_rows = ["wrapped", "initially-unwrapped"]
+
+[[gates.interface-appearance.targets]]
+ctest = "aimora.accessibility"
+executable = "tests/aimora_studio_accessibility_tests"
+connected = false
+
+[gates.path-editing]
+description = "Current native route editing, including a real Julia-connected removal journey"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAProject/test", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAService/test", "../AIMORAPlatform/AIMORAFormats/src"]
+
+[[gates.path-editing.targets]]
+ctest = "aimora.path-grip-preview"
+executable = "tests/aimora_studio_path_grip_preview_tests"
+connected = false
+
+[[gates.path-editing.targets]]
+ctest = "aimora.interaction"
+executable = "tests/aimora_studio_interaction_tests"
+connected = false
+required_environment = { AIMORA_MOCK_SERVICE_PATH = "tests/aimora_studio_mock_service", QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+
+[[gates.path-editing.targets]]
+ctest = "aimora.path-vertex-menu"
+executable = "tests/aimora_studio_path_vertex_menu_tests"
+connected = false
+required_functions = ["contextMenuDispatchesOneExplicitTransaction", "escapeLeavesSceneAndTransactionsUntouched", "invalidVerticesAndMinimumClosedRoutesAreRejectedLocally", "blockMemberGripsDoNotBecomeIndependentPathEdits"]
+
+[[gates.path-editing.targets]]
+ctest = "aimora.julia-path-vertex"
+executable = "tests/aimora_studio_path_vertex_service_tests"
+connected = true
+required_functions = ["nativeCanonicalEditToReferenceFrameLatency", "nativeGeneratedConnectionRouteBendsPreservePhysicsAndPersistence", "nativeRemovalHasExactJuliaHistoryAndPersistence", "nativePathGripsRoundTrip"]
+required_rows = ["body", "first-endpoint", "last-endpoint", "intermediate-vertex", "first-breakpoint", "second-breakpoint", "vertex-at-bounds-center", "endpoint-near-intermediate-vertex", "independent-line-endpoint", "rejected-vertex-recovery", "canceled-vertex-retry"]
+
+[[gates.path-editing.targets]]
+ctest = "aimora.julia-project-dialogs"
+executable = "tests/aimora_studio_project_dialog_service_tests"
+connected = true
+required_functions = ["createSaveAndReopenThroughFileActions"]
+
+[gates.curve-editing]
+description = "Required real Julia-connected arc and circle/ellipse gesture workflows"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAProject/test", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAService/test", "../AIMORAPlatform/AIMORAFormats/src"]
+
+[[gates.curve-editing.targets]]
+ctest = "aimora.julia-radial-grips"
+executable = "tests/aimora_studio_radial_grip_service_tests"
+connected = true
+required_functions = ["arcPointRequestsRoundTripThroughJulia", "mouseRadiusEditsRoundTripThroughJulia", "affineEllipseGripsRoundTripThroughJulia"]
+required_rows = ["circle-horizontal", "circle-vertical", "ellipse-horizontal", "ellipse-vertical", "affine-first-positive", "affine-second-positive", "affine-first-negative", "affine-second-negative"]
+
+[[gates.connected-path-tool.targets]]
+ctest = "aimora.path-vertex-menu"
+executable = "tests/aimora_studio_path_vertex_menu_tests"
+connected = false
+required_functions = ["contextInsertionStartsALocalPreviewBeforeOneCommit", "multipleObjectsOfferGroupingAndMoveTogether", "contextMenuDispatchesOneExplicitTransaction", "escapeLeavesSceneAndTransactionsUntouched", "invalidVerticesAndMinimumClosedRoutesAreRejectedLocally", "blockMemberGripsDoNotBecomeIndependentPathEdits"]
+required_environment = { QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+[gates.native-renderer]
+description = "Required native GPU backend, overlay cache and open/closed/independent path pixel checks; not installed or whole-editor acceptance"
+source_roots = ["packages", "tests", "tools"]
+window_mode = "native"
+
+[[gates.native-renderer.targets]]
+ctest = "aimora.renderer"
+executable = "tests/aimora_studio_renderer_tests"
+connected = false
+required_functions = ["acceleratedSurfaceRendersOnNativeWindow", "acceleratedOrthogonalPathsKeepContinuousCorners"]
+selected_functions = ["acceleratedSurfaceRendersOnNativeWindow", "acceleratedOrthogonalPathsKeepContinuousCorners"]
+required_rows = ["open-route", "closed-route", "separate-touching-objects"]
+[gates.line-modification-recovery]
+description = "Real Julia-connected native polyline/annotation alias rejection, cancel/recovery, exact trim/offset/extend and history/persistence journey; not all owner cross-products"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAProject/test", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAService/test", "../AIMORAPlatform/AIMORAFormats/src"]
+
+[[gates.line-modification-recovery.targets]]
+ctest = "aimora.julia-drafting.nativeLineTrimRoundTrip"
+executable = "tests/aimora_studio_julia_drafting_tests"
+connected = true
+required_functions = ["nativeLineTrimRoundTrip"]
+selected_functions = ["nativeLineTrimRoundTrip"]
+required_environment = { QT_QPA_FONTDIR = "tests/offscreen-fonts" }
+[gates.electrical-route-drafting-boundary]
+description = "Native drafting aliases reject bound electrical routes while admitted bend edits preserve exact topology, physics, history and persistence"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAFormats/src", "../AIMORAPlatform/AIMORALayout/src", "../AIMORAPlatform/AIMORASymbols/src", "../AIMORAResources/docs/examples", "../AIMORAResources/AIMORACatalogs/src", "../AIMORAResources/AIMORACatalogs/equipment"]
+
+[[gates.electrical-route-drafting-boundary.targets]]
+ctest = "aimora.julia-path-vertex"
+executable = "tests/aimora_studio_path_vertex_service_tests"
+connected = true
+required_functions = ["nativeGeneratedConnectionRouteBendsPreservePhysicsAndPersistence"]
+selected_functions = ["nativeGeneratedConnectionRouteBendsPreservePhysicsAndPersistence"]
+
+[[gates.electrical-route-drafting-boundary.targets]]
+ctest = "aimora.julia-project-dialogs"
+executable = "tests/aimora_studio_project_dialog_service_tests"
+connected = true
+required_functions = ["createSaveAndReopenThroughFileActions"]
+selected_functions = ["createSaveAndReopenThroughFileActions"]
+[gates.unbound-route-recovery]
+description = "Native unbound route alias rejection, reversal, exact history and fresh-process canonical persistence/physics identity"
+source_roots = ["packages", "tests", "tools", "../AIMORAPlatform/AIMORAProject/src", "../AIMORAPlatform/AIMORAProject/test", "../AIMORAPlatform/AIMORAProject/examples", "../AIMORAPlatform/AIMORAService/src", "../AIMORAPlatform/AIMORAFormats/src"]
+
+[[gates.unbound-route-recovery.targets]]
+ctest = "aimora.julia-drafting.canonicalDrawingCommitsSavesAndReopensThroughNativeTransport"
+executable = "tests/aimora_studio_julia_drafting_tests"
+connected = true
+required_functions = ["nativeUnboundRouteAliasesRecoverAndPersist"]
+selected_functions = ["nativeUnboundRouteAliasesRecoverAndPersist"]
+required_environment = { AIMORA_NATIVE_DRAWING_FIXTURE = "../../../AIMORAPlatform/AIMORAProject/test/native_drawing_fixture.jl", QT_QPA_FONTDIR = "tests/offscreen-fonts" }

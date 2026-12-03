@@ -20,6 +20,7 @@ set_property(CACHE AIMORA_QT_VERSION PROPERTY STRINGS "6.11.2")
 option(AIMORA_WARNINGS_AS_ERRORS "Treat AIMORAStudio compiler warnings as errors" OFF)
 option(AIMORA_ENABLE_CLANG_TIDY "Run clang-tidy while compiling AIMORAStudio targets" OFF)
 option(AIMORA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(AIMORA_ENABLE_PROTOCOL_FUZZING "Build the Clang libFuzzer protocol boundary target" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

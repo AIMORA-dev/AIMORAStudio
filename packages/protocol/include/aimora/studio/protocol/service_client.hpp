@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <chrono>
 #include <cstdint>
 
 class QLocalSocket;
@@ -72,10 +73,15 @@ class ServiceClient final : public QObject {
     void completeAuthentication(const QJsonObject& result);
     [[nodiscard]] QString nextRequestId();
 
+    struct PendingRequest final {
+        generated::Method method;
+        std::chrono::steady_clock::time_point sentAt;
+    };
+
     ClientConfiguration configuration_;
     QLocalSocket* socket_{nullptr};
     QByteArray inputBuffer_;
-    QHash<QString, generated::Method> pendingRequests_;
+    QHash<QString, PendingRequest> pendingRequests_;
     QSet<QString> capabilities_;
     QString helloRequestId_;
     QString failureCode_;

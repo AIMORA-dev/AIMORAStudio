@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-#include <algorithm>
-#include <cmath>
+#include "aimora/studio/canvas/paragraph_layout.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QEvent>
+#include <QHash>
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
+#include <QSet>
 #include <QStackedLayout>
+#include <QVariant>
 #include <QWheelEvent>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
+#include <numbers>
 #include <utility>
 
 namespace aimora::studio::shell {
@@ -27,6 +33,32 @@ constexpr qsizetype maximumPortCandidates = 1'024;
 constexpr qreal minimumMarqueePixels = 3.0;
 constexpr qreal crosshairRadiusPixels = 10.0;
 constexpr qreal gripRadiusPixels = 4.0;
+
+[[nodiscard]] std::optional<std::array<QPointF, 3>>
+affineEllipseAxes(const canvas::RetainedScene& scene, quint64 owner) {
+    const auto& instances = scene.symbolInstances();
+    const auto instance = std::find_if(instances.cbegin(),
+                                       instances.cend(),
+                                       [owner](const auto& item) { return item.id == owner; });
+    const auto& geometries = scene.symbolGeometries();
+    if (instance == instances.cend() || instance->geometryIndex < 0 ||
+        instance->geometryIndex >= geometries.size()) {
+        return std::nullopt;
+    }
+    const auto& geometry = geometries[instance->geometryIndex];
+    if (geometry.key != owner || geometry.detail.analyticRadials.size() != 1) {
+        return std::nullopt;
+    }
+    const auto& ellipse = geometry.detail.analyticRadials.front();
+    if (ellipse.id != owner || ellipse.kind != canvas::PrimitiveKind::Ellipse ||
+        !instance->transform.isAffine() || !instance->transform.isInvertible()) {
+        return std::nullopt;
+    }
+    return std::array<QPointF, 3>{
+        instance->transform.map(ellipse.center),
+        instance->transform.map(ellipse.center + QPointF{ellipse.radiusX, 0.0}),
+        instance->transform.map(ellipse.center + QPointF{0.0, ellipse.radiusY})};
+}
 
 class DrawingInteractionSurface final : public QWidget {
   public:
@@ -85,9 +117,20 @@ selectionRecords(const QVector<canvas::SpatialRecord>& spatialRecords) {
     return records;
 }
 
+[[nodiscard]] std::optional<QPointF>
+projectTransformedArcSnap(const canvas::AnalyticRadialGeometry& curve,
+                          const QTransform& transform,
+                          const QPointF& cursor,
+                          const std::optional<QPointF>& anchor,
+                          commands::SnapKind kind);
+
 void appendSegmentCandidates(QVector<commands::SnapCandidate>& candidates,
                              const canvas::RetainedScene& scene,
-                             const canvas::SpatialRecord& record) {
+                             const canvas::SpatialRecord& record,
+                             const QPointF& scenePoint,
+                             const std::optional<QPointF>& anchor,
+                             const commands::SnapKind segmentKind,
+                             const qreal toleranceScene) {
     const canvas::SegmentBuffer& segments = scene.segments();
     if (record.index < 0 || record.index >= segments.size()) {
         return;
@@ -97,6 +140,105 @@ void appendSegmentCandidates(QVector<commands::SnapCandidate>& candidates,
     candidates.append({record.id, start, commands::SnapKind::Endpoint, {}});
     candidates.append({record.id, end, commands::SnapKind::Endpoint, {}});
     candidates.append({record.id, (start + end) / 2.0, commands::SnapKind::Midpoint, {}});
+    if (segmentKind == commands::SnapKind::Tangent || segmentKind == commands::SnapKind::Nearest) {
+        if (record.index >= segments.analyticRadialIndices.size()) {
+            return;
+        }
+        const quint32 curveIndex = segments.analyticRadialIndices[record.index];
+        if (curveIndex == canvas::noAnalyticRadialIndex ||
+            curveIndex >= segments.analyticRadials.size()) {
+            if (segmentKind == commands::SnapKind::Tangent) {
+                return;
+            }
+        } else {
+            const canvas::AnalyticRadialGeometry& curve = segments.analyticRadials[curveIndex];
+            const bool circular = curve.radiusX == curve.radiusY;
+            if (!circular && std::abs(curve.sweepDegrees) < 360.0 - 1e-9) {
+                if (const auto point = projectTransformedArcSnap(
+                        curve, QTransform{}, scenePoint, anchor, segmentKind)) {
+                    candidates.append({record.id, *point, segmentKind, {}});
+                }
+                return;
+            }
+            const auto point =
+                segmentKind == commands::SnapKind::Tangent
+                    ? anchor.has_value()
+                          ? circular ? commands::projectCircularTangentSnap(curve.center,
+                                                                            curve.radiusX,
+                                                                            curve.startDegrees,
+                                                                            curve.sweepDegrees,
+                                                                            *anchor,
+                                                                            scenePoint)
+                                     : commands::projectEllipticTangentSnap(curve.center,
+                                                                            curve.radiusX,
+                                                                            curve.radiusY,
+                                                                            *anchor,
+                                                                            scenePoint)
+                          : std::nullopt
+                : circular ? commands::projectCircularNearestSnap(curve.center,
+                                                                  curve.radiusX,
+                                                                  curve.startDegrees,
+                                                                  curve.sweepDegrees,
+                                                                  scenePoint)
+                           : commands::projectEllipticNearestSnap(
+                                 curve.center, curve.radiusX, curve.radiusY, scenePoint);
+            if (point.has_value()) {
+                candidates.append({record.id, *point, segmentKind, {}});
+            }
+            return;
+        }
+        if (segmentKind == commands::SnapKind::Tangent) {
+            return;
+        }
+    }
+    if (record.index >= segments.exactLinear.size() || !segments.exactLinear[record.index] ||
+        segmentKind == commands::SnapKind::None ||
+        (segmentKind == commands::SnapKind::Perpendicular && !anchor.has_value())) {
+        return;
+    }
+    if (segmentKind == commands::SnapKind::Extension) {
+        if (const auto point = commands::projectLineExtensionSnap(
+                QLineF{start, end}, scenePoint, toleranceScene * 4.0)) {
+            candidates.append({record.id, *point, segmentKind, {}});
+        }
+        return;
+    }
+    const QPointF reference =
+        segmentKind == commands::SnapKind::Perpendicular ? *anchor : scenePoint;
+    if (const auto point =
+            commands::projectSegmentSnap(QLineF{start, end}, reference, segmentKind)) {
+        candidates.append({record.id, *point, segmentKind, {}});
+    }
+}
+
+[[nodiscard]] QString snapIndicatorLabel(const commands::SnapKind kind) {
+    switch (kind) {
+    case commands::SnapKind::None:
+        return {};
+    case commands::SnapKind::Grid:
+        return QStringLiteral("GRID");
+    case commands::SnapKind::Alignment:
+        return QStringLiteral("ALIGN");
+    case commands::SnapKind::Center:
+        return QStringLiteral("CEN");
+    case commands::SnapKind::Midpoint:
+        return QStringLiteral("MID");
+    case commands::SnapKind::Intersection:
+        return QStringLiteral("INT");
+    case commands::SnapKind::Endpoint:
+        return QStringLiteral("END");
+    case commands::SnapKind::ElectricalPort:
+        return QStringLiteral("PORT");
+    case commands::SnapKind::Nearest:
+        return QStringLiteral("NEAR");
+    case commands::SnapKind::Perpendicular:
+        return QStringLiteral("PERP");
+    case commands::SnapKind::Tangent:
+        return QStringLiteral("TAN");
+    case commands::SnapKind::Extension:
+        return QStringLiteral("EXT");
+    }
+    return {};
 }
 
 void appendBoundsCandidates(QVector<commands::SnapCandidate>& candidates,
@@ -107,6 +249,297 @@ void appendBoundsCandidates(QVector<commands::SnapCandidate>& candidates,
     candidates.append({record.id, bounds.topRight(), commands::SnapKind::Endpoint, {}});
     candidates.append({record.id, bounds.bottomLeft(), commands::SnapKind::Endpoint, {}});
     candidates.append({record.id, bounds.bottomRight(), commands::SnapKind::Endpoint, {}});
+}
+
+[[nodiscard]] std::optional<QPointF>
+projectTransformedEllipseSnap(const canvas::AnalyticRadialGeometry& curve,
+                              const QTransform& transform,
+                              const QPointF& cursor,
+                              const std::optional<QPointF>& anchor,
+                              const commands::SnapKind kind) {
+    if (!transform.isAffine() || curve.radiusX <= 0.0 || curve.radiusY <= 0.0) {
+        return std::nullopt;
+    }
+    const QPointF center = transform.map(curve.center);
+    const QPointF horizontal{transform.m11() * curve.radiusX, transform.m12() * curve.radiusX};
+    const QPointF vertical{transform.m21() * curve.radiusY, transform.m22() * curve.radiusY};
+    const qreal scale = std::max(std::hypot(horizontal.x(), horizontal.y()),
+                                 std::hypot(vertical.x(), vertical.y()));
+    if (!std::isfinite(scale) || scale <= 0.0 || !std::isfinite(center.x()) ||
+        !std::isfinite(center.y())) {
+        return std::nullopt;
+    }
+    const QPointF first = horizontal / scale;
+    const QPointF second = vertical / scale;
+    const qreal xx = first.x() * first.x() + second.x() * second.x();
+    const qreal yy = first.y() * first.y() + second.y() * second.y();
+    const qreal xy = first.x() * first.y() + second.x() * second.y();
+    const qreal discriminant = std::hypot(xx - yy, 2.0 * xy);
+    const qreal majorNormalized = std::sqrt((xx + yy + discriminant) / 2.0);
+    const qreal determinant = first.x() * second.y() - first.y() * second.x();
+    if (!std::isfinite(majorNormalized) || majorNormalized <= 0.0 || determinant == 0.0) {
+        return std::nullopt;
+    }
+    // The determinant avoids cancellation in the small eigenvalue for thin ellipses.
+    const qreal major = scale * majorNormalized;
+    const qreal minor = scale * (std::abs(determinant) / majorNormalized);
+    const qreal angle = 0.5 * std::atan2(2.0 * xy, xx - yy);
+    const qreal cosine = std::cos(angle);
+    const qreal sine = std::sin(angle);
+    const QTransform principalFrame{cosine, sine, -sine, cosine, center.x(), center.y()};
+    const QTransform inverseFrame = principalFrame.inverted();
+    const QPointF localCursor = inverseFrame.map(cursor);
+    std::optional<QPointF> point;
+    if (kind == commands::SnapKind::Nearest) {
+        point = commands::projectEllipticNearestSnap({}, major, minor, localCursor);
+    } else if (kind == commands::SnapKind::Tangent && anchor.has_value()) {
+        point = commands::projectEllipticTangentSnap(
+            {}, major, minor, inverseFrame.map(*anchor), localCursor);
+    }
+    if (!point.has_value()) {
+        return std::nullopt;
+    }
+    const QPointF result = principalFrame.map(*point);
+    return std::isfinite(result.x()) && std::isfinite(result.y()) ? std::optional<QPointF>{result}
+                                                                  : std::nullopt;
+}
+
+using ArcStationaryPolynomial = std::array<qreal, 5>;
+
+[[nodiscard]] QVector<qreal> boundedArcStationaryRoots(ArcStationaryPolynomial coefficients,
+                                                       int degree) {
+    while (degree > 0 && coefficients[static_cast<std::size_t>(degree)] == 0.0) {
+        --degree;
+    }
+    if (degree == 0) {
+        return {};
+    }
+    qreal magnitude = 0.0;
+    for (int index = 0; index <= degree; ++index) {
+        magnitude = std::max(magnitude, std::abs(coefficients[static_cast<std::size_t>(index)]));
+    }
+    if (!std::isfinite(magnitude) || magnitude == 0.0) {
+        return {};
+    }
+    for (qreal& coefficient : coefficients) {
+        coefficient /= magnitude;
+    }
+    const auto evaluate = [&](const qreal parameter) {
+        qreal value = coefficients[static_cast<std::size_t>(degree)];
+        for (int index = degree - 1; index >= 0; --index) {
+            value = value * parameter + coefficients[static_cast<std::size_t>(index)];
+        }
+        return value;
+    };
+    ArcStationaryPolynomial derivative{};
+    for (int index = 1; index <= degree; ++index) {
+        derivative[static_cast<std::size_t>(index - 1)] =
+            index * coefficients[static_cast<std::size_t>(index)];
+    }
+    QVector<qreal> partitions{-1.0};
+    partitions.append(boundedArcStationaryRoots(derivative, degree - 1));
+    partitions.append(1.0);
+    std::sort(partitions.begin(), partitions.end());
+    constexpr qreal rootTolerance = 64.0 * std::numeric_limits<qreal>::epsilon();
+    QVector<qreal> roots;
+    for (const qreal parameter : partitions) {
+        if (std::abs(evaluate(parameter)) <= rootTolerance) {
+            roots.append(parameter);
+        }
+    }
+    for (qsizetype index = 1; index < partitions.size(); ++index) {
+        qreal lower = partitions[index - 1];
+        qreal upper = partitions[index];
+        qreal lowerValue = evaluate(lower);
+        if ((lowerValue < 0.0) == (evaluate(upper) < 0.0)) {
+            continue;
+        }
+        for (int step = 0; step < 96; ++step) {
+            const qreal midpoint = lower + (upper - lower) / 2.0;
+            const qreal value = evaluate(midpoint);
+            if (value == 0.0) {
+                lower = upper = midpoint;
+                break;
+            }
+            if ((value < 0.0) == (lowerValue < 0.0)) {
+                lower = midpoint;
+                lowerValue = value;
+            } else {
+                upper = midpoint;
+            }
+        }
+        roots.append(lower + (upper - lower) / 2.0);
+    }
+    std::sort(roots.begin(), roots.end());
+    return roots;
+}
+
+[[nodiscard]] std::optional<QPointF>
+projectTransformedArcSnap(const canvas::AnalyticRadialGeometry& curve,
+                          const QTransform& transform,
+                          const QPointF& cursor,
+                          const std::optional<QPointF>& anchor,
+                          const commands::SnapKind kind) {
+    if (!transform.isAffine() || !transform.isInvertible() || !std::isfinite(curve.startDegrees) ||
+        !std::isfinite(curve.sweepDegrees) || curve.sweepDegrees == 0.0 ||
+        std::abs(curve.sweepDegrees) > 360.0 || !std::isfinite(curve.radiusX) ||
+        !std::isfinite(curve.radiusY) || curve.radiusX <= 0.0 || curve.radiusY <= 0.0) {
+        return std::nullopt;
+    }
+    const QPointF center = transform.map(curve.center);
+    const QPointF horizontal{transform.m11() * curve.radiusX, transform.m12() * curve.radiusX};
+    const QPointF vertical{transform.m21() * curve.radiusY, transform.m22() * curve.radiusY};
+    const qreal radiansPerDegree = std::numbers::pi_v<qreal> / 180.0;
+    const qreal start = std::remainder(curve.startDegrees, 360.0);
+    const auto onArc = [&](const qreal angle) {
+        const qreal degrees = angle / radiansPerDegree;
+        const qreal progress =
+            std::fmod(curve.sweepDegrees > 0.0 ? degrees - start : start - degrees, 360.0);
+        return (progress < 0.0 ? progress + 360.0 : progress) <=
+               std::abs(curve.sweepDegrees) + 1e-10;
+    };
+    QVector<qreal> angles;
+    if (kind == commands::SnapKind::Nearest) {
+        angles.append(start * radiansPerDegree);
+        angles.append((start + curve.sweepDegrees) * radiansPerDegree);
+        const QPointF offset = center - cursor;
+        const qreal scale = std::max({std::hypot(horizontal.x(), horizontal.y()),
+                                      std::hypot(vertical.x(), vertical.y()),
+                                      std::hypot(offset.x(), offset.y())});
+        if (!std::isfinite(scale) || scale <= 0.0) {
+            return std::nullopt;
+        }
+        const QPointF first = horizontal / scale;
+        const QPointF second = vertical / scale;
+        const QPointF normalizedOffset = offset / scale;
+        const auto dot = [](const QPointF& left, const QPointF& right) {
+            return left.x() * right.x() + left.y() * right.y();
+        };
+        const qreal x = dot(normalizedOffset, first);
+        const qreal y = dot(normalizedOffset, second);
+        const qreal cross = dot(first, second);
+        const qreal difference = (dot(second, second) - dot(first, first)) / 2.0;
+        ArcStationaryPolynomial polynomial{
+            y + cross, -2 * x + 4 * difference, -6 * cross, -2 * x - 4 * difference, -y + cross};
+        for (const qreal parameter : boundedArcStationaryRoots(polynomial, 4)) {
+            angles.append(2.0 * std::atan(parameter));
+        }
+        std::reverse(polynomial.begin(), polynomial.end());
+        for (const qreal parameter : boundedArcStationaryRoots(polynomial, 4)) {
+            angles.append(2.0 * std::atan2(qreal{1.0}, parameter));
+        }
+    } else if (kind == commands::SnapKind::Tangent && anchor.has_value()) {
+        const QPointF offset = transform.inverted().map(*anchor) - curve.center;
+        const QPointF normalized{offset.x() / curve.radiusX, offset.y() / curve.radiusY};
+        const qreal distance = std::hypot(normalized.x(), normalized.y());
+        if (!std::isfinite(distance) || distance <= 1.0) {
+            return std::nullopt;
+        }
+        const QPointF unit = normalized / distance;
+        const qreal along = 1.0 / distance;
+        const qreal across = std::sqrt(std::max(qreal{0.0}, 1.0 - along * along));
+        for (const qreal sign : {qreal{-1.0}, qreal{1.0}}) {
+            angles.append(std::atan2(unit.y() * along + sign * unit.x() * across,
+                                     unit.x() * along - sign * unit.y() * across));
+        }
+    } else {
+        return std::nullopt;
+    }
+    std::optional<QPointF> best;
+    qreal bestDistance = std::numeric_limits<qreal>::infinity();
+    for (const qreal angle : angles) {
+        if (!onArc(angle)) {
+            continue;
+        }
+        const QPointF point = center + horizontal * std::cos(angle) + vertical * std::sin(angle);
+        const qreal distance = std::hypot(point.x() - cursor.x(), point.y() - cursor.y());
+        if (std::isfinite(point.x()) && std::isfinite(point.y()) && std::isfinite(distance) &&
+            distance < bestDistance) {
+            best = point;
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+void appendSymbolCandidates(QVector<commands::SnapCandidate>& candidates,
+                            const canvas::RetainedScene& scene,
+                            const canvas::SpatialRecord& record,
+                            const QPointF& scenePoint,
+                            const std::optional<QPointF>& anchor,
+                            const commands::SnapKind segmentKind,
+                            const qreal toleranceScene) {
+    const auto& instances = scene.symbolInstances();
+    if (record.index < 0 || record.index >= instances.size()) {
+        return;
+    }
+    const auto& instance = instances[record.index];
+    const auto& geometries = scene.symbolGeometries();
+    if (instance.geometryIndex < 0 || instance.geometryIndex >= geometries.size()) {
+        return;
+    }
+    const auto& geometry = geometries[instance.geometryIndex];
+    const auto& segments = geometry.detail;
+    const qreal radius =
+        segmentKind == commands::SnapKind::Extension ? toleranceScene * 5.0 : toleranceScene;
+    const QTransform inverse = instance.transform.inverted();
+    const QRectF nearby{scenePoint - QPointF{radius, radius}, QSizeF{radius * 2.0, radius * 2.0}};
+    const auto details = geometry.detailIndex.query(inverse.mapRect(nearby));
+    QSet<quint32> visitedCurves;
+    for (const auto& detail : details) {
+        const qsizetype index = detail.index;
+        if (index < 0 || index >= segments.size()) {
+            continue;
+        }
+        if (!segments.exactLinear[index]) {
+            const quint32 curveIndex = segments.analyticRadialIndices[index];
+            if (curveIndex == canvas::noAnalyticRadialIndex || visitedCurves.contains(curveIndex)) {
+                continue;
+            }
+            visitedCurves.insert(curveIndex);
+            const auto& curve = segments.analyticRadials[curveIndex];
+            const QPointF center = instance.transform.map(curve.center);
+            candidates.append({record.id, center, commands::SnapKind::Center, {}});
+            if (std::abs(curve.sweepDegrees) >= 360.0 - 1e-9) {
+                if (const auto point = projectTransformedEllipseSnap(
+                        curve, instance.transform, scenePoint, anchor, segmentKind)) {
+                    candidates.append({record.id, *point, segmentKind, {}});
+                }
+                continue;
+            }
+            if (const auto point = projectTransformedArcSnap(
+                    curve, instance.transform, scenePoint, anchor, segmentKind)) {
+                candidates.append({record.id, *point, segmentKind, {}});
+            }
+            continue;
+        }
+        const QPointF start = instance.transform.map(segments.starts[index]);
+        const QPointF end = instance.transform.map(segments.ends[index]);
+        if (!std::isfinite(start.x()) || !std::isfinite(start.y()) || !std::isfinite(end.x()) ||
+            !std::isfinite(end.y()) ||
+            !QRectF{start, end}
+                 .normalized()
+                 .adjusted(-radius, -radius, radius, radius)
+                 .contains(scenePoint)) {
+            continue;
+        }
+        candidates.append({record.id, start, commands::SnapKind::Endpoint, {}});
+        candidates.append({record.id, end, commands::SnapKind::Endpoint, {}});
+        candidates.append({record.id, (start + end) / 2.0, commands::SnapKind::Midpoint, {}});
+        std::optional<QPointF> point;
+        if (segmentKind == commands::SnapKind::Extension) {
+            point = commands::projectLineExtensionSnap(
+                QLineF{start, end}, scenePoint, toleranceScene * 4.0);
+        } else if (segmentKind == commands::SnapKind::Nearest ||
+                   (segmentKind == commands::SnapKind::Perpendicular && anchor.has_value())) {
+            const QPointF reference =
+                segmentKind == commands::SnapKind::Perpendicular ? *anchor : scenePoint;
+            point = commands::projectSegmentSnap(QLineF{start, end}, reference, segmentKind);
+        }
+        if (point.has_value()) {
+            candidates.append({record.id, *point, segmentKind, {}});
+        }
+    }
 }
 
 void appendIntersections(QVector<commands::SnapCandidate>& candidates,
@@ -142,13 +575,17 @@ void appendIntersections(QVector<commands::SnapCandidate>& candidates,
 nearbySnapCandidates(const std::shared_ptr<const canvas::RetainedScene>& scene,
                      const QPointF& scenePoint,
                      const qreal toleranceScene,
-                     const QVector<commands::SnapCandidate>& electricalPorts) {
+                     const QVector<commands::SnapCandidate>& electricalPorts,
+                     const std::optional<QPointF>& anchor,
+                     const commands::SnapKind segmentKind) {
     QVector<commands::SnapCandidate> candidates;
     if (scene == nullptr || toleranceScene < 0.0 || !std::isfinite(toleranceScene)) {
         return candidates;
     }
-    const QRectF queryArea{scenePoint - QPointF{toleranceScene, toleranceScene},
-                           QSizeF{toleranceScene * 2.0, toleranceScene * 2.0}};
+    const qreal queryRadius =
+        segmentKind == commands::SnapKind::Extension ? toleranceScene * 5.0 : toleranceScene;
+    const QRectF queryArea{scenePoint - QPointF{queryRadius, queryRadius},
+                           QSizeF{queryRadius * 2.0, queryRadius * 2.0}};
     QVector<canvas::SpatialRecord> records = scene->spatialIndex().query(queryArea);
     if (records.size() > maximumNearbyRecords) {
         records.resize(maximumNearbyRecords);
@@ -157,13 +594,19 @@ nearbySnapCandidates(const std::shared_ptr<const canvas::RetainedScene>& scene,
                        std::min(electricalPorts.size(), maximumPortCandidates));
     for (const canvas::SpatialRecord& record : records) {
         if (record.kind == canvas::SceneItemKind::Segment) {
-            appendSegmentCandidates(candidates, *scene, record);
-        } else if (record.kind == canvas::SceneItemKind::Symbol ||
-                   record.kind == canvas::SceneItemKind::Text) {
+            appendSegmentCandidates(
+                candidates, *scene, record, scenePoint, anchor, segmentKind, toleranceScene);
+        } else if (record.kind == canvas::SceneItemKind::Symbol) {
+            appendSymbolCandidates(
+                candidates, *scene, record, scenePoint, anchor, segmentKind, toleranceScene);
+        } else if (record.kind == canvas::SceneItemKind::Text) {
             appendBoundsCandidates(candidates, record);
         }
     }
-    appendIntersections(candidates, *scene, records);
+    if (segmentKind == commands::SnapKind::None ||
+        segmentKind == commands::SnapKind::Intersection) {
+        appendIntersections(candidates, *scene, records);
+    }
     const qsizetype portCount = std::min(electricalPorts.size(), maximumPortCandidates);
     for (qsizetype index = 0; index < portCount; ++index) {
         candidates.append(electricalPorts[index]);
@@ -174,14 +617,103 @@ nearbySnapCandidates(const std::shared_ptr<const canvas::RetainedScene>& scene,
 [[nodiscard]] QVector<commands::SelectionRecord>
 visibleSelectionRecords(const std::shared_ptr<const canvas::RetainedScene>& scene,
                         const commands::PrecisionViewport& viewport,
-                        const QSizeF& pixelExtent) {
-    if (scene == nullptr || !viewport.isValid(pixelExtent)) {
+                        const QSizeF& pixelExtent,
+                        const commands::SelectionModel* selection = nullptr) {
+    if (scene == nullptr || !viewport.isValid(pixelExtent) ||
+        (selection != nullptr && selection->size() == 0)) {
         return {};
     }
     const QPointF topLeft = viewport.scenePoint(QPointF{0.0, 0.0}, pixelExtent);
     const QPointF bottomRight =
         viewport.scenePoint(QPointF{pixelExtent.width(), pixelExtent.height()}, pixelExtent);
-    return selectionRecords(scene->spatialIndex().query(QRectF{topLeft, bottomRight}.normalized()));
+    const auto spatialRecords =
+        scene->spatialIndex().query(QRectF{topLeft, bottomRight}.normalized());
+    auto records = selectionRecords(spatialRecords);
+    if (selection == nullptr || selection->size() == 0) {
+        return records;
+    }
+    QHash<quint64, QVector<QPointF>> curveGrips;
+    QHash<quint64, qsizetype> segmentCounts;
+    for (const auto& record : spatialRecords) {
+        if (record.kind == canvas::SceneItemKind::Segment) {
+            ++segmentCounts[record.id];
+        }
+    }
+    const auto& segments = scene->segments();
+    for (const auto& record : spatialRecords) {
+        if (record.kind != canvas::SceneItemKind::Segment || !selection->contains(record.id) ||
+            curveGrips.contains(record.id) || record.index < 0 ||
+            record.index >= segments.analyticRadialIndices.size()) {
+            continue;
+        }
+        const quint32 curveIndex = segments.analyticRadialIndices[record.index];
+        if (curveIndex == canvas::noAnalyticRadialIndex ||
+            curveIndex >= segments.analyticRadials.size()) {
+            if (segmentCounts.value(record.id) == 1 && record.index < segments.size()) {
+                const QPointF start = segments.starts[record.index];
+                const QPointF end = segments.ends[record.index];
+                curveGrips.insert(record.id, QVector<QPointF>{start, (start + end) / 2.0, end});
+            }
+            continue;
+        }
+        const auto& curve = segments.analyticRadials[curveIndex];
+        QVector<QPointF> grips{curve.center};
+        auto pointAtAngle = [&curve](const qreal degrees) {
+            const qreal radians = degrees * std::numbers::pi_v<qreal> / 180.0;
+            return curve.center +
+                   QPointF{curve.radiusX * std::cos(radians), curve.radiusY * std::sin(radians)};
+        };
+        if (std::abs(curve.sweepDegrees) >= 360.0 - 1e-9) {
+            for (const qreal angle : {0.0, 90.0, 180.0, 270.0}) {
+                grips.append(pointAtAngle(angle));
+            }
+        } else if (curve.hasDefiningPoints) {
+            for (const auto& point : curve.definingPoints) {
+                grips.append(point);
+            }
+        } else {
+            grips.append(pointAtAngle(curve.startDegrees));
+            grips.append(pointAtAngle(curve.startDegrees + curve.sweepDegrees / 2.0));
+            grips.append(pointAtAngle(curve.startDegrees + curve.sweepDegrees));
+        }
+        curveGrips.insert(record.id, std::move(grips));
+    }
+    QHash<quint64, QVector<qsizetype>> pathSegments;
+    for (const auto& record : spatialRecords) {
+        if (record.kind == canvas::SceneItemKind::Segment && selection->contains(record.id) &&
+            segments.exactLinear[record.index] != 0) {
+            pathSegments[record.id].append(record.index);
+        }
+    }
+    for (auto iterator = pathSegments.begin(); iterator != pathSegments.end(); ++iterator) {
+        auto& indices = iterator.value();
+        std::sort(indices.begin(), indices.end());
+        QVector<QPointF> grips;
+        bool continuous = true;
+        for (const qsizetype index : indices) {
+            if (!grips.isEmpty() && grips.last() != segments.starts[index]) {
+                continuous = false;
+                break;
+            }
+            if (grips.isEmpty()) {
+                grips.append(segments.starts[index]);
+            }
+            grips.append(segments.ends[index]);
+        }
+        if (continuous && !grips.isEmpty()) {
+            for (const qsizetype index : indices) {
+                grips.append(segments.starts[index] / 2 + segments.ends[index] / 2);
+            }
+            curveGrips.insert(iterator.key(), std::move(grips));
+        }
+    }
+    for (auto& record : records) {
+        const auto grips = curveGrips.constFind(record.itemId);
+        if (grips != curveGrips.constEnd()) {
+            record.gripPoints = grips.value();
+        }
+    }
+    return records;
 }
 
 } // namespace
@@ -203,21 +735,55 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
         tr("Retained-scene view of the current single-line diagram or CAD sheet."));
     layout->addWidget(sceneSurface_);
 
-    auto paintInteraction = [this](QPainter& painter, const QSizeF& pixelExtent) {
+    auto paintInteraction = [this,
+                             gripScene = std::weak_ptr<const canvas::RetainedScene>{},
+                             gripSelection = QVector<quint64>{},
+                             gripCenter = QPointF{},
+                             gripZoom = qreal{-1.0},
+                             gripExtent = QSizeF{},
+                             gripHandles = QVector<commands::EditHandle>{}](
+                                QPainter& painter, const QSizeF& pixelExtent) mutable {
+        const auto& previewSession =
+            submittedCommand_.has_value() ? *submittedCommand_ : commandSession_;
+        const bool pathMovement =
+            previewSession.activeCommandId() == QStringLiteral("modify.move") &&
+            previewSession.anchor().has_value();
+        sceneSurface_->setHiddenDrawingOwners(paragraphResize_.has_value()
+                                                  ? QSet<quint64>{paragraphResize_->text.id}
+                                              : pathMovement ? selection_.selectedIdSet()
+                                                             : QSet<quint64>{});
+        const auto drawParagraph =
+            [&](const canvas::SceneText& text, qreal width, const QPointF& delta) {
+                painter.save();
+                painter.translate(precisionViewport_.pixelPoint(QPointF{}, pixelExtent));
+                painter.scale(precisionViewport_.zoom, precisionViewport_.zoom);
+                QFont font{text.fontFamily};
+                font.setPointSizeF(text.pointSize);
+                font.setBold(text.bold);
+                font.setItalic(text.italic);
+                painter.setFont(font);
+                painter.setPen(tokens_.accent);
+                static_cast<void>(canvas::layoutParagraph(
+                    text.text, font, width, text.position + delta, &painter));
+                painter.restore();
+            };
+        if (paragraphResize_.has_value()) {
+            drawParagraph(paragraphResize_->text, paragraphResize_->width, QPointF{});
+        }
         if (marqueeActive_) {
             const QPointF first =
                 precisionViewport_.pixelPoint(marqueeSceneArea_.topLeft(), pixelExtent);
             const QPointF second =
                 precisionViewport_.pixelPoint(marqueeSceneArea_.bottomRight(), pixelExtent);
-            QColor fill = tokens_.selection;
+            QColor fill = tokens_.accent;
             fill.setAlpha(38);
-            painter.setPen(QPen{tokens_.selection, 1.0, Qt::DashLine});
+            painter.setPen(QPen{tokens_.accent, 1.0, Qt::DashLine});
             painter.setBrush(fill);
             painter.drawRect(QRectF{first, second}.normalized());
         }
 
         painter.setBrush(Qt::NoBrush);
-        QPen guidePen{tokens_.selection, 1.0, Qt::DashLine};
+        QPen guidePen{tokens_.accent, 1.0, Qt::DashLine};
         guidePen.setCosmetic(true);
         painter.setPen(guidePen);
         for (const commands::AlignmentGuide& guide : pointerSnap_.guides) {
@@ -232,23 +798,132 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             }
         }
 
-        const commands::CommandPreview preview = commandSession_.preview();
-        QPen previewPen{tokens_.selection, 1.5, Qt::DashLine};
+        const commands::CommandPreview preview = submittedCommand_.has_value()
+                                                     ? submittedCommand_->preview()
+                                                     : commandSession_.preview();
+        const auto translation = submittedCommand_.has_value()
+                                     ? submittedCommand_->translationPreview()
+                                     : commandSession_.translationPreview();
+        const bool moving = (submittedCommand_.has_value() ? submittedCommand_->activeCommandId()
+                                                           : commandSession_.activeCommandId()) ==
+                            QStringLiteral("modify.move");
+        QPen previewPen{tokens_.accent, 1.5, moving ? Qt::SolidLine : Qt::DashLine};
         previewPen.setCosmetic(true);
         painter.setPen(previewPen);
         for (const QLineF& segment : preview.segments) {
+            if (translation.has_value()) {
+                break;
+            }
             painter.drawLine(QLineF{precisionViewport_.pixelPoint(segment.p1(), pixelExtent),
                                     precisionViewport_.pixelPoint(segment.p2(), pixelExtent)});
         }
+        const auto retainedScene = sceneSurface_->scene();
+        if (translation.has_value() && retainedScene != nullptr && selection_.size() > 0) {
+            const QSizeF extent{interactionSurface_->size()};
+            const QPointF topLeft = precisionViewport_.scenePoint(QPointF{}, extent) - *translation;
+            const QPointF bottomRight =
+                precisionViewport_.scenePoint(QPointF{extent.width(), extent.height()}, extent) -
+                *translation;
+            const auto visible =
+                retainedScene->spatialIndex().query(QRectF{topLeft, bottomRight}.normalized());
+            const auto& segments = retainedScene->segments();
+            painter.save();
+            painter.setPen(QPen{tokens_.accent, 1.5, Qt::SolidLine});
+            for (const auto& record : visible) {
+                if (record.kind == canvas::SceneItemKind::Text && selection_.contains(record.id)) {
+                    const auto& text = retainedScene->texts()[record.index];
+                    drawParagraph(text, text.paragraphWidth, *translation);
+                }
+                if (record.kind == canvas::SceneItemKind::Segment &&
+                    selection_.contains(record.id) && record.index >= 0 &&
+                    record.index < segments.size()) {
+                    painter.drawLine(precisionViewport_.pixelPoint(
+                                         segments.starts[record.index] + *translation, extent),
+                                     precisionViewport_.pixelPoint(
+                                         segments.ends[record.index] + *translation, extent));
+                }
+            }
+            painter.restore();
+        }
+        if (objectDragActive_ && radialGripDrag_.has_value() && commandSession_.isActive()) {
+            const auto& grip = *radialGripDrag_;
+            const QSizeF radii{grip.radii.width() * grip.factorX,
+                               grip.radii.height() * grip.factorY};
+            if (std::isfinite(radii.width()) && std::isfinite(radii.height()) &&
+                radii.width() > 0.0 && radii.height() > 0.0) {
+                const QPointF center = precisionViewport_.pixelPoint(grip.center, pixelExtent);
+                painter.setBrush(Qt::NoBrush);
+                painter.drawEllipse(center,
+                                    radii.width() * precisionViewport_.zoom,
+                                    radii.height() * precisionViewport_.zoom);
+            }
+        }
 
-        const auto records =
-            visibleSelectionRecords(sceneSurface_->scene(), precisionViewport_, pixelExtent);
-        const auto handles = selection_.handles(records);
-        for (const commands::EditHandle& handle : handles) {
+        const auto scene = sceneSurface_->scene();
+        const auto selectedIds = selection_.selectedIds();
+        if (scene != nullptr && selectedIds.size() == 1) {
+            for (const auto& text : scene->texts()) {
+                if (text.id != selectedIds.first() ||
+                    !semanticMemberIds_.value(text.id).isEmpty()) {
+                    continue;
+                }
+                const qreal width = paragraphResize_.has_value() ? paragraphResize_->width
+                                    : text.paragraphWidth > 0
+                                        ? text.paragraphWidth
+                                        : text.bounds.right() - text.position.x();
+                const QPointF grip = precisionViewport_.pixelPoint(
+                    QPointF{text.position.x() + width, text.bounds.center().y()}, pixelExtent);
+                painter.setPen(QPen{tokens_.accent, 1});
+                painter.setBrush(tokens_.canvas);
+                painter.drawRect(QRectF{grip - QPointF{gripRadiusPixels, gripRadiusPixels},
+                                        QSizeF{gripRadiusPixels * 2, gripRadiusPixels * 2}});
+            }
+        }
+        if (gripScene.lock() != scene || gripSelection != selectedIds ||
+            gripCenter != precisionViewport_.center || gripZoom != precisionViewport_.zoom ||
+            gripExtent != pixelExtent) {
+            gripHandles = selection_.handles(
+                visibleSelectionRecords(scene, precisionViewport_, pixelExtent, &selection_));
+            if (scene != nullptr) {
+                for (const quint64 id : selectedIds) {
+                    const auto axes = semanticMemberIds_.value(id).isEmpty()
+                                          ? affineEllipseAxes(*scene, id)
+                                          : std::nullopt;
+                    if (!axes.has_value()) {
+                        continue;
+                    }
+                    gripHandles.erase(
+                        std::remove_if(gripHandles.begin(),
+                                       gripHandles.end(),
+                                       [id](const auto& handle) { return handle.itemId == id; }),
+                        gripHandles.end());
+                    gripHandles.append({id, (*axes)[0], commands::EditHandleKind::Grip});
+                    for (const int axis : {1, 2}) {
+                        gripHandles.append({id,
+                                            (*axes)[static_cast<std::size_t>(axis)],
+                                            commands::EditHandleKind::Grip});
+                        gripHandles.append(
+                            {id,
+                             (*axes)[0] * 2.0 - (*axes)[static_cast<std::size_t>(axis)],
+                             commands::EditHandleKind::Grip});
+                    }
+                }
+            }
+            gripScene = scene;
+            gripSelection = selectedIds;
+            gripCenter = precisionViewport_.center;
+            gripZoom = precisionViewport_.zoom;
+            gripExtent = pixelExtent;
+            const quint64 rebuildCount =
+                interactionSurface_->property("selectionGripRebuildCount").toULongLong();
+            interactionSurface_->setProperty("selectionGripRebuildCount",
+                                             QVariant::fromValue(rebuildCount + 1));
+        }
+        for (const commands::EditHandle& handle : gripHandles) {
             const QPointF pixel = precisionViewport_.pixelPoint(handle.point, pixelExtent);
-            painter.setPen(QPen{tokens_.selection, 1.0});
+            painter.setPen(QPen{tokens_.accent, 1.0});
             painter.setBrush(handle.kind == commands::EditHandleKind::Grip ? tokens_.canvas
-                                                                           : tokens_.selection);
+                                                                           : tokens_.accent);
             if (handle.kind == commands::EditHandleKind::Grip) {
                 painter.drawRect(QRectF{pixel - QPointF{gripRadiusPixels, gripRadiusPixels},
                                         QSizeF{gripRadiusPixels * 2.0, gripRadiusPixels * 2.0}});
@@ -273,8 +948,19 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             painter.drawLine(pointer - QPointF{0.0, crosshairRadiusPixels},
                              pointer + QPointF{0.0, crosshairRadiusPixels});
             if (pointerSnap_.snapped()) {
-                painter.setPen(QPen{tokens_.selection, 1.5});
+                painter.setPen(QPen{tokens_.accent, 1.5});
                 painter.drawEllipse(pointer, gripRadiusPixels + 1.0, gripRadiusPixels + 1.0);
+                const QString label = snapIndicatorLabel(pointerSnap_.kind);
+                if (!label.isEmpty()) {
+                    painter.save();
+                    QFont labelFont = painter.font();
+                    labelFont.setBold(true);
+                    painter.setFont(labelFont);
+                    painter.setPen(QPen{tokens_.accent, 1.0});
+                    painter.drawText(
+                        pointer + QPointF{gripRadiusPixels + 5.0, -gripRadiusPixels - 5.0}, label);
+                    painter.restore();
+                }
             }
         }
     };
@@ -287,11 +973,21 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
 }
 
 void DrawingWorkspace::setScene(std::shared_ptr<const canvas::RetainedScene> scene) {
+    paragraphResize_.reset();
+    sceneSurface_->setHiddenDrawingOwners({});
+    radialGripDrag_.reset();
     sceneSurface_->setScene(std::move(scene));
     selection_.clear();
     if (inspectionSelectionHandler_) {
         inspectionSelectionHandler_({}, false);
     }
+    interactionSurface_->update();
+}
+
+void DrawingWorkspace::setPresentationScene(std::shared_ptr<const canvas::RetainedScene> scene) {
+    paragraphResize_.reset();
+    sceneSurface_->setHiddenDrawingOwners({});
+    sceneSurface_->setScene(std::move(scene));
     interactionSurface_->update();
 }
 
@@ -312,7 +1008,7 @@ void DrawingWorkspace::setThemeTokens(const themes::ThemeTokens& tokens) {
         .canvas = tokens_.canvas,
         .gridMinor = tokens_.gridMinor,
         .gridMajor = tokens_.gridMajor,
-        .selection = tokens_.selection,
+        .selection = tokens_.accent,
         .diagnostic = tokens_.error,
         .text = tokens_.textPrimary,
         .gridVisible = gridVisible(),
@@ -352,8 +1048,66 @@ void DrawingWorkspace::setSemanticItemIds(QHash<quint64, QString> semanticItemId
     semanticItemIds_ = std::move(semanticItemIds);
 }
 
+void DrawingWorkspace::setSemanticMemberIds(QHash<quint64, QString> semanticMemberIds) {
+    for (auto iterator = semanticMemberIds.begin(); iterator != semanticMemberIds.end();) {
+        if (iterator.key() == 0 || iterator.value().trimmed().isEmpty()) {
+            iterator = semanticMemberIds.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
+    semanticMemberIds_ = std::move(semanticMemberIds);
+}
+
+bool DrawingWorkspace::replaceSelectionForSemanticIds(const QStringList& semanticIds,
+                                                      const bool includeBlockMembers) {
+    if (sceneSurface_ == nullptr || sceneSurface_->scene() == nullptr || semanticIds.isEmpty()) {
+        return false;
+    }
+    QVector<quint64> itemIds;
+    for (auto iterator = semanticItemIds_.cbegin(); iterator != semanticItemIds_.cend();
+         ++iterator) {
+        const bool matchesOwner = semanticIds.contains(iterator.value());
+        const bool matchesMember =
+            includeBlockMembers && semanticIds.contains(semanticMemberIds_.value(iterator.key()));
+        if ((matchesOwner || matchesMember) && !itemIds.contains(iterator.key())) {
+            itemIds.append(iterator.key());
+        }
+    }
+    if (itemIds.isEmpty()) {
+        return false;
+    }
+    selection_.replaceSelection(itemIds);
+    marqueeActive_ = false;
+    if (inspectionSelectionHandler_) {
+        inspectionSelectionHandler_(selection_.selectedIds(), false);
+    }
+    interactionSurface_->update();
+    return true;
+}
+
+bool DrawingWorkspace::beginSemanticCommand(QStringView command, QStringList semanticIds) {
+    if (!canonicalEditHandler_ || submittedCommand_.has_value() || commandSession_.isActive() ||
+        semanticIds.isEmpty()) {
+        return false;
+    }
+    for (const QString& id : semanticIds) {
+        if (id.trimmed().isEmpty()) {
+            return false;
+        }
+    }
+    semanticIds.removeDuplicates();
+    if (commandSession_.begin(command) != commands::CommandStartResult::Started) {
+        return false;
+    }
+    commandSemanticIds_ = std::move(semanticIds);
+    interactionSurface_->update();
+    return true;
+}
+
 void DrawingWorkspace::setCanonicalEditHandler(CanonicalEditHandler handler) {
     canonicalEditHandler_ = std::move(handler);
+    commandSemanticIds_.clear();
     lastCompletedCommand_.clear();
     commandSession_.cancel();
     submittedCommand_.reset();
@@ -365,13 +1119,21 @@ void DrawingWorkspace::setCanonicalEditConfirmationRequired(const bool required)
 }
 
 void DrawingWorkspace::resolveCanonicalEdit(const bool accepted) {
+    if (paragraphResize_.has_value() && paragraphResize_->submitted) {
+        paragraphResize_.reset();
+        sceneSurface_->setHiddenDrawingOwners({});
+        interactionSurface_->update();
+        return;
+    }
     if (!submittedCommand_.has_value()) {
         return;
     }
     if (accepted) {
         lastCompletedCommand_ = submittedCommandId_;
+        commandSemanticIds_.clear();
     } else {
         commandSession_ = *submittedCommand_;
+        static_cast<void>(commandSession_.prepareRejectedDestinationRetry());
     }
     submittedCommand_.reset();
     submittedCommandId_.clear();
@@ -399,17 +1161,20 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
         return false;
     }
     const QString normalized = input.toString().trimmed().toLower();
-    const bool historyInput = normalized == QStringLiteral("undo") || normalized == QStringLiteral("redo") ||
+    const bool historyInput =
+        normalized == QStringLiteral("undo") || normalized == QStringLiteral("redo") ||
         normalized == QStringLiteral("edit.undo") || normalized == QStringLiteral("edit.redo");
     if (historyInput && !commandSession_.isActive()) {
         if (zoomOptionPending_ || !canonicalEditHandler_ ||
-            commandSession_.begin(QStringView{normalized}) != commands::CommandStartResult::Started) {
+            commandSession_.begin(QStringView{normalized}) !=
+                commands::CommandStartResult::Started) {
             return false;
         }
         return completeCommand();
     }
     if (normalized.isEmpty() && !commandSession_.isActive() && !zoomOptionPending_ &&
-        (lastCompletedCommand_ == QStringLiteral("edit.undo") || lastCompletedCommand_ == QStringLiteral("edit.redo"))) {
+        (lastCompletedCommand_ == QStringLiteral("edit.undo") ||
+         lastCompletedCommand_ == QStringLiteral("edit.redo"))) {
         return executeCommandText(QStringView{lastCompletedCommand_});
     }
     if ((normalized == QStringLiteral("edit.undo") || normalized == QStringLiteral("edit.redo")) &&
@@ -458,8 +1223,8 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
                 return false;
             }
             const auto previous = precisionViewport_;
-            precisionViewport_.zoom = std::clamp(requestedZoom,
-                precisionViewport_.minimumZoom, precisionViewport_.maximumZoom);
+            precisionViewport_.zoom = std::clamp(
+                requestedZoom, precisionViewport_.minimumZoom, precisionViewport_.maximumZoom);
             rememberZoomView(previous);
             zoomOptionPending_ = false;
             applyViewport();
@@ -490,6 +1255,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     if (normalized == QStringLiteral("cancel")) {
         zoomOptionPending_ = false;
         commandSession_.cancel();
+        commandSemanticIds_.clear();
         marqueeActive_ = false;
         panning_ = false;
         spacePanEnabled_ = false;
@@ -498,7 +1264,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
         if (inspectionSelectionHandler_) {
             inspectionSelectionHandler_({}, false);
         }
-        interactionSurface_->setCursor(Qt::CrossCursor);
+        interactionSurface_->setCursor(Qt::BlankCursor);
         interactionSurface_->update();
         return true;
     }
@@ -568,8 +1334,20 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
             return true;
         }
     }
+    if (commandSession_.activeCommandId() == QStringLiteral("modify.rotate")) {
+        const auto pivotSelection = commandSession_;
+        if (commandSession_.acceptRotationAngle(QStringView{normalized})) {
+            if (!completeCommand()) {
+                commandSession_ = pivotSelection;
+                interactionSurface_->update();
+                return false;
+            }
+            return true;
+        }
+    }
     if (normalized == QStringLiteral("select")) {
         commandSession_.cancel();
+        commandSemanticIds_.clear();
         interactionSurface_->update();
         return true;
     }
@@ -578,12 +1356,14 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("pan")) {
         commandSession_.cancel();
+        commandSemanticIds_.clear();
         interactionSurface_->setFocus();
         return true;
     }
     if (commandSession_.isActive()) {
         const QPointF anchor = commandSession_.anchor().value_or(pointerSnap_.scenePoint);
-        const bool accepted = commandSession_.acceptCoordinateInput(QStringView{normalized}, anchor);
+        const bool accepted =
+            commandSession_.acceptCoordinateInput(QStringView{normalized}, anchor);
         interactionSurface_->update();
         return accepted;
     }
@@ -705,6 +1485,23 @@ void DrawingWorkspace::setObjectSnapEnabled(const bool enabled) {
     interactionSurface_->update();
 }
 
+void DrawingWorkspace::setSegmentSnapKind(const commands::SnapKind kind) {
+    if (kind != commands::SnapKind::None && kind != commands::SnapKind::Nearest &&
+        kind != commands::SnapKind::Perpendicular && kind != commands::SnapKind::Tangent &&
+        kind != commands::SnapKind::Extension) {
+        return;
+    }
+    snapSettings_.segmentKind = kind;
+    if (pointerAvailable_) {
+        updatePointer(pointerPixel_);
+    }
+    interactionSurface_->update();
+}
+
+commands::SnapKind DrawingWorkspace::segmentSnapKind() const noexcept {
+    return snapSettings_.segmentKind;
+}
+
 void DrawingWorkspace::setOrthoEnabled(const bool enabled) {
     snapSettings_.orthoEnabled = enabled;
     if (enabled) {
@@ -764,6 +1561,9 @@ QSize DrawingWorkspace::sizeHint() const {
 }
 
 bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == interactionSurface_ && event->type() == QEvent::ContextMenu) {
+        return showPathVertexMenu(static_cast<QContextMenuEvent*>(event)->pos());
+    }
     if (watched != interactionSurface_) {
         return QWidget::eventFilter(watched, event);
     }
@@ -800,6 +1600,18 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::MouseMove: {
         auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (paragraphResize_.has_value()) {
+            if (!paragraphResize_->submitted) {
+                const qreal width =
+                    precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent).x() -
+                    paragraphResize_->text.position.x();
+                if (std::isfinite(width) && width > 0 && width <= 1000) {
+                    paragraphResize_->width = width;
+                }
+                interactionSurface_->update();
+            }
+            return true;
+        }
         if (panning_) {
             precisionViewport_.panBy(mouseEvent->position() - previousPanPixel_);
             previousPanPixel_ = mouseEvent->position();
@@ -815,6 +1627,31 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::MouseButtonPress: {
         auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (paragraphResize_.has_value()) {
+            return true;
+        }
+        if (mouseEvent->button() == Qt::LeftButton && mouseEvent->modifiers() == Qt::NoModifier &&
+            !commandSession_.isActive() && !submittedCommand_.has_value() &&
+            canonicalEditHandler_ && selection_.size() == 1 && sceneSurface_->scene() != nullptr) {
+            for (const auto& text : sceneSurface_->scene()->texts()) {
+                if (!selection_.contains(text.id) || !semanticMemberIds_.value(text.id).isEmpty() ||
+                    semanticItemIds_.value(text.id).isEmpty()) {
+                    continue;
+                }
+                const qreal width = text.paragraphWidth > 0
+                                        ? text.paragraphWidth
+                                        : text.bounds.right() - text.position.x();
+                const QPointF grip = precisionViewport_.pixelPoint(
+                    QPointF{text.position.x() + width, text.bounds.center().y()}, pixelExtent);
+                if ((QLineF{grip, mouseEvent->position()}.length() <= gripRadiusPixels + 2) &&
+                    width > 0) {
+                    paragraphResize_ = ParagraphResize{text, width, false, mouseEvent->position()};
+                    interactionSurface_->setFocus();
+                    interactionSurface_->update();
+                    return true;
+                }
+            }
+        }
         interactionSurface_->setFocus();
         updatePointer(mouseEvent->position());
         if (mouseEvent->button() == Qt::MiddleButton ||
@@ -828,7 +1665,254 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         if (mouseEvent->button() != Qt::LeftButton) {
             return false;
         }
+        if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
+            canonicalEditHandler_ && mouseEvent->modifiers() == Qt::NoModifier) {
+            const auto hits =
+                sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
+            if (!hits.isEmpty() && !selection_.contains(hits.front())) {
+                selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
+                if (inspectionSelectionHandler_) {
+                    inspectionSelectionHandler_(selection_.selectedIds(), false);
+                }
+            }
+        }
+        if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
+            selection_.size() > 0 && canonicalEditHandler_) {
+            radialGripDrag_.reset();
+            const auto scene = sceneSurface_->scene();
+            if (selection_.size() == 1 && scene != nullptr &&
+                mouseEvent->modifiers() == Qt::NoModifier) {
+                const quint64 selected = selection_.selectedIds().front();
+                const auto axes = semanticMemberIds_.value(selected).isEmpty()
+                                      ? affineEllipseAxes(*scene, selected)
+                                      : std::nullopt;
+                if (axes.has_value()) {
+                    for (const int axis : {1, 2, -1, -2}) {
+                        const QPointF endpoint = (*axes)[static_cast<std::size_t>(std::abs(axis))];
+                        const QPointF point = axis < 0 ? (*axes)[0] * 2.0 - endpoint : endpoint;
+                        const QPointF pixel = precisionViewport_.pixelPoint(point, pixelExtent);
+                        if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                gripRadiusPixels + 2.0 &&
+                            commandSession_.begin(QStringView{u"modify.move"}) ==
+                                commands::CommandStartResult::Started) {
+                            static_cast<void>(commandSession_.selectEllipseAxis(axis, *axes));
+                            commandSemanticIds_.clear();
+                            objectDragActive_ = commandSession_.acceptPoint(point);
+                            dragOriginPixel_ = mouseEvent->position();
+                            interactionSurface_->update();
+                            return true;
+                        }
+                    }
+                }
+                const auto& curves = scene->segments().analyticRadials;
+                const auto curve =
+                    std::find_if(curves.cbegin(), curves.cend(), [selected](const auto& radial) {
+                        return radial.id == selected;
+                    });
+                if (curve != curves.cend() && curve->kind == canvas::PrimitiveKind::Arc &&
+                    curve->hasDefiningPoints && semanticMemberIds_.value(selected).isEmpty()) {
+                    for (std::size_t index = 0; index < curve->definingPoints.size(); ++index) {
+                        const QPointF point = curve->definingPoints[index];
+                        const QPointF pixel = precisionViewport_.pixelPoint(point, pixelExtent);
+                        if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                gripRadiusPixels + 2.0 &&
+                            commandSession_.begin(QStringView{u"modify.move"}) ==
+                                commands::CommandStartResult::Started) {
+                            static_cast<void>(commandSession_.selectArcPoint(
+                                static_cast<int>(index + 1), curve->definingPoints));
+                            commandSemanticIds_.clear();
+                            objectDragActive_ = commandSession_.acceptPoint(point);
+                            dragOriginPixel_ = mouseEvent->position();
+                            interactionSurface_->update();
+                            return true;
+                        }
+                    }
+                }
+                if (curve != curves.cend() && semanticMemberIds_.value(selected).isEmpty() &&
+                    std::count_if(
+                        curves.cbegin(),
+                        curves.cend(),
+                        [selected](const auto& radial) { return radial.id == selected; }) == 1 &&
+                    (curve->kind == canvas::PrimitiveKind::Circle ||
+                     curve->kind == canvas::PrimitiveKind::Ellipse)) {
+                    const std::array<QPointF, 4> offsets{QPointF{curve->radiusX, 0.0},
+                                                         QPointF{0.0, curve->radiusY},
+                                                         QPointF{-curve->radiusX, 0.0},
+                                                         QPointF{0.0, -curve->radiusY}};
+                    for (std::size_t index = 0; index < offsets.size(); ++index) {
+                        const QPointF gripPixel = precisionViewport_.pixelPoint(
+                            curve->center + offsets[index], pixelExtent);
+                        if (QLineF{gripPixel, mouseEvent->position()}.length() <=
+                                gripRadiusPixels + 2.0 &&
+                            commandSession_.begin(QStringView{u"modify.scale"}) ==
+                                commands::CommandStartResult::Started) {
+                            radialGripDrag_ =
+                                RadialGripDrag{curve->center,
+                                               QSizeF{curve->radiusX, curve->radiusY},
+                                               curve->kind == canvas::PrimitiveKind::Circle,
+                                               static_cast<int>(index % 2)};
+                            commandSemanticIds_.clear();
+                            objectDragActive_ = commandSession_.acceptPoint(curve->center);
+                            dragOriginPixel_ = mouseEvent->position();
+                            interactionSurface_->update();
+                            return true;
+                        }
+                    }
+                }
+            }
+            const auto records = visibleSelectionRecords(
+                sceneSurface_->scene(), precisionViewport_, pixelExtent, &selection_);
+            for (const auto& record : records) {
+                if (!selection_.contains(record.itemId) ||
+                    (record.gripPoints.size() != 4 && record.gripPoints.size() != 5)) {
+                    continue;
+                }
+                const QPointF center = record.gripPoints.first();
+                const auto& radialGrips = sceneSurface_->scene()->segments().analyticRadials;
+                if (!std::any_of(
+                        radialGrips.cbegin(), radialGrips.cend(), [&record](const auto& curve) {
+                            return curve.id == record.itemId;
+                        })) {
+                    continue;
+                }
+                const QPointF centerPixel = precisionViewport_.pixelPoint(center, pixelExtent);
+                if (QLineF{centerPixel, mouseEvent->position()}.length() > gripRadiusPixels + 2.0) {
+                    continue;
+                }
+                if (commandSession_.begin(QStringView{u"modify.move"}) ==
+                    commands::CommandStartResult::Started) {
+                    commandSemanticIds_.clear();
+                    objectDragActive_ = commandSession_.acceptPoint(center);
+                    dragOriginPixel_ = mouseEvent->position();
+                    interactionSurface_->update();
+                    return true;
+                }
+            }
+        }
+        if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
+            canonicalEditHandler_ &&
+            (mouseEvent->modifiers() == Qt::NoModifier ||
+             mouseEvent->modifiers() == Qt::ShiftModifier) &&
+            selection_.size() == 1) {
+            const auto scene = sceneSurface_->scene();
+            if (scene != nullptr) {
+                const auto& segments = scene->segments();
+                const quint64 selected = selection_.selectedIds().front();
+                const qsizetype index = segments.ids.indexOf(selected);
+                if (mouseEvent->modifiers() == Qt::NoModifier && index >= 0 &&
+                    segments.ids.count(selected) == 1 && segments.exactLinear[index] != 0) {
+                    const QVector<QPointF> endpoints{segments.starts[index], segments.ends[index]};
+                    for (qsizetype endpoint = 0; endpoint < endpoints.size(); ++endpoint) {
+                        const QPointF pixel =
+                            QPointF{pixelExtent.width() / 2.0, pixelExtent.height() / 2.0} +
+                            (endpoints[endpoint] - precisionViewport_.center) *
+                                precisionViewport_.zoom;
+                        if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                snapSettings_.tolerancePixels &&
+                            commandSession_.begin(QStringView{u"modify.move"}) ==
+                                commands::CommandStartResult::Started) {
+                            commandSemanticIds_.clear();
+                            static_cast<void>(commandSession_.selectLineEndpoint(
+                                static_cast<int>(endpoint) + 1, endpoints[1 - endpoint]));
+                            objectDragActive_ = commandSession_.acceptPoint(endpoints[endpoint]);
+                            dragOriginPixel_ = mouseEvent->position();
+                            interactionSurface_->update();
+                            return true;
+                        }
+                    }
+                }
+                QVector<QPointF> pathPoints;
+                bool continuousPath = true;
+                for (qsizetype segment = 0; segment < segments.size(); ++segment) {
+                    if (segments.ids[segment] != selected) {
+                        continue;
+                    }
+                    if (segments.exactLinear[segment] == 0 ||
+                        (!pathPoints.isEmpty() && pathPoints.last() != segments.starts[segment])) {
+                        continuousPath = false;
+                        break;
+                    }
+                    if (pathPoints.isEmpty()) {
+                        pathPoints.append(segments.starts[segment]);
+                    }
+                    pathPoints.append(segments.ends[segment]);
+                }
+                if (continuousPath && pathPoints.size() >= 2) {
+                    const auto beginPathGrip = [this, mouseEvent](int gripIndex,
+                                                                  const QVector<QPointF>& points,
+                                                                  bool insertion,
+                                                                  bool segmentMove,
+                                                                  const QPointF& origin) {
+                        if (commandSession_.begin(QStringView{u"modify.move"}) !=
+                            commands::CommandStartResult::Started) {
+                            return false;
+                        }
+                        const bool selectedGrip =
+                            segmentMove ? commandSession_.selectPathSegment(gripIndex, points)
+                            : insertion ? commandSession_.selectPathInsertion(gripIndex, points)
+                                        : commandSession_.selectPathVertex(gripIndex, points);
+                        if (!selectedGrip || !commandSession_.acceptPoint(origin)) {
+                            commandSession_.cancel();
+                            return false;
+                        }
+                        commandSemanticIds_.clear();
+                        objectDragActive_ = true;
+                        dragOriginPixel_ = mouseEvent->position();
+                        interactionSurface_->update();
+                        return true;
+                    };
+                    QVector<qsizetype> vertexPriority;
+                    vertexPriority.reserve(pathPoints.size());
+                    vertexPriority.append(0);
+                    vertexPriority.append(pathPoints.size() - 1);
+                    for (qsizetype vertex = 1; vertex + 1 < pathPoints.size(); ++vertex) {
+                        vertexPriority.append(vertex);
+                    }
+                    for (const qsizetype vertex : vertexPriority) {
+                        if (mouseEvent->modifiers() != Qt::NoModifier) {
+                            break;
+                        }
+                        const auto pixel =
+                            precisionViewport_.pixelPoint(pathPoints[vertex], pixelExtent);
+                        if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                snapSettings_.tolerancePixels &&
+                            beginPathGrip(static_cast<int>(vertex) + 1,
+                                          pathPoints,
+                                          false,
+                                          false,
+                                          pathPoints[vertex])) {
+                            return true;
+                        }
+                    }
+                    for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
+                        const QPointF midpoint =
+                            pathPoints[segment - 1] / 2 + pathPoints[segment] / 2;
+                        const auto pixel = precisionViewport_.pixelPoint(midpoint, pixelExtent);
+                        if (QLineF{pixel, mouseEvent->position()}.length() <=
+                                snapSettings_.tolerancePixels &&
+                            beginPathGrip(static_cast<int>(segment),
+                                          pathPoints,
+                                          true,
+                                          mouseEvent->modifiers() == Qt::ShiftModifier,
+                                          midpoint)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         if (commandSession_.isActive()) {
+            if (commandSession_.isPointGripEdit()) {
+                if (commandSession_.acceptGripDestination(pointerSnap_.scenePoint,
+                                                          pointerSnap_.kind ==
+                                                                  commands::SnapKind::ElectricalPort
+                                                              ? pointerSnap_.semanticId
+                                                              : QString{})) {
+                    static_cast<void>(completeCommand());
+                }
+                interactionSurface_->update();
+                return true;
+            }
             const bool accepted = commandSession_.acceptPoint(
                 pointerSnap_.scenePoint,
                 pointerSnap_.kind == commands::SnapKind::ElectricalPort ? pointerSnap_.semanticId
@@ -840,9 +1924,21 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         const QVector<canvas::SceneItemId> hits =
             sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
         if (!hits.isEmpty()) {
-            selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
+            const bool plainPress = mouseEvent->modifiers() == Qt::NoModifier;
+            const bool selectedHit = selection_.selectedIds().contains(hits.front());
+            if (!plainPress || !selectedHit) {
+                selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
+            }
             if (inspectionSelectionHandler_) {
                 inspectionSelectionHandler_(selection_.selectedIds(), false);
+            }
+            if (plainPress && canonicalEditHandler_ && !submittedCommand_.has_value() &&
+                !selection_.selectedIds().isEmpty() &&
+                commandSession_.begin(QStringView{u"modify.move"}) ==
+                    commands::CommandStartResult::Started) {
+                commandSemanticIds_.clear();
+                objectDragActive_ = commandSession_.acceptPoint(pointerSnap_.scenePoint);
+                dragOriginPixel_ = mouseEvent->position();
             }
             interactionSurface_->update();
             return true;
@@ -854,10 +1950,76 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::MouseButtonRelease: {
         auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (paragraphResize_.has_value() && mouseEvent->button() == Qt::LeftButton) {
+            if (paragraphResize_->submitted) {
+                return true;
+            }
+            const qreal width =
+                precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent).x() -
+                paragraphResize_->text.position.x();
+            if ((QLineF{paragraphResize_->originPixel, mouseEvent->position()}.length() < 3.0) ||
+                !std::isfinite(width) || width <= 0 || width > 1000 ||
+                width == paragraphResize_->text.paragraphWidth) {
+                paragraphResize_.reset();
+            } else {
+                paragraphResize_->width = width;
+                paragraphResize_->submitted = true;
+                commands::CanonicalEditRequest request;
+                request.commandId = QStringLiteral("modify.appearance");
+                request.selectedItemIds = {paragraphResize_->text.id};
+                request.semanticIds = {semanticItemIds_.value(paragraphResize_->text.id)};
+                request.attributes.insert(QStringLiteral("paragraph_width"),
+                                          QString::number(width, 'g', 17));
+                if (!dispatchCanonicalEdit(request) || !canonicalEditConfirmationRequired_) {
+                    paragraphResize_.reset();
+                }
+            }
+            interactionSurface_->update();
+            return true;
+        }
+        if (objectDragActive_ && mouseEvent->button() == Qt::LeftButton) {
+            objectDragActive_ = false;
+            if (QLineF{dragOriginPixel_, mouseEvent->position()}.length() < 3.0) {
+                commandSession_.cancel();
+                radialGripDrag_.reset();
+                commandSemanticIds_.clear();
+                interactionSurface_->update();
+                return true;
+            }
+            updatePointer(mouseEvent->position());
+            if (radialGripDrag_.has_value()) {
+                const auto grip = *radialGripDrag_;
+                if (grip.factorX == 1.0 && grip.factorY == 1.0) {
+                    commandSession_.cancel();
+                    commandSemanticIds_.clear();
+                    radialGripDrag_.reset();
+                    interactionSurface_->update();
+                    return true;
+                }
+                const QString factors = grip.circular ? QString::number(grip.factorX, 'g', 17)
+                                                      : QStringLiteral("%1x%2")
+                                                            .arg(grip.factorX, 0, 'g', 17)
+                                                            .arg(grip.factorY, 0, 'g', 17);
+                if (commandSession_.acceptScaleFactor(QStringView{factors})) {
+                    static_cast<void>(completeCommand());
+                } else {
+                    commandSession_.cancel();
+                    commandSemanticIds_.clear();
+                }
+                radialGripDrag_.reset();
+                interactionSurface_->update();
+                return true;
+            }
+            if (commandSession_.acceptPoint(pointerSnap_.scenePoint)) {
+                static_cast<void>(completeCommand());
+            }
+            interactionSurface_->update();
+            return true;
+        }
         if (panning_ &&
             (mouseEvent->button() == Qt::MiddleButton || mouseEvent->button() == Qt::LeftButton)) {
             panning_ = false;
-            interactionSurface_->setCursor(Qt::CrossCursor);
+            interactionSurface_->setCursor(Qt::BlankCursor);
             return true;
         }
         if (mouseEvent->button() != Qt::LeftButton || !marqueeActive_) {
@@ -907,6 +2069,51 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::KeyPress: {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
+            selection_.size() > 0 && !keyEvent->modifiers().testFlag(Qt::ControlModifier) &&
+            !keyEvent->modifiers().testFlag(Qt::AltModifier) &&
+            !keyEvent->modifiers().testFlag(Qt::MetaModifier)) {
+            if (keyEvent->key() == Qt::Key_Delete) {
+                if (!keyEvent->isAutoRepeat() && canonicalEditHandler_ &&
+                    commandSession_.begin(QStringView{u"modify.erase"}) ==
+                        commands::CommandStartResult::Started) {
+                    commandSemanticIds_.clear();
+                    static_cast<void>(completeCommand());
+                }
+                return true;
+            }
+            QPointF direction;
+            switch (keyEvent->key()) {
+            case Qt::Key_Left:
+                direction = QPointF{-1.0, 0.0};
+                break;
+            case Qt::Key_Right:
+                direction = QPointF{1.0, 0.0};
+                break;
+            case Qt::Key_Up:
+                direction = QPointF{0.0, -1.0};
+                break;
+            case Qt::Key_Down:
+                direction = QPointF{0.0, 1.0};
+                break;
+            default:
+                break;
+            }
+            if (!direction.isNull() && canonicalEditHandler_) {
+                const qreal step = snapSettings_.gridEnabled ? snapSettings_.gridSpacing : 1.0;
+                const qreal multiplier =
+                    keyEvent->modifiers().testFlag(Qt::ShiftModifier) ? 10.0 : 1.0;
+                if (std::isfinite(step) && step > 0.0 &&
+                    commandSession_.begin(QStringView{u"modify.move"}) ==
+                        commands::CommandStartResult::Started) {
+                    commandSemanticIds_.clear();
+                    static_cast<void>(commandSession_.acceptPoint(QPointF{}));
+                    static_cast<void>(commandSession_.acceptPoint(direction * step * multiplier));
+                    static_cast<void>(completeCommand());
+                }
+                return true;
+            }
+        }
         if (keyEvent->matches(QKeySequence::SelectAll)) {
             if (!keyEvent->isAutoRepeat()) {
                 static_cast<void>(selectAllDrawingItems());
@@ -923,6 +2130,15 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
         if (keyEvent->key() == Qt::Key_Escape) {
+            if (paragraphResize_.has_value()) {
+                if (!paragraphResize_->submitted) {
+                    paragraphResize_.reset();
+                    interactionSurface_->update();
+                }
+                return true;
+            }
+            objectDragActive_ = false;
+            radialGripDrag_.reset();
             static_cast<void>(executeCommandText(QStringView{u"cancel"}));
             return true;
         }
@@ -945,15 +2161,21 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
         if (keyEvent->key() == Qt::Key_F9) {
-            setGridSnapEnabled(!gridSnapEnabled());
+            if (!keyEvent->isAutoRepeat()) {
+                setGridSnapEnabled(!gridSnapEnabled());
+            }
             return true;
         }
         if (keyEvent->key() == Qt::Key_F8) {
-            setOrthoEnabled(!orthoEnabled());
+            if (!keyEvent->isAutoRepeat()) {
+                setOrthoEnabled(!orthoEnabled());
+            }
             return true;
         }
         if (keyEvent->key() == Qt::Key_F10) {
-            setPolarEnabled(!polarEnabled());
+            if (!keyEvent->isAutoRepeat()) {
+                setPolarEnabled(!polarEnabled());
+            }
             return true;
         }
         if (commandInputHandler_ && !keyEvent->text().isEmpty() &&
@@ -972,7 +2194,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             const bool repeatOrComplete = spacePanEnabled_ && !spacePanUsed_ && !panning_;
             spacePanEnabled_ = false;
             if (!panning_) {
-                interactionSurface_->setCursor(Qt::CrossCursor);
+                interactionSurface_->setCursor(Qt::BlankCursor);
             }
             if (repeatOrComplete) {
                 static_cast<void>(executeCommandText(QStringView{}));
@@ -982,7 +2204,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         return false;
     }
     case QEvent::Enter:
-        interactionSurface_->setCursor(Qt::CrossCursor);
+        interactionSurface_->setCursor(Qt::BlankCursor);
         return false;
     case QEvent::Leave:
         pointerAvailable_ = false;
@@ -1002,8 +2224,15 @@ void DrawingWorkspace::updatePointer(const QPointF& pixelPoint) {
     }
     const QPointF scenePoint = precisionViewport_.scenePoint(pixelPoint, pixelExtent);
     const qreal toleranceScene = snapSettings_.tolerancePixels / precisionViewport_.zoom;
-    const auto candidates = nearbySnapCandidates(
-        sceneSurface_->scene(), scenePoint, toleranceScene, electricalPortSnaps_);
+    const auto candidates =
+        snapSettings_.objectEnabled           ? nearbySnapCandidates(sceneSurface_->scene(),
+                                                           scenePoint,
+                                                           toleranceScene,
+                                                           electricalPortSnaps_,
+                                                           commandSession_.anchor(),
+                                                           snapSettings_.segmentKind)
+        : snapSettings_.electricalPortEnabled ? electricalPortSnaps_
+                                              : QVector<commands::SnapCandidate>{};
     pointerSnap_ = snapResolver_.resolve(scenePoint,
                                          commandSession_.anchor(),
                                          precisionViewport_,
@@ -1011,6 +2240,18 @@ void DrawingWorkspace::updatePointer(const QPointF& pixelPoint) {
                                          candidates,
                                          snapSettings_);
     commandSession_.updatePointer(pointerSnap_.scenePoint);
+    if (radialGripDrag_.has_value() && commandSession_.isActive()) {
+        auto& grip = *radialGripDrag_;
+        const QPointF delta = pointerSnap_.scenePoint - grip.center;
+        if (grip.circular) {
+            grip.factorX = std::hypot(delta.x(), delta.y()) / grip.radii.width();
+            grip.factorY = grip.factorX;
+        } else if (grip.axis == 0) {
+            grip.factorX = std::abs(delta.x()) / grip.radii.width();
+        } else {
+            grip.factorY = std::abs(delta.y()) / grip.radii.height();
+        }
+    }
 }
 
 void DrawingWorkspace::applyViewport() {
@@ -1025,16 +2266,47 @@ bool DrawingWorkspace::completeCommand() {
     }
     const auto previousSession = commandSession_;
     const bool historyCommand = commandSession_.activeCommandId() == QStringLiteral("edit.undo") ||
-        commandSession_.activeCommandId() == QStringLiteral("edit.redo");
-    auto request = commandSession_.complete(historyCommand ? QVector<quint64>{} : selection_.selectedIds());
+                                commandSession_.activeCommandId() == QStringLiteral("edit.redo");
+    auto request = commandSession_.complete(historyCommand || !commandSemanticIds_.isEmpty()
+                                                ? QVector<quint64>{}
+                                                : selection_.selectedIds());
     if (!request.has_value()) {
         return false;
     }
+    request->semanticIds.append(commandSemanticIds_);
+    if (request->commandId == QStringLiteral("block.remove")) {
+        QString instanceId;
+        bool sameInstance = true;
+        for (const quint64 itemId : request->selectedItemIds) {
+            const QString memberId = semanticMemberIds_.value(itemId);
+            const QString ownerId = semanticItemIds_.value(itemId);
+            if (!memberId.isEmpty() && !request->semanticIds.contains(memberId)) {
+                request->semanticIds.append(memberId);
+            }
+            if (instanceId.isEmpty()) {
+                instanceId = ownerId;
+            } else if (ownerId != instanceId) {
+                sameInstance = false;
+            }
+        }
+        if (sameInstance && !instanceId.isEmpty()) {
+            request->attributes.insert(QStringLiteral("block_instance_id"), instanceId);
+        }
+    }
     for (const quint64 itemId : request->selectedItemIds) {
+        if (request->commandId == QStringLiteral("block.remove")) {
+            continue;
+        }
         const QString semanticId = semanticItemIds_.value(itemId);
-        if (!request->commandId.startsWith(QStringLiteral("draw.")) &&
-            !semanticId.isEmpty() && !request->semanticIds.contains(semanticId)) {
-            request->semanticIds.append(semanticId);
+        const QString memberId = semanticMemberIds_.value(itemId);
+        const bool editsSharedBlockMember =
+            request->commandId == QStringLiteral("modify.text") ||
+            request->commandId == QStringLiteral("modify.appearance");
+        const QString targetId =
+            editsSharedBlockMember && !memberId.isEmpty() ? memberId : semanticId;
+        if (!request->commandId.startsWith(QStringLiteral("draw.")) && !targetId.isEmpty() &&
+            !request->semanticIds.contains(targetId)) {
+            request->semanticIds.append(targetId);
         }
     }
     const bool dispatched = dispatchCanonicalEdit(*request);
@@ -1044,6 +2316,7 @@ bool DrawingWorkspace::completeCommand() {
             submittedCommandId_ = request->commandId;
         } else {
             lastCompletedCommand_ = request->commandId;
+            commandSemanticIds_.clear();
         }
     } else {
         commandSession_ = previousSession;

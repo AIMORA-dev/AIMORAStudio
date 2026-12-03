@@ -10,7 +10,9 @@
 #include <QString>
 #include <QTransform>
 #include <QVector>
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -47,6 +49,8 @@ struct PrimitiveVector final {
     qreal startDegrees{0.0};
     qreal sweepDegrees{0.0};
     quint32 styleIndex{0};
+    std::array<QPointF, 3> definingPoints{};
+    bool hasDefiningPoints{false};
 };
 
 struct SymbolGeometrySource final {
@@ -71,6 +75,9 @@ struct SceneTextSource final {
     qreal pointSize{10.0};
     quint32 styleIndex{0};
     QRectF bounds;
+    bool bold{false};
+    bool italic{false};
+    qreal paragraphWidth{0.0};
 };
 
 struct ScenePageSource final {
@@ -109,12 +116,30 @@ struct SceneLimits final {
     [[nodiscard]] bool isValid() const noexcept;
 };
 
+struct AnalyticRadialGeometry final {
+    SceneItemId id{0};
+    QPointF center;
+    qreal radiusX{0.0};
+    qreal radiusY{0.0};
+    qreal startDegrees{0.0};
+    qreal sweepDegrees{0.0};
+    PrimitiveKind kind{PrimitiveKind::Circle};
+    std::array<QPointF, 3> definingPoints{};
+    bool hasDefiningPoints{false};
+};
+
+inline constexpr quint32 noAnalyticRadialIndex = std::numeric_limits<quint32>::max();
+
 struct SegmentBuffer final {
     QVector<QPointF> starts;
     QVector<QPointF> ends;
     QVector<quint32> styleIndices;
+    QVector<qreal> dashOffsets;
     QVector<SceneItemId> ids;
     QVector<QRectF> bounds;
+    QVector<quint8> exactLinear;
+    QVector<quint32> analyticRadialIndices;
+    QVector<AnalyticRadialGeometry> analyticRadials;
 
     [[nodiscard]] bool isValid(qsizetype styleCount) const noexcept;
     [[nodiscard]] qsizetype size() const noexcept;
@@ -125,6 +150,7 @@ struct SymbolGeometry final {
     quint64 key{0};
     SegmentBuffer detail;
     SegmentBuffer compact;
+    SceneSpatialIndex detailIndex;
     QRectF bounds;
 };
 
@@ -145,6 +171,9 @@ struct SceneText final {
     qreal pointSize{10.0};
     quint32 styleIndex{0};
     QRectF bounds;
+    bool bold{false};
+    bool italic{false};
+    qreal paragraphWidth{0.0};
 };
 
 struct ScenePage final {

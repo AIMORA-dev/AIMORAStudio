@@ -6,7 +6,6 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QtEndian>
-
 #include <array>
 #include <limits>
 #include <utility>
@@ -24,26 +23,26 @@ constexpr qsizetype payloadLengthBytes = 4;
 }
 
 void setError(QString* errorCode, QString* message, QString code, QString text) {
-    if(errorCode != nullptr) {
+    if (errorCode != nullptr) {
         *errorCode = std::move(code);
     }
-    if(message != nullptr) {
+    if (message != nullptr) {
         *message = std::move(text);
     }
 }
 
 [[nodiscard]] bool hasValidMagic(const QByteArray& buffer) {
-    return buffer.size() >= magicBytes
-        && QByteArrayView{buffer}.first(magicBytes)
-            == QByteArrayView{generated::frameMagic.data(), magicBytes};
+    return buffer.size() >= magicBytes &&
+           QByteArrayView{buffer}.first(magicBytes) ==
+               QByteArrayView{generated::frameMagic.data(), magicBytes};
 }
 
 [[nodiscard]] std::optional<FrameKind> parseFrameKind(char value) {
     const auto byte = static_cast<unsigned char>(value);
-    if(byte == generated::controlFrameKind) {
+    if (byte == generated::controlFrameKind) {
         return FrameKind::Control;
     }
-    if(byte == generated::binaryFrameKind) {
+    if (byte == generated::binaryFrameKind) {
         return FrameKind::Binary;
     }
     return std::nullopt;
@@ -62,10 +61,11 @@ void appendBigEndianU32(QByteArray& target, quint32 value) {
 } // namespace
 
 QByteArray encodeFrame(const ServiceFrame& frame, const ClientLimits& limits) {
-    if(!limits.isValid() || frame.payload.size() > frameLimit(frame.kind, limits)) {
+    if (!limits.isValid() || !parseFrameKind(static_cast<char>(frame.kind)).has_value() ||
+        frame.payload.size() > frameLimit(frame.kind, limits)) {
         return {};
     }
-    if(frame.payload.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
+    if (frame.payload.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
         return {};
     }
 
@@ -80,7 +80,7 @@ QByteArray encodeFrame(const ServiceFrame& frame, const ClientLimits& limits) {
 }
 
 FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
-    if(!limits.isValid()) {
+    if (!limits.isValid()) {
         return {
             FrameDecodeStatus::Invalid,
             std::nullopt,
@@ -88,10 +88,10 @@ FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
             QStringLiteral("The configured client limits are invalid."),
         };
     }
-    if(buffer.size() < generated::frameHeaderBytes) {
+    if (buffer.size() < generated::frameHeaderBytes) {
         return {};
     }
-    if(!hasValidMagic(buffer)) {
+    if (!hasValidMagic(buffer)) {
         return {
             FrameDecodeStatus::Invalid,
             std::nullopt,
@@ -100,7 +100,7 @@ FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
         };
     }
     const auto kind = parseFrameKind(buffer.at(magicBytes));
-    if(!kind.has_value()) {
+    if (!kind.has_value()) {
         return {
             FrameDecodeStatus::Invalid,
             std::nullopt,
@@ -108,8 +108,8 @@ FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
             QStringLiteral("The frame kind is unsupported."),
         };
     }
-    for(qsizetype index = reservedOffset; index < payloadLengthOffset; ++index) {
-        if(buffer.at(index) != '\0') {
+    for (qsizetype index = reservedOffset; index < payloadLengthOffset; ++index) {
+        if (buffer.at(index) != '\0') {
             return {
                 FrameDecodeStatus::Invalid,
                 std::nullopt,
@@ -121,7 +121,7 @@ FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
 
     const quint32 payloadSizeValue = readBigEndianU32(buffer.constData() + payloadLengthOffset);
     const auto payloadSize = static_cast<qsizetype>(payloadSizeValue);
-    if(payloadSize > frameLimit(*kind, limits)) {
+    if (payloadSize > frameLimit(*kind, limits)) {
         return {
             FrameDecodeStatus::TooLarge,
             std::nullopt,
@@ -130,7 +130,7 @@ FrameDecodeResult takeFrame(QByteArray& buffer, const ClientLimits& limits) {
         };
     }
     const qsizetype completeSize = generated::frameHeaderBytes + payloadSize;
-    if(buffer.size() < completeSize) {
+    if (buffer.size() < completeSize) {
         return {};
     }
 
@@ -147,30 +147,23 @@ QByteArray encodeControlMessage(const QJsonObject& object, const ClientLimits& l
     return encodeFrame(ServiceFrame{FrameKind::Control, payload}, limits);
 }
 
-std::optional<QJsonObject> decodeControlMessage(
-    const ServiceFrame& frame,
-    QString* errorCode,
-    QString* message
-) {
-    if(frame.kind != FrameKind::Control) {
-        setError(
-            errorCode,
-            message,
-            QStringLiteral("FRAME_INVALID"),
-            QStringLiteral("A control frame was expected.")
-        );
+std::optional<QJsonObject>
+decodeControlMessage(const ServiceFrame& frame, QString* errorCode, QString* message) {
+    if (frame.kind != FrameKind::Control) {
+        setError(errorCode,
+                 message,
+                 QStringLiteral("FRAME_INVALID"),
+                 QStringLiteral("A control frame was expected."));
         return std::nullopt;
     }
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(frame.payload, &parseError);
-    if(parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        setError(
-            errorCode,
-            message,
-            QStringLiteral("INVALID_REQUEST"),
-            QStringLiteral("The control payload is not a valid JSON object.")
-        );
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        setError(errorCode,
+                 message,
+                 QStringLiteral("INVALID_REQUEST"),
+                 QStringLiteral("The control payload is not a valid JSON object."));
         return std::nullopt;
     }
     return document.object();
@@ -178,7 +171,7 @@ std::optional<QJsonObject> decodeControlMessage(
 
 QByteArray encodeBinaryPayload(const QJsonObject& metadata, const QByteArray& data) {
     const QByteArray metadataBytes = QJsonDocument{metadata}.toJson(QJsonDocument::Compact);
-    if(metadataBytes.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
+    if (metadataBytes.size() > static_cast<qsizetype>(std::numeric_limits<quint32>::max())) {
         return {};
     }
     QByteArray payload;
@@ -189,46 +182,35 @@ QByteArray encodeBinaryPayload(const QJsonObject& metadata, const QByteArray& da
     return payload;
 }
 
-std::optional<BinaryPayload> decodeBinaryPayload(
-    const ServiceFrame& frame,
-    QString* errorCode,
-    QString* message
-) {
-    if(frame.kind != FrameKind::Binary || frame.payload.size() < payloadLengthBytes) {
-        setError(
-            errorCode,
-            message,
-            QStringLiteral("FRAME_INVALID"),
-            QStringLiteral("A complete binary frame was expected.")
-        );
+std::optional<BinaryPayload>
+decodeBinaryPayload(const ServiceFrame& frame, QString* errorCode, QString* message) {
+    if (frame.kind != FrameKind::Binary || frame.payload.size() < payloadLengthBytes) {
+        setError(errorCode,
+                 message,
+                 QStringLiteral("FRAME_INVALID"),
+                 QStringLiteral("A complete binary frame was expected."));
         return std::nullopt;
     }
 
     const quint32 metadataSizeValue = readBigEndianU32(frame.payload.constData());
     const auto metadataSize = static_cast<qsizetype>(metadataSizeValue);
     const qsizetype metadataEnd = payloadLengthBytes + metadataSize;
-    if(metadataEnd > frame.payload.size()) {
-        setError(
-            errorCode,
-            message,
-            QStringLiteral("FRAME_INVALID"),
-            QStringLiteral("Binary metadata is incomplete.")
-        );
+    if (metadataEnd > frame.payload.size()) {
+        setError(errorCode,
+                 message,
+                 QStringLiteral("FRAME_INVALID"),
+                 QStringLiteral("Binary metadata is incomplete."));
         return std::nullopt;
     }
 
     QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(
-        frame.payload.mid(payloadLengthBytes, metadataSize),
-        &parseError
-    );
-    if(parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        setError(
-            errorCode,
-            message,
-            QStringLiteral("FRAME_INVALID"),
-            QStringLiteral("Binary metadata is not a valid JSON object.")
-        );
+    const QJsonDocument document =
+        QJsonDocument::fromJson(frame.payload.mid(payloadLengthBytes, metadataSize), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        setError(errorCode,
+                 message,
+                 QStringLiteral("FRAME_INVALID"),
+                 QStringLiteral("Binary metadata is not a valid JSON object."));
         return std::nullopt;
     }
     return BinaryPayload{document.object(), frame.payload.mid(metadataEnd)};

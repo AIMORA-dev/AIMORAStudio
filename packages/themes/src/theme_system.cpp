@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/themes/theme_system.hpp"
+#include "aimora/studio/themes/interface_typography.hpp"
 
 #include <QApplication>
 #include <QGuiApplication>
@@ -161,11 +162,11 @@ QPalette makeApplicationPalette(const ThemeTokens& tokens) {
 
 QString makeApplicationStyleSheet(const ThemeTokens& tokens) {
     return QStringLiteral("QToolTip { color: %1; background-color: %2; border: 1px solid %3; "
-                          "padding: 4px; }"
+                          "padding: 0.33em; }"
                           "QMenuBar::item:selected, QMenu::item:selected { "
                           "background-color: %4; color: %1; }"
                           "QDockWidget::title { background-color: %5; color: %1; "
-                          "border-bottom: 1px solid %3; padding: 6px; }"
+                          "border-bottom: 1px solid %3; padding: 0.5em; }"
                           "QWidget#aimoraDrawingWorkspace { background-color: %6; }"
                           "QWidget[aimoraPanel=\"true\"] { background-color: %2; }")
         .arg(cssColor(tokens.textPrimary),
@@ -247,7 +248,8 @@ void ThemeController::applyTheme(bool persist) {
     tokens_ = nextTokens;
 
     application_.setPalette(makeApplicationPalette(tokens_));
-    application_.setStyleSheet(makeApplicationStyleSheet(tokens_));
+    application_.setStyleSheet(
+        interfaceFontStyleSheet(makeApplicationStyleSheet(tokens_), application_.font()));
 
     if (changed || persist) {
         emit themeChanged(requestedMode_, effectiveMode_);

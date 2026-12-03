@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
 
+#include "aimora/studio/canvas/paragraph_layout.hpp"
+
 #include <QFont>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QSet>
 #include <cmath>
+#include <limits>
 
 namespace aimora::studio::shell {
 
-DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload, const QColor& foreground) {
+DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
+                                            const QColor& foreground,
+                                            const bool plotLineweightPreview) {
     const auto fail = [](const QString& error) {
         DrawingSceneDecodeResult result;
         result.error = error;
@@ -29,9 +36,10 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload, const QC
     canvas::SceneStyle style;
     style.stroke = foreground;
     document.styles.append(style);
+    QHash<QString, quint32> displayStyles;
     QSet<QString> owners;
     qsizetype pointCount = 0;
-    for (const QJsonValue& value : items) {
+    for (const auto& value : items) {
         if (!value.isObject()) {
             return fail(QStringLiteral("Invalid drawing display item."));
         }
@@ -39,9 +47,11 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload, const QC
         bool validId = false;
         const quint64 id = item.value(QStringLiteral("item_id")).toString().toULongLong(&validId);
         const QString owner = item.value(QStringLiteral("owner_id")).toString();
+        const QJsonValue memberValue = item.value(QStringLiteral("member_id"));
+        const QString member = memberValue.isUndefined() ? QString{} : memberValue.toString();
         if (!validId || id == 0 || owner.isEmpty() || owner.size() > 1024 ||
-            result.ownerIds.contains(id) || owners.contains(owner) ||
-            !item.value(QStringLiteral("points")).isArray()) {
+            (!memberValue.isUndefined() && (member.isEmpty() || member.size() > 1024)) ||
+            result.ownerIds.contains(id) || !item.value(QStringLiteral("points")).isArray()) {
             return fail(QStringLiteral("Invalid or duplicate drawing identity."));
         }
         QVector<QPointF> points;
@@ -50,7 +60,7 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload, const QC
         if (pointCount > 100000) {
             return fail(QStringLiteral("Drawing display point limit exceeded."));
         }
-        for (const QJsonValue& coordinate : coordinates) {
+        for (const auto& coordinate : coordinates) {
             const QJsonArray pair = coordinate.toArray();
             if (!coordinate.isArray() || pair.size() != 2 || !pair[0].isDouble() ||
                 !pair[1].isDouble() || !std::isfinite(pair[0].toDouble()) ||
@@ -60,53 +70,507 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload, const QC
             points.append({pair[0].toDouble(), pair[1].toDouble()});
         }
         const QString kind = item.value(QStringLiteral("kind")).toString();
+        const bool hasArcPoints = item.contains(QStringLiteral("arc_points"));
+        const bool hasArcGeometry = item.contains(QStringLiteral("arc_geometry"));
+        if (hasArcPoints != hasArcGeometry ||
+            (hasArcPoints &&
+             (kind != QStringLiteral("polyline") ||
+              item.contains(QStringLiteral("ellipse_bounds")) || !member.isEmpty()))) {
+            return fail(QStringLiteral("Invalid or contradictory analytic arc metadata."));
+        }
+        if (item.contains(QStringLiteral("ellipse_bounds")) && kind != QStringLiteral("polyline")) {
+            return fail(QStringLiteral("Only a polyline may carry analytic ellipse bounds."));
+        }
+        quint32 styleIndex = 0;
+        if (item.contains(QStringLiteral("stroke_color")) ||
+            item.contains(QStringLiteral("stroke_pattern")) ||
+            item.contains(QStringLiteral("stroke_width")) ||
+            item.contains(QStringLiteral("plot_lineweight"))) {
+            canvas::SceneStyle appearance = style;
+            if (item.contains(QStringLiteral("stroke_width"))) {
+                const QJsonValue width = item.value(QStringLiteral("stroke_width"));
+                if (!width.isDouble() || !std::isfinite(width.toDouble()) ||
+                    width.toDouble() <= 0.0 || width.toDouble() > 1000.0) {
+                    return fail(QStringLiteral("Invalid drawing stroke width."));
+                }
+                appearance.strokeWidth = width.toDouble();
+            }
+            if (item.contains(QStringLiteral("plot_lineweight"))) {
+                const QJsonValue width = item.value(QStringLiteral("plot_lineweight"));
+                if (!width.isDouble() || !std::isfinite(width.toDouble()) ||
+                    width.toDouble() <= 0.0 || width.toDouble() > 1000.0) {
+                    return fail(QStringLiteral("Invalid plot lineweight."));
+                }
+                if (plotLineweightPreview) {
+                    appearance.strokeWidth = width.toDouble();
+                }
+            }
+            if (item.contains(QStringLiteral("stroke_color"))) {
+                const QJsonValue color = item.value(QStringLiteral("stroke_color"));
+                static const QRegularExpression colorPattern{QStringLiteral("^#[0-9a-fA-F]{6}$")};
+                if (!color.isString() || !colorPattern.match(color.toString()).hasMatch()) {
+                    return fail(QStringLiteral("Invalid drawing stroke color."));
+                }
+                appearance.stroke = QColor{color.toString()};
+            }
+            QString pattern = QStringLiteral("solid");
+            if (item.contains(QStringLiteral("stroke_pattern"))) {
+                const QJsonValue supplied = item.value(QStringLiteral("stroke_pattern"));
+                if (!supplied.isString()) {
+                    return fail(QStringLiteral("Invalid drawing stroke pattern."));
+                }
+                pattern = supplied.toString();
+            }
+            if (pattern == QStringLiteral("dash")) {
+                appearance.penStyle = Qt::DashLine;
+            } else if (pattern == QStringLiteral("dot")) {
+                appearance.penStyle = Qt::DotLine;
+            } else if (pattern == QStringLiteral("dash_dot")) {
+                appearance.penStyle = Qt::DashDotLine;
+            } else if (pattern != QStringLiteral("solid")) {
+                return fail(QStringLiteral("Unsupported drawing stroke pattern."));
+            }
+            const QString key = appearance.stroke.name(QColor::HexArgb) + pattern +
+                                QString::number(appearance.strokeWidth, 'g', 17);
+            const auto found = displayStyles.constFind(key);
+            if (found == displayStyles.cend()) {
+                styleIndex = static_cast<quint32>(document.styles.size());
+                document.styles.append(appearance);
+                displayStyles.insert(key, styleIndex);
+            } else {
+                styleIndex = found.value();
+            }
+        }
+        if (kind != QStringLiteral("text") && (item.contains(QStringLiteral("font_family")) ||
+                                               item.contains(QStringLiteral("font_point_size")) ||
+                                               item.contains(QStringLiteral("font_bold")) ||
+                                               item.contains(QStringLiteral("font_italic")))) {
+            return fail(QStringLiteral("Typography requires a text display item."));
+        }
         if (kind == QStringLiteral("text")) {
             if (points.size() != 1 || !item.value(QStringLiteral("text")).isString()) {
                 return fail(QStringLiteral("Invalid drawing text."));
             }
             canvas::SceneTextSource text;
             text.id = id;
+            text.styleIndex = styleIndex;
             text.text = item.value(QStringLiteral("text")).toString();
             if (text.text.size() > 65536) {
                 return fail(QStringLiteral("Drawing text limit exceeded."));
             }
             text.position = points[0];
             QFont font;
+            if (item.contains(QStringLiteral("font_family"))) {
+                const QJsonValue family = item.value(QStringLiteral("font_family"));
+                static const QRegularExpression controls{
+                    QStringLiteral("[\\x00-\\x1f\\x7f-\\x9f]")};
+                if (!family.isString() || family.toString().trimmed().isEmpty() ||
+                    family.toString().toUtf8().size() > 256 ||
+                    controls.match(family.toString()).hasMatch()) {
+                    return fail(QStringLiteral("Invalid drawing font family."));
+                }
+                font.setFamily(family.toString());
+            }
+            if (item.contains(QStringLiteral("font_point_size"))) {
+                const QJsonValue size = item.value(QStringLiteral("font_point_size"));
+                if (!size.isDouble() || !std::isfinite(size.toDouble()) || size.toDouble() <= 0.0 ||
+                    size.toDouble() > 1000.0) {
+                    return fail(QStringLiteral("Invalid drawing font point size."));
+                }
+                text.pointSize = size.toDouble();
+            }
+            for (const QString& key :
+                 {QStringLiteral("font_bold"), QStringLiteral("font_italic")}) {
+                if (item.contains(key) && !item.value(key).isBool()) {
+                    return fail(QStringLiteral("Invalid drawing font emphasis."));
+                }
+            }
+            text.bold = item.value(QStringLiteral("font_bold")).toBool();
+            text.italic = item.value(QStringLiteral("font_italic")).toBool();
             font.setPointSizeF(text.pointSize);
+            font.setBold(text.bold);
+            font.setItalic(text.italic);
             text.fontFamily = font.family();
-            text.bounds = QFontMetricsF{font}.boundingRect(text.text).translated(text.position);
+            const auto notation = canvas::parseMathAnnotation(text.text, font);
+            if (!notation.error.isEmpty()) {
+                return fail(QStringLiteral("Annotation %1: %2").arg(id).arg(notation.error));
+            }
+            if (item.contains(QStringLiteral("paragraph_width"))) {
+                const auto width = item.value(QStringLiteral("paragraph_width"));
+                if (!width.isDouble() || !std::isfinite(width.toDouble()) || width.toDouble() < 0 ||
+                    width.toDouble() > 1000) {
+                    return fail(QStringLiteral("Invalid paragraph width."));
+                }
+                text.paragraphWidth = width.toDouble();
+            }
+            text.bounds =
+                canvas::layoutParagraph(text.text, font, text.paragraphWidth, text.position);
             document.texts.append(text);
         } else if (kind == QStringLiteral("circle")) {
             if (points.size() != 2) {
                 return fail(QStringLiteral("A circle requires a center and circumference point."));
             }
-            const qreal radius = std::hypot(points[1].x() - points[0].x(),
-                                             points[1].y() - points[0].y());
+            const qreal radius =
+                std::hypot(points[1].x() - points[0].x(), points[1].y() - points[0].y());
             if (!std::isfinite(radius) || radius <= 0.0) {
                 return fail(QStringLiteral("Invalid drawing circle radius."));
             }
             canvas::PrimitiveVector circle;
             circle.id = id;
+            circle.styleIndex = styleIndex;
             circle.kind = canvas::PrimitiveKind::Circle;
             circle.points = {points[0]};
             circle.radii = {radius, radius};
             document.primitives.append(circle);
+        } else if (kind == QStringLiteral("polyline") && hasArcPoints) {
+            const QJsonValue definingValue = item.value(QStringLiteral("arc_points"));
+            const QJsonValue geometryValue = item.value(QStringLiteral("arc_geometry"));
+            const QJsonArray defining = definingValue.toArray();
+            const QJsonObject geometry = geometryValue.toObject();
+            const QJsonValue centerValue = geometry.value(QStringLiteral("center"));
+            const QJsonArray center = centerValue.toArray();
+            const QJsonValue radius = geometry.value(QStringLiteral("radius"));
+            const QJsonValue start = geometry.value(QStringLiteral("start_degrees"));
+            const QJsonValue sweep = geometry.value(QStringLiteral("sweep_degrees"));
+            pointCount += 4;
+            if (pointCount > 100000 || !definingValue.isArray() || defining.size() != 3 ||
+                !geometryValue.isObject() || !centerValue.isArray() || center.size() != 2 ||
+                !center[0].isDouble() || !center[1].isDouble() ||
+                !std::isfinite(center[0].toDouble()) || !std::isfinite(center[1].toDouble()) ||
+                !radius.isDouble() || !std::isfinite(radius.toDouble()) ||
+                radius.toDouble() <= 0.0 || !start.isDouble() || !std::isfinite(start.toDouble()) ||
+                !sweep.isDouble() || !std::isfinite(sweep.toDouble()) || sweep.toDouble() == 0.0 ||
+                std::abs(sweep.toDouble()) > 360.0 || points.size() < 2) {
+                return fail(
+                    QStringLiteral("Invalid analytic arc geometry or display point budget."));
+            }
+            canvas::PrimitiveVector arc;
+            arc.id = id;
+            arc.styleIndex = styleIndex;
+            arc.kind = canvas::PrimitiveKind::Arc;
+            arc.points = {QPointF{center[0].toDouble(), center[1].toDouble()}};
+            arc.radii = QSizeF{radius.toDouble(), radius.toDouble()};
+            arc.startDegrees = start.toDouble();
+            arc.sweepDegrees = sweep.toDouble();
+            for (qsizetype index = 0; index < 3; ++index) {
+                const QJsonArray pair = defining[index].toArray();
+                if (!defining[index].isArray() || pair.size() != 2 || !pair[0].isDouble() ||
+                    !pair[1].isDouble() || !std::isfinite(pair[0].toDouble()) ||
+                    !std::isfinite(pair[1].toDouble())) {
+                    return fail(QStringLiteral("Invalid arc defining-point coordinate."));
+                }
+                arc.definingPoints[static_cast<std::size_t>(index)] =
+                    QPointF{pair[0].toDouble(), pair[1].toDouble()};
+            }
+            arc.hasDefiningPoints = true;
+            document.primitives.append(arc);
+        } else if (kind == QStringLiteral("polyline") &&
+                   item.contains(QStringLiteral("ellipse_bounds"))) {
+            const QJsonValue boundsValue = item.value(QStringLiteral("ellipse_bounds"));
+            const QJsonArray bounds = boundsValue.toArray();
+            if (!boundsValue.isArray() || (bounds.size() != 2 && bounds.size() != 3) ||
+                points.size() < 2) {
+                return fail(QStringLiteral("Invalid analytic ellipse bounds."));
+            }
+            QPointF corners[3];
+            for (qsizetype index = 0; index < bounds.size(); ++index) {
+                const QJsonArray pair = bounds[index].toArray();
+                if (!bounds[index].isArray() || pair.size() != 2 || !pair[0].isDouble() ||
+                    !pair[1].isDouble() || !std::isfinite(pair[0].toDouble()) ||
+                    !std::isfinite(pair[1].toDouble())) {
+                    return fail(QStringLiteral("Invalid analytic ellipse coordinate."));
+                }
+                corners[index] = {pair[0].toDouble(), pair[1].toDouble()};
+            }
+            if (bounds.size() == 3) {
+                const QPointF horizontal = corners[1] - corners[0];
+                const QPointF vertical = corners[2] - corners[0];
+                const qreal determinant =
+                    horizontal.x() * vertical.y() - horizontal.y() * vertical.x();
+                if (!std::isfinite(horizontal.x()) || !std::isfinite(horizontal.y()) ||
+                    !std::isfinite(vertical.x()) || !std::isfinite(vertical.y()) ||
+                    !std::isfinite(determinant) || determinant == 0.0) {
+                    return fail(QStringLiteral("Degenerate affine ellipse axes."));
+                }
+                canvas::PrimitiveVector ellipse;
+                ellipse.id = id;
+                ellipse.styleIndex = styleIndex;
+                ellipse.kind = canvas::PrimitiveKind::Ellipse;
+                ellipse.points = {QPointF{}};
+                ellipse.radii = QSizeF{1.0, 1.0};
+                canvas::SymbolGeometrySource geometry;
+                geometry.key = id;
+                geometry.detail.append(ellipse);
+                geometry.compact.append(ellipse);
+                canvas::SymbolInstanceSource instance;
+                instance.id = id;
+                instance.geometryKey = id;
+                instance.transform = QTransform{horizontal.x(),
+                                                horizontal.y(),
+                                                vertical.x(),
+                                                vertical.y(),
+                                                corners[0].x(),
+                                                corners[0].y()};
+                document.symbolGeometries.append(geometry);
+                document.symbolInstances.append(instance);
+                result.ownerIds.insert(id, owner);
+                if (!member.isEmpty()) {
+                    result.memberIds.insert(id, member);
+                }
+                owners.insert(owner);
+                continue;
+            }
+            const QPointF center{corners[0].x() / 2.0 + corners[1].x() / 2.0,
+                                 corners[0].y() / 2.0 + corners[1].y() / 2.0};
+            const QSizeF radii{std::abs(corners[1].x() / 2.0 - corners[0].x() / 2.0),
+                               std::abs(corners[1].y() / 2.0 - corners[0].y() / 2.0)};
+            if (!std::isfinite(center.x()) || !std::isfinite(center.y()) ||
+                !std::isfinite(radii.width()) || !std::isfinite(radii.height()) ||
+                radii.width() <= 0.0 || radii.height() <= 0.0) {
+                return fail(QStringLiteral("Degenerate analytic ellipse bounds."));
+            }
+            canvas::PrimitiveVector ellipse;
+            ellipse.id = id;
+            ellipse.styleIndex = styleIndex;
+            ellipse.kind = canvas::PrimitiveKind::Ellipse;
+            ellipse.points = {center};
+            ellipse.radii = radii;
+            document.primitives.append(ellipse);
         } else if (kind == QStringLiteral("line") || kind == QStringLiteral("polyline") ||
                    kind == QStringLiteral("polygon")) {
             canvas::PrimitiveVector primitive;
             primitive.id = id;
-            primitive.kind = kind == QStringLiteral("line") ? canvas::PrimitiveKind::Line :
-                             kind == QStringLiteral("polygon") ? canvas::PrimitiveKind::Polygon :
-                                                                  canvas::PrimitiveKind::Polyline;
+            primitive.styleIndex = styleIndex;
+            primitive.kind = kind == QStringLiteral("line")      ? canvas::PrimitiveKind::Line
+                             : kind == QStringLiteral("polygon") ? canvas::PrimitiveKind::Polygon
+                                                                 : canvas::PrimitiveKind::Polyline;
             primitive.points = points;
             document.primitives.append(primitive);
         } else {
             return fail(QStringLiteral("Unsupported drawing display primitive."));
         }
         result.ownerIds.insert(id, owner);
+        if (!member.isEmpty()) {
+            result.memberIds.insert(id, member);
+        }
         owners.insert(owner);
     }
-    for (const QJsonValue& value : unsupported) {
+    const QJsonValue symbolGeometriesValue = payload.value(QStringLiteral("symbol_geometries"));
+    const QJsonValue symbolInstancesValue = payload.value(QStringLiteral("symbol_instances"));
+    if (symbolGeometriesValue.isUndefined() != symbolInstancesValue.isUndefined() ||
+        (!symbolGeometriesValue.isUndefined() &&
+         (!symbolGeometriesValue.isArray() || !symbolInstancesValue.isArray()))) {
+        return fail(QStringLiteral("Invalid semantic symbol scene envelope."));
+    }
+    const QJsonArray symbolGeometries = symbolGeometriesValue.toArray();
+    const QJsonArray symbolInstances = symbolInstancesValue.toArray();
+    if (symbolGeometries.size() > 4096 || symbolInstances.size() > 4096) {
+        return fail(QStringLiteral("Semantic symbol scene item limit exceeded."));
+    }
+    if (items.size() + unsupported.size() + symbolInstances.size() > 4096) {
+        return fail(QStringLiteral("Drawing display item limit exceeded."));
+    }
+    QHash<quint64, qsizetype> geometryIndices;
+    QSet<quint64> symbolPrimitiveIds;
+    for (qsizetype index = 0; index < document.symbolGeometries.size(); ++index) {
+        const auto& geometry = document.symbolGeometries[index];
+        geometryIndices.insert(geometry.key, index);
+    }
+    qsizetype symbolPrimitiveCount = 0;
+    for (const auto& value : symbolGeometries) {
+        if (!value.isObject()) {
+            return fail(QStringLiteral("Invalid semantic symbol geometry."));
+        }
+        const QJsonObject geometryValue = value.toObject();
+        bool validKey = false;
+        const quint64 key =
+            geometryValue.value(QStringLiteral("geometry_id")).toString().toULongLong(&validKey);
+        const QString symbolId = geometryValue.value(QStringLiteral("symbol_id")).toString();
+        const QString contentHash =
+            geometryValue.value(QStringLiteral("content_sha256")).toString();
+        const QJsonArray primitives = geometryValue.value(QStringLiteral("primitives")).toArray();
+        static const QRegularExpression identifier{QStringLiteral("^[a-z][a-z0-9_.]*$")};
+        static const QRegularExpression hashPattern{QStringLiteral("^[0-9a-f]{64}$")};
+        if (!validKey || key == 0 || geometryIndices.contains(key) ||
+            !identifier.match(symbolId).hasMatch() || !hashPattern.match(contentHash).hasMatch() ||
+            primitives.isEmpty()) {
+            return fail(QStringLiteral("Invalid or duplicate semantic symbol geometry identity."));
+        }
+        canvas::SymbolGeometrySource geometry;
+        geometry.key = key;
+        for (const auto& primitiveValue : primitives) {
+            if (!primitiveValue.isObject()) {
+                return fail(QStringLiteral("Invalid semantic symbol primitive."));
+            }
+            const QJsonObject primitiveObject = primitiveValue.toObject();
+            const QString kind = primitiveObject.value(QStringLiteral("kind")).toString();
+            const QJsonArray coordinates =
+                primitiveObject.value(QStringLiteral("points")).toArray();
+            const QJsonArray radii = primitiveObject.value(QStringLiteral("radii")).toArray();
+            const QJsonArray angles = primitiveObject.value(QStringLiteral("angles")).toArray();
+            const QJsonValue suppliedId = primitiveObject.value(QStringLiteral("id"));
+            bool validPrimitiveId = false;
+            const quint64 primitiveId = suppliedId.toString().toULongLong(&validPrimitiveId);
+            if (!validPrimitiveId || primitiveId == 0 ||
+                !primitiveObject.value(QStringLiteral("points")).isArray() ||
+                !primitiveObject.value(QStringLiteral("radii")).isArray() ||
+                !primitiveObject.value(QStringLiteral("angles")).isArray()) {
+                return fail(
+                    QStringLiteral("Invalid semantic symbol primitive identity or points."));
+            }
+            if (symbolPrimitiveIds.contains(primitiveId)) {
+                return fail(QStringLiteral("Duplicate semantic symbol primitive identity."));
+            }
+            symbolPrimitiveIds.insert(primitiveId);
+            canvas::PrimitiveVector primitive;
+            primitive.id = primitiveId;
+            primitive.styleIndex = 0;
+            for (const auto& coordinate : coordinates) {
+                const QJsonArray pair = coordinate.toArray();
+                if (!coordinate.isArray() || pair.size() != 2 || !pair[0].isDouble() ||
+                    !pair[1].isDouble() || !std::isfinite(pair[0].toDouble()) ||
+                    !std::isfinite(pair[1].toDouble())) {
+                    return fail(QStringLiteral("Invalid semantic symbol coordinate."));
+                }
+                primitive.points.append({pair[0].toDouble(), pair[1].toDouble()});
+            }
+            if (kind == QStringLiteral("line")) {
+                primitive.kind = canvas::PrimitiveKind::Line;
+            } else if (kind == QStringLiteral("polyline")) {
+                primitive.kind = canvas::PrimitiveKind::Polyline;
+            } else if (kind == QStringLiteral("arc")) {
+                primitive.kind = canvas::PrimitiveKind::Arc;
+            } else if (kind == QStringLiteral("circle")) {
+                primitive.kind = canvas::PrimitiveKind::Circle;
+            } else if (kind == QStringLiteral("ellipse")) {
+                primitive.kind = canvas::PrimitiveKind::Ellipse;
+            } else if (kind == QStringLiteral("polygon")) {
+                primitive.kind = canvas::PrimitiveKind::Polygon;
+            } else {
+                return fail(QStringLiteral("Unsupported semantic symbol primitive."));
+            }
+            if (primitive.kind == canvas::PrimitiveKind::Arc ||
+                primitive.kind == canvas::PrimitiveKind::Circle ||
+                primitive.kind == canvas::PrimitiveKind::Ellipse) {
+                if (radii.isEmpty() || radii.size() > 2 ||
+                    !std::all_of(radii.begin(), radii.end(), [](const QJsonValue& radius) {
+                        return radius.isDouble() && std::isfinite(radius.toDouble()) &&
+                               radius.toDouble() > 0.0;
+                    })) {
+                    return fail(QStringLiteral("Invalid semantic symbol radii."));
+                }
+                const qreal firstRadius = radii[0].toDouble();
+                const qreal secondRadius = radii.size() == 2 ? radii[1].toDouble() : firstRadius;
+                primitive.radii = QSizeF{firstRadius, secondRadius};
+                if (primitive.kind == canvas::PrimitiveKind::Arc) {
+                    if (angles.size() != 2 || !angles[0].isDouble() || !angles[1].isDouble() ||
+                        std::floor(angles[0].toDouble()) != angles[0].toDouble() ||
+                        std::floor(angles[1].toDouble()) != angles[1].toDouble()) {
+                        return fail(QStringLiteral("Invalid semantic symbol arc angles."));
+                    }
+                    primitive.startDegrees = angles[0].toDouble();
+                    primitive.sweepDegrees = angles[1].toDouble();
+                }
+            } else if (!radii.isEmpty() || !angles.isEmpty()) {
+                return fail(QStringLiteral(
+                    "Linear semantic symbol primitives cannot have radii or angles."));
+            }
+            canvas::SceneStyle appearance;
+            const QString stroke = primitiveObject.value(QStringLiteral("stroke_color")).toString();
+            const QString fill = primitiveObject.value(QStringLiteral("fill_color")).toString();
+            const QJsonValue strokeWidth = primitiveObject.value(QStringLiteral("stroke_width"));
+            static const QRegularExpression strokePattern{QStringLiteral("^#[0-9a-fA-F]{6}$")};
+            static const QRegularExpression fillPattern{
+                QStringLiteral("^(?:#[0-9a-fA-F]{6}|#00000000)$")};
+            if (!strokePattern.match(stroke).hasMatch() || !fillPattern.match(fill).hasMatch() ||
+                !strokeWidth.isDouble() || !std::isfinite(strokeWidth.toDouble()) ||
+                strokeWidth.toDouble() <= 0.0 || strokeWidth.toDouble() > 1000.0) {
+                return fail(QStringLiteral("Invalid semantic symbol appearance."));
+            }
+            appearance.stroke = QColor{stroke};
+            appearance.fill =
+                fill == QStringLiteral("#00000000") ? QColor{Qt::transparent} : QColor{fill};
+            appearance.strokeWidth = strokeWidth.toDouble();
+            const QString styleKey = appearance.stroke.name(QColor::HexArgb) +
+                                     appearance.fill.name(QColor::HexArgb) +
+                                     QString::number(appearance.strokeWidth, 'g', 17);
+            const auto foundStyle = displayStyles.constFind(styleKey);
+            if (foundStyle == displayStyles.cend()) {
+                primitive.styleIndex = static_cast<quint32>(document.styles.size());
+                document.styles.append(appearance);
+                displayStyles.insert(styleKey, primitive.styleIndex);
+            } else {
+                primitive.styleIndex = foundStyle.value();
+            }
+            geometry.detail.append(primitive);
+            symbolPrimitiveCount += 1;
+            if (symbolPrimitiveCount > 100000) {
+                return fail(QStringLiteral("Semantic symbol primitive budget exceeded."));
+            }
+            pointCount += primitive.points.size();
+            if (pointCount > 100000) {
+                return fail(QStringLiteral("Semantic symbol point budget exceeded."));
+            }
+        }
+        geometryIndices.insert(key, document.symbolGeometries.size());
+        document.symbolGeometries.append(geometry);
+    }
+    QSet<quint64> usedInstanceIds;
+    for (auto iterator = result.ownerIds.cbegin(); iterator != result.ownerIds.cend(); ++iterator) {
+        usedInstanceIds.insert(iterator.key());
+    }
+    for (const auto& primitive : document.primitives) {
+        usedInstanceIds.insert(primitive.id);
+    }
+    for (const quint64 primitiveId : symbolPrimitiveIds) {
+        if (usedInstanceIds.contains(primitiveId)) {
+            return fail(QStringLiteral("Duplicate semantic symbol primitive identity."));
+        }
+        usedInstanceIds.insert(primitiveId);
+    }
+    for (const auto& value : symbolInstances) {
+        if (!value.isObject()) {
+            return fail(QStringLiteral("Invalid semantic symbol instance."));
+        }
+        const QJsonObject instanceValue = value.toObject();
+        bool validId = false;
+        const quint64 id =
+            instanceValue.value(QStringLiteral("item_id")).toString().toULongLong(&validId);
+        const QString owner = instanceValue.value(QStringLiteral("owner_id")).toString();
+        bool validKey = false;
+        const quint64 geometryKey =
+            instanceValue.value(QStringLiteral("geometry_id")).toString().toULongLong(&validKey);
+        const QJsonArray matrix = instanceValue.value(QStringLiteral("transform")).toArray();
+        if (!validId || id == 0 || usedInstanceIds.contains(id) || owner.isEmpty() ||
+            owner.size() > 1024 || !validKey || !geometryIndices.contains(geometryKey) ||
+            matrix.size() != 6 ||
+            !std::all_of(matrix.begin(), matrix.end(), [](const QJsonValue& item) {
+                return item.isDouble() && std::isfinite(item.toDouble());
+            })) {
+            return fail(QStringLiteral("Invalid semantic symbol instance identity or transform."));
+        }
+        canvas::SymbolInstanceSource instance;
+        instance.id = id;
+        const auto geometryIndex = geometryIndices.value(geometryKey);
+        instance.geometryKey = document.symbolGeometries[geometryIndex].key;
+        instance.transform = QTransform{matrix[0].toDouble(),
+                                        matrix[1].toDouble(),
+                                        0.0,
+                                        matrix[2].toDouble(),
+                                        matrix[3].toDouble(),
+                                        0.0,
+                                        matrix[4].toDouble(),
+                                        matrix[5].toDouble(),
+                                        1.0};
+        if (!instance.transform.isInvertible()) {
+            return fail(QStringLiteral("Semantic symbol transform is singular."));
+        }
+        document.symbolInstances.append(instance);
+        usedInstanceIds.insert(id);
+        result.ownerIds.insert(id, owner);
+        owners.insert(owner);
+    }
+    for (const auto& value : unsupported) {
         const QString owner = value.toString();
         if (!value.isString() || owner.isEmpty() || owner.size() > 1024 || owners.contains(owner)) {
             return fail(QStringLiteral("Invalid unsupported drawing identity."));

@@ -1,0 +1,76 @@
+name: Portable native SDK
+
+on:
+  pull_request:
+    paths:
+      - tools/native_qt.jl
+      - tools/native_msvc.jl
+      - tools/install-native-qt.jl
+      - tools/native-dev.jl
+      - tools/check-installed-studio.jl
+      - tools/studio_installation.jl
+      - tests/native_qt_bootstrap_tests.jl
+      - dependencies/qt-lock.json
+      - .github/workflows/portable-native-sdk.yml
+      - cmake/AIMORASanitizers.cmake
+      - cmake/VerifyNativeAccessibility.cmake
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-sdk:
+    name: Julia SDK bootstrap (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      JULIA_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.12"
+      - name: Install locked Qt using portable Julia bootstrap
+        run: julia --startup-file=no tools/install-native-qt.jl
+      - name: Check SDK receipts and child process streams
+        run: julia --startup-file=no tests/native_qt_bootstrap_tests.jl
+      - name: Configure native client through the SDK environment
+        run: julia --startup-file=no tools/native-dev.jl -- cmake -S . -B build/portable-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAIMORA_WARNINGS_AS_ERRORS=ON
+      - name: Build native client
+        run: julia --startup-file=no tools/native-dev.jl -- cmake --build build/portable-sdk --parallel 2
+      - name: Run native checks
+        run: julia --startup-file=no tools/native-dev.jl -- ctest --test-dir build/portable-sdk --output-on-failure
+      - name: Stage the installed client and runtime dependencies
+        run: julia --startup-file=no tools/native-dev.jl -- cmake --install build/portable-sdk --prefix build/installed-sdk
+      - name: Check both installed themes without SDK search paths
+        run: julia --startup-file=no tools/check-installed-studio.jl build/installed-sdk
+
+  windows-address-sanitizer:
+    runs-on: windows-latest
+    env:
+      JULIA_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      ASAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.12"
+      - name: Install locked MSVC Qt kit
+        run: julia --startup-file=no tools/install-native-qt.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc"
+      - name: Check bootstrap using the selected MSVC kit
+        run: julia --startup-file=no tools/native-dev.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc" -- julia --startup-file=no tests/native_qt_bootstrap_tests.jl
+      - name: Configure native AddressSanitizer build
+        run: julia --startup-file=no tools/native-dev.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc" -- cmake -S . -B build/windows-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON -DAIMORA_WARNINGS_AS_ERRORS=ON -DAIMORA_ENABLE_SANITIZERS=ON
+      - name: Build instrumented native targets
+        run: julia --startup-file=no tools/native-dev.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc" -- cmake --build build/windows-asan --parallel 2
+      - name: Run native AddressSanitizer checks
+        run: julia --startup-file=no tools/native-dev.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc" -- ctest --test-dir build/windows-asan --output-on-failure -E julia
+      - name: Check native Windows accessibility at 200 percent
+        run: julia --startup-file=no tools/native-dev.jl --compiler msvc --sdk-root "${{ runner.temp }}/aimora-qt-msvc" -- cmake "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/windows-asan/tests/aimora_studio_accessibility_tests.exe" -P cmake/VerifyNativeAccessibility.cmake

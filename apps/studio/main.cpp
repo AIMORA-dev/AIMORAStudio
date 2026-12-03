@@ -2,42 +2,47 @@
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
-#include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/shell/local_service_configuration.hpp"
+#include "aimora/studio/shell/portable_preferences.hpp"
+#include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/themes/theme_system.hpp"
 
-#include <QApplication>
 #include <QAction>
+#include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
-#include <QEventLoop>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QMessageBox>
 #include <QGuiApplication>
-#include <QMenuBar>
+#include <QIcon>
 #include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolBar>
-
+#include <QUrl>
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace {
 
 [[nodiscard]] bool hasRawArgument(int argc, char* argv[], std::string_view argument) {
-    for(int index = 1; index < argc; ++index) {
-        if(std::string_view{argv[index]} == argument) {
+    for (int index = 1; index < argc; ++index) {
+        if (std::string_view{argv[index]} == argument) {
             return true;
         }
     }
@@ -48,42 +53,36 @@ int printEarlyInformation(int argc, char* argv[]) {
     using aimora::studio::core::ApplicationInfo;
 
     QTextStream output{stdout};
-    if(hasRawArgument(argc, argv, "--architecture")) {
+    if (hasRawArgument(argc, argv, "--architecture")) {
         output << ApplicationInfo::architectureSummary() << Qt::endl;
         return EXIT_SUCCESS;
     }
-    if(hasRawArgument(argc, argv, "--version")) {
-        output << ApplicationInfo::productName() << ' ' << ApplicationInfo::version()
-               << Qt::endl;
+    if (hasRawArgument(argc, argv, "--version")) {
+        output << ApplicationInfo::productName() << ' ' << ApplicationInfo::version() << Qt::endl;
         return EXIT_SUCCESS;
     }
     return -1;
 }
 
-int runServiceSmoke(
-    const QString& program,
-    const QStringList& programArguments,
-    const QStringList& allowedRoots,
-    const QString& workerProgram,
-    const QStringList& workerArguments
-) {
+int runServiceSmoke(const QString& program,
+                    const QStringList& programArguments,
+                    const QStringList& allowedRoots,
+                    const QString& workerProgram,
+                    const QStringList& workerArguments) {
     using aimora::studio::protocol::ServiceLaunchConfiguration;
     using aimora::studio::protocol::ServiceProcess;
     namespace generated = aimora::studio::protocol::generated;
 
-    if(program.trimmed().isEmpty()) {
-        QTextStream{stderr}
-            << QStringLiteral("--service-smoke requires --service-program.")
-            << Qt::endl;
+    if (program.trimmed().isEmpty()) {
+        QTextStream{stderr} << QStringLiteral("--service-smoke requires --service-program.")
+                            << Qt::endl;
         return EXIT_FAILURE;
     }
 
     ServiceLaunchConfiguration configuration{
         .program = program,
         .programArguments = programArguments,
-        .allowedRoots = allowedRoots.isEmpty()
-            ? QStringList{QDir::currentPath()}
-            : allowedRoots,
+        .allowedRoots = allowedRoots.isEmpty() ? QStringList{QDir::currentPath()} : allowedRoots,
         .workerProgram = workerProgram,
         .workerArguments = workerArguments,
         .limits = {},
@@ -104,24 +103,19 @@ int runServiceSmoke(
     elapsed.start();
     QObject::connect(&timeout, &QTimer::timeout, &loop, [&]() {
         result = EXIT_FAILURE;
-        QTextStream{stderr} << QStringLiteral("AIMORAService smoke timed out during ")
-            << phase << QStringLiteral(" after ") << elapsed.elapsed()
-            << QStringLiteral(" ms.") << Qt::endl;
+        QTextStream{stderr} << QStringLiteral("AIMORAService smoke timed out during ") << phase
+                            << QStringLiteral(" after ") << elapsed.elapsed()
+                            << QStringLiteral(" ms.") << Qt::endl;
         process.stop();
         loop.quit();
     });
     QObject::connect(
-        &process,
-        &ServiceProcess::failed,
-        &loop,
-        [&](const QString& code, const QString& message) {
+        &process, &ServiceProcess::failed, &loop, [&](const QString& code, const QString& message) {
             result = EXIT_FAILURE;
-            QTextStream{stderr}
-                << QStringLiteral("AIMORAService smoke failed: ")
-                << code << QStringLiteral(": ") << message << Qt::endl;
+            QTextStream{stderr} << QStringLiteral("AIMORAService smoke failed: ") << code
+                                << QStringLiteral(": ") << message << Qt::endl;
             loop.quit();
-        }
-    );
+        });
     QObject::connect(
         &process,
         &ServiceProcess::ready,
@@ -129,7 +123,7 @@ int runServiceSmoke(
         [&](aimora::studio::protocol::ServiceClient* client) {
             phase = QStringLiteral("ping response");
             QTextStream{stdout} << QStringLiteral("AIMORAService authenticated after ")
-                << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
+                                << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
             QObject::connect(
                 client,
                 &aimora::studio::protocol::ServiceClient::responseReceived,
@@ -139,43 +133,38 @@ int runServiceSmoke(
                     const QJsonObject& response,
                     const QString& errorCode,
                     const QString& errorMessage) {
-                    if(requestId != pingRequestId) {
+                    if (requestId != pingRequestId) {
                         return;
                     }
                     QTextStream{stdout} << QStringLiteral("AIMORAService ping response after ")
-                        << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
-                    if(ok && response.value(QStringLiteral("nonce")).toString()
-                            == QStringLiteral("aimora-studio-service-smoke")) {
+                                        << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
+                    if (ok && response.value(QStringLiteral("nonce")).toString() ==
+                                  QStringLiteral("aimora-studio-service-smoke")) {
                         QTextStream{stdout}
                             << QStringLiteral("AIMORAService ping accepted; waiting for shutdown.")
                             << Qt::endl;
                         result = EXIT_SUCCESS;
                     } else {
-                        QTextStream{stderr}
-                            << QStringLiteral("AIMORAService ping failed: ")
-                            << errorCode << QStringLiteral(": ") << errorMessage
-                            << Qt::endl;
+                        QTextStream{stderr} << QStringLiteral("AIMORAService ping failed: ")
+                                            << errorCode << QStringLiteral(": ") << errorMessage
+                                            << Qt::endl;
                     }
                     phase = QStringLiteral("shutdown");
                     process.stop();
-                }
-            );
+                });
             pingRequestId = client->sendRequest(
                 generated::Method::ServicePing,
-                {{QStringLiteral("nonce"), QStringLiteral("aimora-studio-service-smoke")}}
-            );
-            if(pingRequestId.isEmpty()) {
+                {{QStringLiteral("nonce"), QStringLiteral("aimora-studio-service-smoke")}});
+            if (pingRequestId.isEmpty()) {
                 QTextStream{stderr}
-                    << QStringLiteral("AIMORAService ping request could not be sent.")
-                    << Qt::endl;
+                    << QStringLiteral("AIMORAService ping request could not be sent.") << Qt::endl;
                 process.stop();
             }
-        }
-    );
+        });
     QObject::connect(&process, &ServiceProcess::stopped, &loop, [&]() {
-        if(result == EXIT_SUCCESS) {
+        if (result == EXIT_SUCCESS) {
             QTextStream{stdout} << QStringLiteral("AIMORAService authenticated smoke passed after ")
-                << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
+                                << elapsed.elapsed() << QStringLiteral(" ms.") << Qt::endl;
         }
         loop.quit();
     });
@@ -192,20 +181,23 @@ int runServiceSmoke(
 int main(int argc, char* argv[]) {
     using aimora::studio::core::ApplicationInfo;
     using aimora::studio::shell::StudioMainWindow;
+    using aimora::studio::themes::parseThemeMode;
     using aimora::studio::themes::ThemeController;
     using aimora::studio::themes::ThemeSettings;
-    using aimora::studio::themes::parseThemeMode;
 
     const int earlyResult = printEarlyInformation(argc, argv);
-    if(earlyResult >= 0) {
+    if (earlyResult >= 0) {
         return earlyResult;
     }
 
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
-        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough
-    );
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QApplication application{argc, argv};
+    const QIcon brandIcon{QStringLiteral(":/aimora/branding/aimora-mark.png")};
+    if (!brandIcon.isNull()) {
+        application.setWindowIcon(brandIcon);
+    }
     QCoreApplication::setApplicationName(ApplicationInfo::productName());
     QCoreApplication::setApplicationVersion(ApplicationInfo::version());
     QCoreApplication::setOrganizationName(QStringLiteral("AIMORA"));
@@ -213,57 +205,45 @@ int main(int argc, char* argv[]) {
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("Native AIMORAStudio drawing-first desktop shell.")
-    );
+        QStringLiteral("Native AIMORAStudio drawing-first desktop shell."));
     parser.addHelpOption();
     parser.addVersionOption();
 
     const QCommandLineOption shellSmokeOption{
         QStringList{QStringLiteral("shell-smoke")},
-        QStringLiteral("Create, show, validate, and close the native shell.")
-    };
+        QStringLiteral("Create, show, validate, and close the native shell.")};
     const QCommandLineOption serviceSmokeOption{
         QStringList{QStringLiteral("service-smoke")},
-        QStringLiteral("Start and authenticate an AIMORAService process, then ping it.")
-    };
+        QStringLiteral("Start and authenticate an AIMORAService process, then ping it.")};
     const QCommandLineOption serviceProgramOption{
         QStringList{QStringLiteral("service-program")},
         QStringLiteral("Executable used to start AIMORAService."),
-        QStringLiteral("path")
-    };
+        QStringLiteral("path")};
     const QCommandLineOption serviceArgumentOption{
         QStringList{QStringLiteral("service-argument")},
         QStringLiteral("Repeatable argument placed before AIMORAService session options."),
-        QStringLiteral("argument")
-    };
+        QStringLiteral("argument")};
     const QCommandLineOption serviceRootOption{
         QStringList{QStringLiteral("service-root")},
         QStringLiteral("Repeatable directory accessible to AIMORAService."),
-        QStringLiteral("path")
-    };
+        QStringLiteral("path")};
     const QCommandLineOption workerProgramOption{
         QStringList{QStringLiteral("worker-program")},
         QStringLiteral("Trusted worker executable configured for the service."),
-        QStringLiteral("path")
-    };
+        QStringLiteral("path")};
     const QCommandLineOption workerArgumentOption{
         QStringList{QStringLiteral("worker-argument")},
         QStringLiteral("Repeatable argument for the trusted worker executable."),
-        QStringLiteral("argument")
-    };
+        QStringLiteral("argument")};
     const QCommandLineOption resetWorkspaceOption{
         QStringList{QStringLiteral("reset-workspace")},
-        QStringLiteral("Discard saved window and dock layout before startup.")
-    };
+        QStringLiteral("Discard saved window and dock layout before startup.")};
     const QCommandLineOption windowedOption{
         QStringList{QStringLiteral("windowed")},
-        QStringLiteral("Open in a normal window even when no saved layout exists.")
-    };
-    const QCommandLineOption themeOption{
-        QStringList{QStringLiteral("theme")},
-        QStringLiteral("Select system, light, or dark theme."),
-        QStringLiteral("mode")
-    };
+        QStringLiteral("Open in a normal window even when no saved layout exists.")};
+    const QCommandLineOption themeOption{QStringList{QStringLiteral("theme")},
+                                         QStringLiteral("Select system, light, or dark theme."),
+                                         QStringLiteral("mode")};
 
     parser.addOption(shellSmokeOption);
     parser.addOption(serviceSmokeOption);
@@ -275,32 +255,132 @@ int main(int argc, char* argv[]) {
     parser.addOption(resetWorkspaceOption);
     parser.addOption(windowedOption);
     parser.addOption(themeOption);
+    const QCommandLineOption settingsOption{
+        QStringList{QStringLiteral("settings")},
+        QStringLiteral("Portable JSON preferences file (theme, interface scale, aliases)."),
+        QStringLiteral("path")};
+    parser.addOption(settingsOption);
     parser.addPositionalArgument(QStringLiteral("project"),
-        QStringLiteral("Canonical AIMORA project to open after startup."),
-        QStringLiteral("[project]"));
+                                 QStringLiteral("Canonical AIMORA project to open after startup."),
+                                 QStringLiteral("[project]"));
     parser.process(application);
 
-    if(parser.positionalArguments().size() > 1 ||
-       (!parser.positionalArguments().isEmpty() &&
-        (parser.isSet(shellSmokeOption) || parser.isSet(serviceSmokeOption)))) {
+    if (parser.positionalArguments().size() > 1 ||
+        (!parser.positionalArguments().isEmpty() &&
+         (parser.isSet(shellSmokeOption) || parser.isSet(serviceSmokeOption)))) {
         QTextStream{stderr}
             << QStringLiteral("Supply at most one project file; smoke checks do not open projects.")
             << Qt::endl;
         return EXIT_FAILURE;
     }
 
-    if(parser.isSet(serviceSmokeOption)) {
-        return runServiceSmoke(
-            parser.value(serviceProgramOption),
-            parser.values(serviceArgumentOption),
-            parser.values(serviceRootOption),
-            parser.value(workerProgramOption),
-            parser.values(workerArgumentOption)
-        );
+    if (parser.isSet(serviceSmokeOption)) {
+        return runServiceSmoke(parser.value(serviceProgramOption),
+                               parser.values(serviceArgumentOption),
+                               parser.values(serviceRootOption),
+                               parser.value(workerProgramOption),
+                               parser.values(workerArgumentOption));
     }
 
+    std::unique_ptr<QTemporaryDir> smokeSettingsRoot;
+    if (parser.isSet(shellSmokeOption)) {
+        smokeSettingsRoot = std::make_unique<QTemporaryDir>();
+        if (!smokeSettingsRoot->isValid()) {
+            QTextStream{stderr} << QStringLiteral("Cannot isolate shell smoke preferences.")
+                                << Qt::endl;
+            return EXIT_FAILURE;
+        }
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, smokeSettingsRoot->path());
+    }
     QSettings settings;
-    if(parser.isSet(resetWorkspaceOption)) {
+    std::unique_ptr<aimora::studio::shell::PortablePreferences> portablePreferences;
+    QVariantMap inheritedProjectPreferences;
+    bool projectPreferencesActive = false;
+    if (!parser.isSet(shellSmokeOption)) {
+        const QString configDirectory =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        const QString configPath =
+            parser.isSet(settingsOption)
+                ? QFileInfo{parser.value(settingsOption)}.absoluteFilePath()
+                : QDir{configDirectory}.filePath(QStringLiteral("settings.json"));
+        if (!QDir{}.mkpath(QFileInfo{configPath}.absolutePath())) {
+            QTextStream{stderr} << QStringLiteral("Cannot create preferences directory.")
+                                << Qt::endl;
+            return EXIT_FAILURE;
+        }
+        portablePreferences =
+            std::make_unique<aimora::studio::shell::PortablePreferences>(configPath);
+        QString error;
+        if (!portablePreferences->load(settings, error)) {
+            QTextStream{stderr} << error << Qt::endl;
+            return EXIT_FAILURE;
+        }
+        // Project preferences are inert data and opt-in. Explicit --settings wins.
+        // Do not search parent directories or execute project-provided programs.
+        const QString projectArgument = parser.positionalArguments().value(0);
+        if (!parser.isSet(settingsOption) && !projectArgument.isEmpty()) {
+            const QFileInfo projectInfo{projectArgument};
+            const QString projectDirectory =
+                projectInfo.isDir() ? projectInfo.absoluteFilePath() : projectInfo.absolutePath();
+            const QString projectSettingsPath =
+                QDir{projectDirectory}.filePath(QStringLiteral(".aimora/settings.json"));
+            const QFileInfo projectSettingsInfo{projectSettingsPath};
+            const QFileInfo projectSettingsDirectory{projectSettingsInfo.absolutePath()};
+            if (projectSettingsInfo.exists()) {
+                if (!projectSettingsInfo.isFile() || projectSettingsInfo.isSymLink() ||
+                    projectSettingsDirectory.isSymLink()) {
+                    QTextStream{stderr}
+                        << QStringLiteral("Project settings must be a regular local JSON file.")
+                        << Qt::endl;
+                    return EXIT_FAILURE;
+                }
+                auto projectPreferences =
+                    std::make_unique<aimora::studio::shell::PortablePreferences>(
+                        projectSettingsPath);
+                for (const auto& key : {QStringLiteral("appearance/theme"),
+                                        QStringLiteral("interface/scalePercent"),
+                                        QStringLiteral("commands/aliases")}) {
+                    inheritedProjectPreferences.insert(key, settings.value(key));
+                }
+                if (!projectPreferences->load(settings, error)) {
+                    for (auto iterator = inheritedProjectPreferences.cbegin();
+                         iterator != inheritedProjectPreferences.cend();
+                         ++iterator) {
+                        if (iterator.value().isValid()) {
+                            settings.setValue(iterator.key(), iterator.value());
+                        } else {
+                            settings.remove(iterator.key());
+                        }
+                    }
+                    QTextStream{stderr} << error << Qt::endl;
+                    return EXIT_FAILURE;
+                }
+                // Changes belong to the selected project scope, not the user file.
+                portablePreferences = std::move(projectPreferences);
+                projectPreferencesActive = true;
+            }
+        }
+        QObject::connect(&application, &QCoreApplication::aboutToQuit, &application, [&]() {
+            QString saveError;
+            if (!portablePreferences->save(settings, saveError)) {
+                QTextStream{stderr} << saveError << Qt::endl;
+            }
+            if (projectPreferencesActive) {
+                for (auto iterator = inheritedProjectPreferences.cbegin();
+                     iterator != inheritedProjectPreferences.cend();
+                     ++iterator) {
+                    if (iterator.value().isValid()) {
+                        settings.setValue(iterator.key(), iterator.value());
+                    } else {
+                        settings.remove(iterator.key());
+                    }
+                }
+                settings.sync();
+            }
+        });
+    }
+    if (parser.isSet(resetWorkspaceOption)) {
         settings.remove(QStringLiteral("workspace"));
         settings.sync();
     }
@@ -308,36 +388,61 @@ int main(int argc, char* argv[]) {
     ThemeSettings themeSettings{settings};
     ThemeController themeController{application, themeSettings};
 
-    if(parser.isSet(themeOption)) {
+    if (parser.isSet(themeOption)) {
         const auto requestedTheme = parseThemeMode(parser.value(themeOption));
-        if(!requestedTheme.has_value()) {
-            QTextStream{stderr}
-                << QStringLiteral("Invalid theme. Use system, light, or dark.")
-                << Qt::endl;
+        if (!requestedTheme.has_value()) {
+            QTextStream{stderr} << QStringLiteral("Invalid theme. Use system, light, or dark.")
+                                << Qt::endl;
             return EXIT_FAILURE;
         }
         themeController.setRequestedMode(*requestedTheme);
     }
 
     StudioMainWindow window{themeController, settings};
-    if(!parser.isSet(shellSmokeOption)) {
-        for(QAction* menuAction : window.menuBar()->actions()) {
-            if(menuAction->menu() &&
-               menuAction->text().remove(QLatin1Char('&')) == QObject::tr("Tools")) {
-                QAction* setup = menuAction->menu()->addAction(QObject::tr("Configure AIMORA Service..."));
+    if (!parser.isSet(shellSmokeOption)) {
+        for (QAction* menuAction : window.menuBar()->actions()) {
+            if (menuAction->menu() &&
+                menuAction->text().remove(QLatin1Char('&')) == QObject::tr("Tools")) {
+                QAction* setup =
+                    menuAction->menu()->addAction(QObject::tr("Configure AIMORA Service..."));
+                QAction* editPreferences =
+                    menuAction->menu()->addAction(QObject::tr("Open Settings JSON..."));
+                editPreferences->setObjectName(QStringLiteral("aimora.open-settings-json"));
+                editPreferences->setStatusTip(
+                    QObject::tr("Edit portable preferences in your system editor; changes load on "
+                                "next launch."));
+                QObject::connect(editPreferences, &QAction::triggered, &window, [&]() {
+                    QString error;
+                    const QString path = portablePreferences->path();
+                    if ((!QFileInfo::exists(path) && !portablePreferences->save(settings, error)) ||
+                        !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+                        QMessageBox::warning(
+                            &window,
+                            QObject::tr("Settings JSON"),
+                            error.isEmpty() ? QObject::tr("No editor could open the settings file.")
+                                            : error);
+                    }
+                });
                 setup->setObjectName(QStringLiteral("aimora.configure-local-service"));
-                setup->setStatusTip(QObject::tr("Choose trusted Julia and service paths for the next Studio launch."));
+                setup->setStatusTip(QObject::tr(
+                    "Choose trusted Julia and service paths for the next Studio launch."));
                 QObject::connect(setup, &QAction::triggered, &window, [&]() {
-                    if(parser.isSet(serviceProgramOption)) {
-                        QMessageBox::information(&window, QObject::tr("AIMORA Service setup"),
+                    if (parser.isSet(serviceProgramOption)) {
+                        QMessageBox::information(
+                            &window,
+                            QObject::tr("AIMORA Service setup"),
                             QObject::tr("This launch uses explicit service command-line options. "
                                         "Change those options to select a different service."));
                         return;
                     }
-                    if(aimora::studio::shell::configureLocalDrawingService(window, settings, true)) {
-                        QMessageBox::information(&window, QObject::tr("AIMORA Service setup"),
-                            QObject::tr("Service paths saved. They will be used on the next Studio launch. "
-                                        "Your current project and service have not been changed."));
+                    if (aimora::studio::shell::configureLocalDrawingService(
+                            window, settings, true)) {
+                        QMessageBox::information(
+                            &window,
+                            QObject::tr("AIMORA Service setup"),
+                            QObject::tr(
+                                "Service paths saved. They will be used on the next Studio launch. "
+                                "Your current project and service have not been changed."));
                     }
                 });
                 break;
@@ -366,17 +471,28 @@ int main(int argc, char* argv[]) {
                 return;
             }
             if (window.isWindowModified()) {
-                QMessageBox::warning(&window, QObject::tr("Unsaved Drawing"),
-                    QObject::tr("Save the current drawing before creating or opening another project."));
+                QMessageBox::warning(
+                    &window,
+                    QObject::tr("Unsaved Drawing"),
+                    QObject::tr(
+                        "Save the current drawing before creating or opening another project."));
                 return;
             }
-            QString path = create ? QFileDialog::getSaveFileName(
-                &window, QObject::tr("New AIMORA Drawing"), {}, QObject::tr("AIMORA projects (*.aimora.yaml)"),
-                nullptr, QFileDialog::DontConfirmOverwrite) : initialProjectPath.isEmpty()
-                ? QFileDialog::getOpenFileName(
-                    &window, QObject::tr("Open AIMORA Project"), {},
-                    QObject::tr("AIMORA projects (*.aimora.yaml);;All files (*)"))
-                : std::exchange(initialProjectPath, {});
+            QString path =
+                create
+                    ? QFileDialog::getSaveFileName(&window,
+                                                   QObject::tr("New AIMORA Drawing"),
+                                                   {},
+                                                   QObject::tr("AIMORA projects (*.aimora.yaml)"),
+                                                   nullptr,
+                                                   QFileDialog::DontConfirmOverwrite)
+                : initialProjectPath.isEmpty()
+                    ? QFileDialog::getOpenFileName(
+                          &window,
+                          QObject::tr("Open AIMORA Project"),
+                          {},
+                          QObject::tr("AIMORA projects (*.aimora.yaml);;All files (*)"))
+                    : std::exchange(initialProjectPath, {});
             if (path.isEmpty()) {
                 return;
             }
@@ -385,20 +501,26 @@ int main(int argc, char* argv[]) {
             }
             const QFileInfo projectFile{path};
             if (create && (projectFile.exists() || projectFile.isSymLink())) {
-                QMessageBox::warning(&window, QObject::tr("New Drawing"),
-                    QObject::tr("Choose a new filename. New Drawing does not replace existing files."));
+                QMessageBox::warning(
+                    &window,
+                    QObject::tr("New Drawing"),
+                    QObject::tr(
+                        "Choose a new filename. New Drawing does not replace existing files."));
                 return;
             }
             if (!create && !projectFile.isFile()) {
-                QMessageBox::warning(&window, QObject::tr("Open Project"),
-                                     QObject::tr("The selected project file does not exist or is not a file."));
+                QMessageBox::warning(
+                    &window,
+                    QObject::tr("Open Project"),
+                    QObject::tr("The selected project file does not exist or is not a file."));
                 return;
             }
             path = projectFile.absoluteFilePath();
             if (!projectService) {
                 auto launch = configuration;
                 if (launch.program.isEmpty()) {
-                    const auto selected = aimora::studio::shell::configureLocalDrawingService(window, settings);
+                    const auto selected =
+                        aimora::studio::shell::configureLocalDrawingService(window, settings);
                     if (!selected.has_value()) {
                         return;
                     }
@@ -408,36 +530,50 @@ int main(int argc, char* argv[]) {
                     launch.allowedRoots = {QFileInfo{path}.absolutePath()};
                 }
                 projectService = std::make_unique<aimora::studio::protocol::ServiceProcess>(launch);
-                QObject::connect(projectService.get(), &aimora::studio::protocol::ServiceProcess::ready,
-                                 &window, [&](aimora::studio::protocol::ServiceClient* client) {
-                    window.bindProjectService(client);
-                    const QString pending = std::exchange(pendingProjectPath, {});
-                    const bool createPending = std::exchange(pendingProjectCreation, false);
-                    const bool sent = pending.isEmpty() || (createPending ?
-                        window.createDrawingProject(pending, QFileInfo{pending}.fileName().chopped(12)) :
-                        window.openDrawingProject(pending));
-                    if (!sent) {
-                        QMessageBox::warning(&window, QObject::tr("Open Project"),
-                                             QObject::tr("The drawing open request could not be sent."));
-                    }
-                });
-                QObject::connect(projectService.get(), &aimora::studio::protocol::ServiceProcess::failed,
-                                 &window, [&](const QString&, const QString& message) {
-                    pendingProjectPath.clear();
-                    pendingProjectCreation = false;
-                    window.bindProjectService(nullptr);
-                    QMessageBox::warning(&window, QObject::tr("AIMORA Service"), message);
-                });
+                QObject::connect(
+                    projectService.get(),
+                    &aimora::studio::protocol::ServiceProcess::ready,
+                    &window,
+                    [&](aimora::studio::protocol::ServiceClient* client) {
+                        window.bindProjectService(client);
+                        const QString pending = std::exchange(pendingProjectPath, {});
+                        const bool createPending = std::exchange(pendingProjectCreation, false);
+                        const bool sent =
+                            pending.isEmpty() ||
+                            (createPending ? window.createDrawingProject(
+                                                 pending, QFileInfo{pending}.fileName().chopped(12))
+                                           : window.openDrawingProject(pending));
+                        if (!sent) {
+                            QMessageBox::warning(
+                                &window,
+                                QObject::tr("Open Project"),
+                                QObject::tr("The drawing open request could not be sent."));
+                        }
+                    });
+                QObject::connect(projectService.get(),
+                                 &aimora::studio::protocol::ServiceProcess::failed,
+                                 &window,
+                                 [&](const QString&, const QString& message) {
+                                     pendingProjectPath.clear();
+                                     pendingProjectCreation = false;
+                                     window.bindProjectService(nullptr);
+                                     QMessageBox::warning(
+                                         &window, QObject::tr("AIMORA Service"), message);
+                                 });
             }
             if (projectService->state() == aimora::studio::protocol::ServiceProcess::State::Ready) {
-                const bool sent = create ? window.createDrawingProject(path, QFileInfo{path}.fileName().chopped(12)) :
-                    window.openDrawingProject(path);
+                const bool sent =
+                    create
+                        ? window.createDrawingProject(path, QFileInfo{path}.fileName().chopped(12))
+                        : window.openDrawingProject(path);
                 if (!sent) {
-                    QMessageBox::warning(&window, QObject::tr("Open Project"),
-                                         QObject::tr("Wait for the current project operation to finish."));
+                    QMessageBox::warning(
+                        &window,
+                        QObject::tr("Open Project"),
+                        QObject::tr("Wait for the current project operation to finish."));
                 }
             } else {
-                pendingProjectPath = path;
+                pendingProjectPath = std::move(path);
                 pendingProjectCreation = create;
                 projectService->start();
             }
@@ -447,19 +583,20 @@ int main(int argc, char* argv[]) {
         });
         QAction* newAction = window.commandAction(QStringView{u"file.new"});
         newAction->setEnabled(true);
-        newAction->setStatusTip(QObject::tr("Create an empty canonical drawing in a new .aimora.yaml file."));
+        newAction->setStatusTip(
+            QObject::tr("Create an empty canonical drawing in a new .aimora.yaml file."));
         QObject::connect(newAction, &QAction::triggered, &window, [openOrCreateDrawing]() {
             openOrCreateDrawing(true);
         });
     }
 
-    if(parser.isSet(shellSmokeOption)) {
+    if (parser.isSet(shellSmokeOption)) {
         window.resize(1280, 800);
         window.show();
         application.processEvents();
 
         bool panelsHidden = true;
-        for(const auto* panel : window.panels()) {
+        for (const auto* panel : window.panels()) {
             panelsHidden = panelsHidden && !panel->isVisible();
         }
         const QStringList expectedMenus{
@@ -475,29 +612,25 @@ int main(int argc, char* argv[]) {
             QStringLiteral("Tools"),
             QStringLiteral("Help"),
         };
-        const bool healthy = window.isVisible()
-            && window.menuBar() != nullptr
-            && window.menuTitles() == expectedMenus
-            && window.centralWidget() == window.drawingWorkspace()
-            && window.findChildren<QToolBar*>().isEmpty()
-            && window.catalogLibrary()->entryCount() == 16
-            && themeController.tokens().isValid()
-            && panelsHidden;
-        QTextStream{stdout}
-            << (healthy
-                    ? QStringLiteral("AIMORAStudio native shell smoke passed.")
-                    : QStringLiteral("AIMORAStudio native shell smoke failed."))
-            << Qt::endl;
+        const bool healthy = window.isVisible() && window.menuBar() != nullptr &&
+                             window.menuTitles() == expectedMenus &&
+                             window.centralWidget() == window.drawingWorkspace() &&
+                             window.findChildren<QToolBar*>().isEmpty() &&
+                             window.catalogLibrary()->entryCount() == 16 &&
+                             themeController.tokens().isValid() && panelsHidden;
+        QTextStream{stdout} << (healthy ? QStringLiteral("AIMORAStudio native shell smoke passed.")
+                                        : QStringLiteral("AIMORAStudio native shell smoke failed."))
+                            << Qt::endl;
         window.close();
         return healthy ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
-    if(window.shouldStartMaximized() && !parser.isSet(windowedOption)) {
+    if (window.shouldStartMaximized() && !parser.isSet(windowedOption)) {
         window.showMaximized();
     } else {
         window.show();
     }
-    if(!initialProjectPath.isEmpty()) {
+    if (!initialProjectPath.isEmpty()) {
         QTimer::singleShot(0, &window, [&window]() {
             window.commandAction(QStringView{u"file.open"})->trigger();
         });

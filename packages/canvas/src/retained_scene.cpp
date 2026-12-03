@@ -39,6 +39,7 @@ bool appendSegment(SegmentBuffer& target,
                    const QPointF& end,
                    const quint32 styleIndex,
                    const SceneItemId id,
+                   const quint32 analyticRadialIndex,
                    const QVector<SceneStyle>& styles,
                    const SceneLimits& limits,
                    QVector<SceneDiagnostic>& diagnostics) {
@@ -75,11 +76,27 @@ bool appendSegment(SegmentBuffer& target,
         });
         return false;
     }
+    qreal dashOffset = 0.0;
+    if (styles[styleIndex].penStyle != Qt::SolidLine && !target.ids.isEmpty() &&
+        target.ids.back() == id && target.styleIndices.back() == styleIndex &&
+        target.ends.back() == start) {
+        const QPointF previous = target.ends.back() - target.starts.back();
+        dashOffset = target.dashOffsets.back() +
+                     std::hypot(previous.x(), previous.y()) / styles[styleIndex].strokeWidth;
+        if (!std::isfinite(dashOffset)) {
+            diagnostics.push_back({QStringLiteral("scene.nonfinite_dash_phase"),
+                                   QStringLiteral("stroke dash phase exceeds the display range"),
+                                   id});
+            return false;
+        }
+    }
+    target.dashOffsets.push_back(dashOffset);
     target.starts.push_back(start);
     target.ends.push_back(end);
     target.styleIndices.push_back(styleIndex);
     target.ids.push_back(id);
     target.bounds.push_back(bounds);
+    target.analyticRadialIndices.push_back(analyticRadialIndex);
     ++compiledSegmentCount;
     return true;
 }
@@ -106,16 +123,24 @@ bool compilePrimitive(const PrimitiveVector& primitive,
                                primitive.id});
         return false;
     };
+    quint32 analyticRadialIndex = noAnalyticRadialIndex;
     const auto append = [&](const QPointF& start, const QPointF& end) {
-        return appendSegment(target,
-                             compiledSegmentCount,
-                             start,
-                             end,
-                             primitive.styleIndex,
-                             primitive.id,
-                             styles,
-                             limits,
-                             diagnostics);
+        const bool appended = appendSegment(target,
+                                            compiledSegmentCount,
+                                            start,
+                                            end,
+                                            primitive.styleIndex,
+                                            primitive.id,
+                                            analyticRadialIndex,
+                                            styles,
+                                            limits,
+                                            diagnostics);
+        if (appended) {
+            target.exactLinear.append(primitive.kind == PrimitiveKind::Line ||
+                                      primitive.kind == PrimitiveKind::Polyline ||
+                                      primitive.kind == PrimitiveKind::Polygon);
+        }
+        return appended;
     };
 
     if (primitive.kind == PrimitiveKind::Line) {
@@ -128,8 +153,8 @@ bool compilePrimitive(const PrimitiveVector& primitive,
         if (primitive.points.size() < minimum) {
             return failShape(QStringLiteral("polyline or polygon has too few points"));
         }
-        const qsizetype required = primitive.points.size() - 1 +
-                                   (primitive.kind == PrimitiveKind::Polygon ? 1 : 0);
+        const qsizetype required =
+            primitive.points.size() - 1 + (primitive.kind == PrimitiveKind::Polygon ? 1 : 0);
         if (!fitsSegmentBudget(required)) {
             return false;
         }
@@ -173,6 +198,32 @@ bool compilePrimitive(const PrimitiveVector& primitive,
     if (!fitsSegmentBudget(segmentCount)) {
         return false;
     }
+    if (target.analyticRadials.size() >= static_cast<qsizetype>(noAnalyticRadialIndex)) {
+        return failShape(QStringLiteral("scene contains too many analytic radial curves"));
+    }
+    if (primitive.hasDefiningPoints &&
+        (primitive.kind != PrimitiveKind::Arc || !std::all_of(primitive.definingPoints.begin(),
+                                                              primitive.definingPoints.end(),
+                                                              finitePoint))) {
+        return failShape(QStringLiteral("invalid arc defining-point display metadata"));
+    }
+    analyticRadialIndex = static_cast<quint32>(target.analyticRadials.size());
+    target.analyticRadials.push_back({primitive.id,
+                                      center,
+                                      radiusX,
+                                      radiusY,
+                                      start,
+                                      sweep,
+                                      primitive.kind,
+                                      primitive.definingPoints,
+                                      primitive.hasDefiningPoints});
+    const qreal curveSagitta =
+        std::max(radiusX, radiusY) *
+        (1.0 - std::cos((std::abs(sweep) / static_cast<qreal>(segmentCount)) *
+                        std::numbers::pi_v<qreal> / 360.0));
+    if (!std::isfinite(curveSagitta)) {
+        return failShape(QStringLiteral("circular curve bounds exceed the finite scene range"));
+    }
     auto radialPoint = [&](const int index) {
         const qreal fraction = static_cast<qreal>(index) / static_cast<qreal>(segmentCount);
         const qreal radians = (start + (sweep * fraction)) * std::numbers::pi_v<qreal> / 180.0;
@@ -184,10 +235,19 @@ bool compilePrimitive(const PrimitiveVector& primitive,
     const QPointF first = radialPoint(0);
     QPointF previous = first;
     for (int index = 1; index <= segmentCount; ++index) {
-        const QPointF current = index == segmentCount && std::abs(sweep) == 360.0
-                                    ? first : radialPoint(index);
+        const QPointF current =
+            index == segmentCount && std::abs(sweep) == 360.0 ? first : radialPoint(index);
         if (!append(previous, current)) {
             return false;
+        }
+        if (analyticRadialIndex != noAnalyticRadialIndex) {
+            QRectF curveBounds = target.bounds.back();
+            curveBounds.adjust(-curveSagitta, -curveSagitta, curveSagitta, curveSagitta);
+            if (!finiteRect(curveBounds) || !curveBounds.isValid()) {
+                return failShape(
+                    QStringLiteral("circular curve bounds exceed the finite scene range"));
+            }
+            target.bounds.back() = curveBounds;
         }
         previous = current;
     }
@@ -205,7 +265,8 @@ bool compilePrimitive(const PrimitiveVector& primitive,
     qsizetype bytes = styles.size() * static_cast<qsizetype>(sizeof(SceneStyle));
     bytes += segments.estimatedBytes();
     for (const SymbolGeometry& geometry : geometries) {
-        bytes += geometry.detail.estimatedBytes() + geometry.compact.estimatedBytes();
+        bytes += geometry.detail.estimatedBytes() + geometry.compact.estimatedBytes() +
+                 geometry.detailIndex.estimatedBytes();
     }
     bytes += instances.size() * static_cast<qsizetype>(sizeof(SymbolInstance));
     bytes += overlays.size() * static_cast<qsizetype>(sizeof(SceneOverlay));
@@ -234,13 +295,35 @@ bool SceneLimits::isValid() const noexcept {
 bool SegmentBuffer::isValid(const qsizetype styleCount) const noexcept {
     const qsizetype count = starts.size();
     if (ends.size() != count || styleIndices.size() != count || ids.size() != count ||
-        bounds.size() != count) {
+        bounds.size() != count || dashOffsets.size() != count || exactLinear.size() != count ||
+        analyticRadialIndices.size() != count) {
         return false;
+    }
+    for (const AnalyticRadialGeometry& curve : analyticRadials) {
+        if (curve.hasDefiningPoints &&
+            (curve.kind != PrimitiveKind::Arc ||
+             !std::all_of(curve.definingPoints.begin(), curve.definingPoints.end(), finitePoint))) {
+            return false;
+        }
+        if (curve.kind != PrimitiveKind::Circle && curve.kind != PrimitiveKind::Ellipse &&
+            curve.kind != PrimitiveKind::Arc) {
+            return false;
+        }
+        if (curve.id == 0 || !finitePoint(curve.center) || !std::isfinite(curve.radiusX) ||
+            !std::isfinite(curve.radiusY) || curve.radiusX <= 0.0 || curve.radiusY <= 0.0 ||
+            !std::isfinite(curve.startDegrees) || !std::isfinite(curve.sweepDegrees) ||
+            curve.sweepDegrees == 0.0 || std::abs(curve.sweepDegrees) > 360.0) {
+            return false;
+        }
     }
     for (qsizetype index = 0; index < count; ++index) {
         if (!finitePoint(starts[index]) || !finitePoint(ends[index]) ||
-            styleIndices[index] >= static_cast<quint32>(styleCount) ||
-            !finiteRect(bounds[index]) || !bounds[index].isValid()) {
+            styleIndices[index] >= static_cast<quint32>(styleCount) || !finiteRect(bounds[index]) ||
+            !bounds[index].isValid() || !std::isfinite(dashOffsets[index]) ||
+            dashOffsets[index] < 0.0 || exactLinear[index] > 1 ||
+            (analyticRadialIndices[index] != noAnalyticRadialIndex &&
+             (analyticRadialIndices[index] >= analyticRadials.size() || exactLinear[index] != 0 ||
+              analyticRadials[analyticRadialIndices[index]].id != ids[index]))) {
             return false;
         }
     }
@@ -253,7 +336,9 @@ qsizetype SegmentBuffer::size() const noexcept {
 
 qsizetype SegmentBuffer::estimatedBytes() const noexcept {
     return size() * static_cast<qsizetype>((2 * sizeof(QPointF)) + sizeof(quint32) +
-                                           sizeof(SceneItemId) + sizeof(QRectF));
+                                           sizeof(SceneItemId) + sizeof(QRectF) + sizeof(qreal) +
+                                           (2 * sizeof(quint32)) + sizeof(quint8)) +
+           analyticRadials.size() * static_cast<qsizetype>(sizeof(AnalyticRadialGeometry));
 }
 
 RetainedScene::RetainedScene(const quint64 generation,
@@ -313,7 +398,9 @@ bool RetainedScene::isValid() const noexcept {
     }
     for (const SymbolGeometry& geometry : symbolGeometries_) {
         if (geometry.key == 0 || !geometry.detail.isValid(styles_.size()) ||
-            !geometry.compact.isValid(styles_.size()) || !geometry.bounds.isValid()) {
+            !geometry.compact.isValid(styles_.size()) || !geometry.detailIndex.isValid() ||
+            geometry.detailIndex.recordCount() != geometry.detail.size() ||
+            !geometry.bounds.isValid()) {
             return false;
         }
     }
@@ -465,6 +552,21 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
                                           0});
             return result;
         }
+        QVector<SpatialRecord> detailRecords;
+        detailRecords.reserve(geometry.detail.size());
+        for (qsizetype index = 0; index < geometry.detail.size(); ++index) {
+            detailRecords.push_back({geometry.detail.bounds[index],
+                                     geometry.detail.ids[index],
+                                     SceneItemKind::Segment,
+                                     index});
+        }
+        geometry.detailIndex = SceneSpatialIndex{std::move(detailRecords)};
+        if (!geometry.detailIndex.isValid()) {
+            result.diagnostics.push_back({QStringLiteral("scene.symbol_detail_index"),
+                                          QStringLiteral("symbol detail index is invalid"),
+                                          0});
+            return result;
+        }
         geometryIndices.insert(source.key, geometries.size());
         geometries.push_back(std::move(geometry));
     }
@@ -501,7 +603,8 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
     for (const SceneTextSource& source : document.texts) {
         if (!reserveId(source.id, QStringLiteral("text")) || source.text.isEmpty() ||
             !finitePoint(source.position) || !std::isfinite(source.pointSize) ||
-            source.pointSize <= 0.0 ||
+            source.pointSize <= 0.0 || !std::isfinite(source.paragraphWidth) ||
+            source.paragraphWidth < 0.0 || source.paragraphWidth > 1000.0 ||
             source.styleIndex >= static_cast<quint32>(document.styles.size())) {
             result.diagnostics.push_back({QStringLiteral("scene.text_invalid"),
                                           QStringLiteral("text run is invalid"),
@@ -528,7 +631,10 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
                          source.fontFamily,
                          source.pointSize,
                          source.styleIndex,
-                         bounds});
+                         bounds,
+                         source.bold,
+                         source.italic,
+                         source.paragraphWidth});
     }
 
     std::optional<ScenePage> page;

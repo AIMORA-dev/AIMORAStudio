@@ -1,6 +1,25 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 include(CMakePackageConfigHelpers)
 
+if(EXISTS "${AIMORA_BRANDING_DIR}/aimora-mark.png")
+    install(FILES "${AIMORA_BRANDING_DIR}/aimora-mark.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/1024x1024/apps"
+        RENAME aimora-studio.png)
+    if(EXISTS "${AIMORA_BRANDING_DIR}/aimora-mark.svg")
+        install(FILES "${AIMORA_BRANDING_DIR}/aimora-mark.svg"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+            RENAME aimora-studio.svg)
+    endif()
+    if(EXISTS "${AIMORA_BRANDING_DIR}/aimora.icns")
+        install(FILES "${AIMORA_BRANDING_DIR}/aimora.icns"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/aimora-studio/branding")
+    endif()
+    if(UNIX AND NOT APPLE AND EXISTS "${AIMORA_BRANDING_DIR}/aimora-studio.desktop")
+        install(FILES "${AIMORA_BRANDING_DIR}/aimora-studio.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    endif()
+endif()
+
 set(AIMORA_STUDIO_LIBRARY_TARGETS
     aimora_studio_core
     aimora_studio_protocol
@@ -19,10 +38,31 @@ install(
         ${AIMORA_STUDIO_LIBRARY_TARGETS}
         aimora_studio_app
     EXPORT AIMORAStudioTargets
+    BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
+
+if(WIN32 OR UNIX)
+    qt6_generate_deploy_app_script(
+        TARGET aimora_studio_app
+        OUTPUT_SCRIPT AIMORA_STUDIO_RUNTIME_DEPLOY_SCRIPT
+    )
+    install(SCRIPT "${AIMORA_STUDIO_RUNTIME_DEPLOY_SCRIPT}")
+endif()
+
+if(WIN32 AND MSVC AND AIMORA_ENABLE_SANITIZERS)
+    get_filename_component(AIMORA_COMPILER_RUNTIME_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_file(AIMORA_ADDRESS_SANITIZER_RUNTIME
+        NAMES clang_rt.asan_dynamic-x86_64.dll
+        PATHS "${AIMORA_COMPILER_RUNTIME_DIR}"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+    install(FILES "${AIMORA_ADDRESS_SANITIZER_RUNTIME}"
+        DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
 foreach(package_name IN ITEMS core protocol canvas renderer inspector catalog commands themes shell)
     install(

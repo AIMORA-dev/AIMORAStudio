@@ -18,8 +18,8 @@ namespace aimora::studio::shell {
 void StudioMainWindow::refreshDrawingAliasLabels() {
     const auto aliases = drawingWorkspace_->commandAliases();
     const QList<QPair<QString, QString>> commands{
-        {QStringLiteral("draw.line"), tr("Line")},
-        {QStringLiteral("draw.polyline"), tr("Polyline")},
+        {QStringLiteral("draw.line"), tr("Independent Line Segment")},
+        {QStringLiteral("draw.polyline"), tr("Connected Line / Path")},
         {QStringLiteral("draw.rectangle"), tr("Rectangle")},
         {QStringLiteral("draw.text"), tr("Text")},
         {QStringLiteral("draw.circle"), tr("Circle")},
@@ -27,10 +27,38 @@ void StudioMainWindow::refreshDrawingAliasLabels() {
         {QStringLiteral("draw.ellipse"), tr("Ellipse")},
         {QStringLiteral("modify.move"), tr("Move")},
         {QStringLiteral("modify.text"), tr("Edit Text")},
+        {QStringLiteral("cross_reference.update"), tr("Associative Annotation")},
         {QStringLiteral("modify.explode_paths"), tr("Explode Drafting Paths")},
         {QStringLiteral("modify.join_lines"), tr("Join Drafting Lines")},
+        {QStringLiteral("layer.create"), tr("New Layer")},
+        {QStringLiteral("layer.update"), tr("Edit Layers")},
+        {QStringLiteral("layer.delete"), tr("Delete Empty Layer")},
+        {QStringLiteral("modify.layer"), tr("Assign Layer")},
+        {QStringLiteral("modify.appearance"), tr("Stroke Appearance")},
+        {QStringLiteral("modify.break_at_point"), tr("Split Line at Point")},
+        {QStringLiteral("modify.reverse_path"), tr("Reverse Path Direction")},
+        {QStringLiteral("clipboard.copy"), tr("Copy with Base Point")},
+        {QStringLiteral("clipboard.cut"), tr("Cut with Base Point")},
+        {QStringLiteral("clipboard.paste"), tr("Paste at Point")},
+        {QStringLiteral("block.create"), tr("Create Geometry Block")},
+        {QStringLiteral("block.insert"), tr("Insert Geometry Block")},
+        {QStringLiteral("block.explode"), tr("Explode Geometry Block")},
+        {QStringLiteral("block.rename"), tr("Rename Geometry Block")},
+        {QStringLiteral("block.delete"), tr("Remove Unused Block")},
+        {QStringLiteral("block.rebase"), tr("Change Block Base Point")},
+        {QStringLiteral("block.add"), tr("Add Selected Objects to Block")},
+        {QStringLiteral("block.remove"), tr("Detach Selected Block Member")},
+        {QStringLiteral("group.create"), tr("Group Selected Drafting Objects")},
+        {QStringLiteral("group.ungroup"), tr("Ungroup Drafting Objects")},
+        {QStringLiteral("selection_set.create"), tr("Save Selection Set")},
+        {QStringLiteral("selection_set.delete"), tr("Delete Selection Set")},
+        {QStringLiteral("selection_set.rename"), tr("Rename Selection Set")},
+        {QStringLiteral("selection_set.apply"), tr("Apply Selection Set")},
+        {QStringLiteral("measure.distance"), tr("Measure Distance")},
+        {QStringLiteral("measure.area"), tr("Measure Polygon Area")},
         {QStringLiteral("modify.mirror_horizontal"), tr("Mirror Horizontal")},
         {QStringLiteral("modify.mirror_vertical"), tr("Mirror Vertical")},
+        {QStringLiteral("modify.rotate"), tr("Rotate by Angle")},
         {QStringLiteral("modify.rotate_quarter"), tr("Rotate 90 Degrees")},
         {QStringLiteral("modify.align_anchor_x"), tr("Align Anchors X")},
         {QStringLiteral("modify.align_anchor_y"), tr("Align Anchors Y")},
@@ -51,8 +79,10 @@ void StudioMainWindow::refreshDrawingAliasLabels() {
             return first.size() == second.size() ? first < second : first.size() < second.size();
         });
         if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
-            action->setText(names.isEmpty() ? name : tr("%1 (%2)").arg(name, names.first().toUpper()));
-            action->setToolTip(tr("Command: %1\nAliases: %2").arg(id, names.join(QStringLiteral(", "))));
+            action->setText(names.isEmpty() ? name
+                                            : tr("%1 (%2)").arg(name, names.first().toUpper()));
+            action->setToolTip(
+                tr("Command: %1\nAliases: %2").arg(id, names.join(QStringLiteral(", "))));
         }
     }
 }
@@ -62,7 +92,10 @@ void StudioMainWindow::showCommandAliases() {
     dialog.setWindowTitle(tr("Command Aliases"));
     dialog.resize(600, 420);
     auto* layout = new QVBoxLayout{&dialog};
-    auto* explanation = new QLabel{tr("Type an alias on the canvas or command line. Custom aliases override defaults; removing an override restores the default."), &dialog};
+    auto* explanation =
+        new QLabel{tr("Type an alias on the canvas or command line. Custom aliases override "
+                      "defaults; removing an override restores the default."),
+                   &dialog};
     explanation->setWordWrap(true);
     layout->addWidget(explanation);
     auto* table = new QTableWidget{0, 2, &dialog};
@@ -96,17 +129,21 @@ void StudioMainWindow::showCommandAliases() {
         append(alias, saved.value(alias));
     }
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Save | QDialogButtonBox::Cancel |
-                                        QDialogButtonBox::RestoreDefaults, &dialog};
+                                             QDialogButtonBox::RestoreDefaults,
+                                         &dialog};
     QPushButton* add = buttons->addButton(tr("Add"), QDialogButtonBox::ActionRole);
     QPushButton* remove = buttons->addButton(tr("Remove"), QDialogButtonBox::ActionRole);
-    connect(add, &QPushButton::clicked, &dialog, [&]() { append({}, QStringLiteral("draw.line")); });
+    connect(
+        add, &QPushButton::clicked, &dialog, [&]() { append({}, QStringLiteral("draw.line")); });
     connect(remove, &QPushButton::clicked, &dialog, [&]() {
         if (table->currentRow() >= 0) {
             table->removeRow(table->currentRow());
         }
     });
-    connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked,
-            &dialog, [&]() { table->setRowCount(0); });
+    connect(buttons->button(QDialogButtonBox::RestoreDefaults),
+            &QPushButton::clicked,
+            &dialog,
+            [&]() { table->setRowCount(0); });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
         QHash<QString, QString> proposed;
@@ -114,19 +151,26 @@ void StudioMainWindow::showCommandAliases() {
             const QString alias = table->item(row, 0)->text().trimmed().toLower();
             const auto* target = qobject_cast<QComboBox*>(table->cellWidget(row, 1));
             if (proposed.contains(alias) || target == nullptr) {
-                QMessageBox::warning(&dialog, tr("Command Aliases"), tr("Each alias must be unique."));
+                QMessageBox::warning(
+                    &dialog, tr("Command Aliases"), tr("Each alias must be unique."));
                 return;
             }
             proposed.insert(alias, target->currentText().trimmed().toLower());
         }
         if (!drawingWorkspace_->setCustomCommandAliases(proposed)) {
-            QMessageBox::warning(&dialog, tr("Command Aliases"),
-                tr("Finish or cancel the active command first. Aliases must start with a letter, use at most 16 letters/digits, avoid reserved navigation names, and target an existing command."));
+            QMessageBox::warning(&dialog,
+                                 tr("Command Aliases"),
+                                 tr("Finish or cancel the active command first. Aliases must start "
+                                    "with a letter, use at most 16 letters/digits, avoid reserved "
+                                    "navigation names, and target an existing command."));
             return;
         }
         refreshDrawingAliasLabels();
         if (!workspaceSettings_.saveCustomCommandAliases(proposed)) {
-            QMessageBox::warning(&dialog, tr("Command Aliases"), tr("Aliases are active for this session but could not be saved to disk."));
+            QMessageBox::warning(
+                &dialog,
+                tr("Command Aliases"),
+                tr("Aliases are active for this session but could not be saved to disk."));
             return;
         }
         dialog.accept();

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-#include <QWheelEvent>
+#include "aimora/studio/canvas/painter_scene_renderer.hpp"
 #include "aimora/studio/canvas/retained_scene.hpp"
 #include "aimora/studio/commands/drawing_interaction.hpp"
-#include "aimora/studio/shell/studio_shell.hpp"
-#include "aimora/studio/shell/drawing_scene_transport.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
+#include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/studio_shell.hpp"
 
-#include <QApplication>
 #include <QAction>
+#include <QApplication>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLineEdit>
-#include <QJsonArray>
 #include <QTemporaryDir>
+#include <QWheelEvent>
 #include <QtTest>
 #include <cmath>
 #include <limits>
@@ -43,7 +44,51 @@ namespace {
 class InteractionTests final : public QObject {
     Q_OBJECT
 
-private slots:
+  private slots:
+    void blockDisplayPartsShareOwnerButNeverPresentationIdentity() {
+        const QJsonObject first{
+            {QStringLiteral("item_id"), QStringLiteral("1")},
+            {QStringLiteral("owner_id"), QStringLiteral("drawing.block")},
+            {QStringLiteral("member_id"), QStringLiteral("definition.line")},
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}, QJsonArray{3, 4}}}};
+        QJsonObject second = first;
+        second.insert(QStringLiteral("item_id"), QStringLiteral("2"));
+        QJsonObject payload{{QStringLiteral("items"), QJsonArray{first, second}},
+                            {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
+        const auto decoded = aimora::studio::shell::decodeDrawingScene(payload, Qt::black);
+        QVERIFY2(decoded.scene != nullptr, qPrintable(decoded.error));
+        QCOMPARE(decoded.ownerIds.size(), 2);
+        QCOMPARE(decoded.ownerIds.value(1), decoded.ownerIds.value(2));
+        QCOMPARE(decoded.memberIds.size(), 2);
+        QCOMPARE(decoded.memberIds.value(1), QStringLiteral("definition.line"));
+        QCOMPARE(decoded.memberIds.value(2), QStringLiteral("definition.line"));
+        payload.insert(QStringLiteral("items"), QJsonArray{first, first});
+        QVERIFY(aimora::studio::shell::decodeDrawingScene(payload, Qt::black).scene == nullptr);
+        payload.insert(QStringLiteral("items"), QJsonArray{first, second});
+        payload.insert(QStringLiteral("unsupported_owner_ids"),
+                       QJsonArray{QStringLiteral("drawing.block")});
+        QVERIFY(aimora::studio::shell::decodeDrawingScene(payload, Qt::black).scene == nullptr);
+    }
+
+    void clipboardCommandsKeepExactInputAndSeparatePasteSelection() {
+        using namespace aimora::studio::commands;
+        for (const QString& name :
+             {QStringLiteral("copyclip"), QStringLiteral("cutclip"), QStringLiteral("pasteclip")}) {
+            DrawingCommandSession session;
+            QCOMPARE(session.begin(name), CommandStartResult::Started);
+            QVERIFY(!session.complete({41}).has_value());
+            QVERIFY(session.acceptPoint(QPointF{10, 20}));
+            QVERIFY(!session.acceptPoint(QPointF{30, 40}));
+            const auto request = session.complete({41});
+            QVERIFY(request.has_value());
+            QCOMPARE(request->points, QVector<QPointF>({QPointF{10, 20}}));
+            QVERIFY(request->attributes.contains(QStringLiteral("coordinate_inputs")));
+            QVERIFY(request->semanticIds.isEmpty());
+            QCOMPARE(request->selectedItemIds.isEmpty(), name == QStringLiteral("pasteclip"));
+        }
+    }
+
     void canonicalHistoryCommandsDispatchWithoutDrawingTargets() {
         aimora::studio::shell::DrawingWorkspace workspace;
         QVector<aimora::studio::commands::CanonicalEditRequest> requests;
@@ -91,16 +136,19 @@ private slots:
             DrawingCommandSession session;
             QCOMPARE(session.begin(alias), CommandStartResult::Started);
             QVERIFY(!session.complete({41}).has_value());
-            QVERIFY(session.acceptCoordinateInput(QStringLiteral("0.1000000000000000000000000000000001,2"), QPointF{}));
+            QVERIFY(session.acceptCoordinateInput(
+                QStringLiteral("0.1000000000000000000000000000000001,2"), QPointF{}));
             QVERIFY(!session.acceptPoint(QPointF(3, 4)));
             QVERIFY(session.preview().segments.isEmpty());
             const auto request = session.complete({41});
             QVERIFY(request.has_value());
-            QCOMPARE(request->commandId, alias == QStringLiteral("mih") ?
-                QStringLiteral("modify.mirror_horizontal") : QStringLiteral("modify.mirror_vertical"));
+            QCOMPARE(request->commandId,
+                     alias == QStringLiteral("mih") ? QStringLiteral("modify.mirror_horizontal")
+                                                    : QStringLiteral("modify.mirror_vertical"));
             QCOMPARE(request->points.size(), 1);
             QCOMPARE(request->selectedItemIds, (QVector<quint64>{41}));
-            QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 1);
+            QCOMPARE(
+                request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 1);
         }
     }
 
@@ -125,7 +173,8 @@ private slots:
         QCOMPARE(request->commandId, QStringLiteral("draw.ellipse"));
         QCOMPARE(request->points.size(), 2);
         QCOMPARE(request->points.last(), QPointF(4, 2));
-        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 2);
+        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(),
+                 2);
     }
 
     void workspaceArcRejectionRetainsPointsForEndpointCorrection() {
@@ -160,7 +209,8 @@ private slots:
         QCOMPARE(corrected.points.at(0), QPointF(0.0, 0.0));
         QCOMPARE(corrected.points.at(1), QPointF(1.0, 1.0));
         QCOMPARE(corrected.points.at(2), QPointF(3.0, 0.0));
-        QCOMPARE(corrected.attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 3);
+        QCOMPARE(corrected.attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(),
+                 3);
         QVERIFY(corrected.semanticIds.isEmpty());
     }
 
@@ -176,7 +226,7 @@ private slots:
         QVERIFY(preview.segments.size() > 2);
         QCOMPARE(preview.segments.first().p1(), QPointF(0, 0));
         QCOMPARE(preview.segments.last().p2(), QPointF(2, 0));
-        for(const auto& segment : preview.segments) {
+        for (const auto& segment : preview.segments) {
             QVERIFY(std::abs(std::hypot(segment.p1().x() - 1, segment.p1().y()) - 1) < 1e-12);
             QVERIFY(segment.p1().y() >= -1e-12);
         }
@@ -188,7 +238,8 @@ private slots:
         QVERIFY(request.has_value());
         QCOMPARE(request->commandId, QStringLiteral("draw.arc"));
         QCOMPARE(request->points.size(), 3);
-        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 3);
+        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(),
+                 3);
     }
 
     void overflowingPrecisionConstraintsReturnFiniteUnsnappedInput_data() {
@@ -204,13 +255,49 @@ private slots:
         settings.orthoEnabled = !polar;
         settings.polarEnabled = polar;
         const QPointF input{1e308, 1e308};
-        const auto result = SnapResolver{}.resolve(input, QPointF{-1e308, -1e308},
-            PrecisionViewport{}, QSizeF{800, 600}, {}, settings);
+        const auto result = SnapResolver{}.resolve(
+            input, QPointF{-1e308, -1e308}, PrecisionViewport{}, QSizeF{800, 600}, {}, settings);
         QCOMPARE(result.scenePoint, input);
         QVERIFY(std::isfinite(result.scenePoint.x()));
         QVERIFY(std::isfinite(result.scenePoint.y()));
         QCOMPARE(result.kind, SnapKind::None);
         QVERIFY(result.guides.isEmpty());
+    }
+
+    void disabledObjectSnapsPreservePortsAndPrecisionWithoutGeometryCandidates() {
+        using namespace aimora::studio::commands;
+        const QVector<SnapCandidate> geometry{
+            {1, QPointF{1, 1}, SnapKind::Endpoint, {}},
+            {2, QPointF{2, 2}, SnapKind::Intersection, {}},
+        };
+        const QVector<SnapCandidate> ports{
+            {3, QPointF{3, 0}, SnapKind::ElectricalPort, QStringLiteral("terminal.source")},
+        };
+        auto all = geometry;
+        all += ports;
+        SnapSettings settings;
+        settings.objectEnabled = false;
+        const SnapResolver resolver;
+        for (const bool portsEnabled : {false, true}) {
+            settings.electricalPortEnabled = portsEnabled;
+            for (const bool ortho : {false, true}) {
+                settings.orthoEnabled = ortho;
+                const auto full = resolver.resolve(
+                    QPointF{2, 1}, QPointF{}, PrecisionViewport{}, QSizeF{800, 600}, all, settings);
+                const auto filtered =
+                    resolver.resolve(QPointF{2, 1},
+                                     QPointF{},
+                                     PrecisionViewport{},
+                                     QSizeF{800, 600},
+                                     portsEnabled ? ports : QVector<SnapCandidate>{},
+                                     settings);
+                QCOMPARE(filtered.scenePoint, full.scenePoint);
+                QCOMPARE(filtered.kind, full.kind);
+                QCOMPARE(filtered.itemId, full.itemId);
+                QCOMPARE(filtered.semanticId, full.semanticId);
+                QCOMPARE(filtered.guides.size(), full.guides.size());
+            }
+        }
     }
 
     void gridSnapDoesNotDisplayUnrelatedAlignmentGuides() {
@@ -223,14 +310,22 @@ private slots:
             {2, QPointF{-50, 1}, SnapKind::Endpoint, {}},
         };
         const SnapResolver resolver;
-        const auto grid = resolver.resolve(QPointF{0.1, 0.1}, std::nullopt,
-            PrecisionViewport{}, QSizeF{800, 600}, candidates, settings);
+        const auto grid = resolver.resolve(QPointF{0.1, 0.1},
+                                           std::nullopt,
+                                           PrecisionViewport{},
+                                           QSizeF{800, 600},
+                                           candidates,
+                                           settings);
         QCOMPARE(grid.kind, SnapKind::Grid);
         QCOMPARE(grid.scenePoint, QPointF(0, 0));
         QVERIFY(grid.guides.isEmpty());
         settings.gridEnabled = false;
-        const auto aligned = resolver.resolve(QPointF{0.1, 0.1}, std::nullopt,
-            PrecisionViewport{}, QSizeF{800, 600}, candidates, settings);
+        const auto aligned = resolver.resolve(QPointF{0.1, 0.1},
+                                              std::nullopt,
+                                              PrecisionViewport{},
+                                              QSizeF{800, 600},
+                                              candidates,
+                                              settings);
         QCOMPARE(aligned.kind, SnapKind::Alignment);
         QCOMPARE(aligned.scenePoint, QPointF(1, 1));
         QCOMPARE(aligned.guides.size(), 2);
@@ -255,7 +350,7 @@ private slots:
         QVERIFY(workspace.executeCommandText(QStringView{u"1,2"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"z"}));
         QVERIFY(!workspace.executeCommandText(QStringView{u"0x"}));
-        if(keyboardEscape) {
+        if (keyboardEscape) {
             QTest::keyClick(workspace.interactionSurface(), Qt::Key_Escape);
         } else {
             QVERIFY(workspace.executeCommandText(QStringView{u"cancel"}));
@@ -287,8 +382,10 @@ private slots:
         const qreal allObjectsZoom = workspace.precisionViewport().zoom;
         QVERIFY(workspace.executeCommandText(QStringView{u"z"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"p"}));
-        const QPoint pixel = workspace.precisionViewport().pixelPoint(QPointF{-20, 0},
-            QSizeF{workspace.interactionSurface()->size()}).toPoint();
+        const QPoint pixel =
+            workspace.precisionViewport()
+                .pixelPoint(QPointF{-20, 0}, QSizeF{workspace.interactionSurface()->size()})
+                .toPoint();
         QTest::mouseClick(workspace.interactionSurface(), Qt::LeftButton, Qt::NoModifier, pixel);
         QVERIFY(workspace.selection().contains(41));
         QVERIFY(!workspace.selection().contains(42));
@@ -322,8 +419,14 @@ private slots:
         const QPointF cursor{20, 20};
         const QSizeF extent{workspace.interactionSurface()->size()};
         const QPointF anchoredPoint = original.scenePoint(cursor, extent);
-        QWheelEvent wheel{cursor, cursor, QPoint{}, QPoint{0, 120}, Qt::NoButton,
-                          Qt::NoModifier, Qt::NoScrollPhase, false};
+        QWheelEvent wheel{cursor,
+                          cursor,
+                          QPoint{},
+                          QPoint{0, 120},
+                          Qt::NoButton,
+                          Qt::NoModifier,
+                          Qt::NoScrollPhase,
+                          false};
         QVERIFY(QApplication::sendEvent(workspace.interactionSurface(), &wheel));
         QVERIFY(workspace.precisionViewport().zoom > original.zoom);
         const QPointF afterWheel = workspace.precisionViewport().scenePoint(cursor, extent);
@@ -355,11 +458,12 @@ private slots:
         QVERIFY(workspace.executeCommandText(QStringView{u"previous"}));
         QCOMPARE(workspace.precisionViewport().zoom, original.zoom);
         QCOMPARE(workspace.precisionViewport().center, original.center);
-        for(int index = 0; index < 40; ++index) {
+        for (int index = 0; index < 40; ++index) {
             QVERIFY(workspace.executeCommandText(QStringView{u"z"}));
-            QVERIFY(workspace.executeCommandText(index % 2 == 0 ? QStringView{u"2x"} : QStringView{u"0.5x"}));
+            QVERIFY(workspace.executeCommandText(index % 2 == 0 ? QStringView{u"2x"}
+                                                                : QStringView{u"0.5x"}));
         }
-        for(int index = 0; index < 32; ++index) {
+        for (int index = 0; index < 32; ++index) {
             QVERIFY(workspace.executeCommandText(QStringView{u"z"}));
             QVERIFY(workspace.executeCommandText(QStringView{u"p"}));
         }
@@ -373,9 +477,14 @@ private slots:
         DrawingCommandSession session;
         QCOMPARE(session.begin(QStringView{u"c"}), CommandStartResult::Started);
         QVERIFY(session.acceptCoordinateInput(QStringView{u"0.1,0.2"}, {}));
-        for(const QString& invalid : QStringList{QStringLiteral("1,000"), QStringLiteral("1 000"),
-                QStringLiteral("1_000"), QStringLiteral("0x10"), QStringLiteral("1e99999"),
-                QStringLiteral("0"), QStringLiteral("-1"), QString(4097, QLatin1Char('1'))}) {
+        for (const QString& invalid : QStringList{QStringLiteral("1,000"),
+                                                  QStringLiteral("1 000"),
+                                                  QStringLiteral("1_000"),
+                                                  QStringLiteral("0x10"),
+                                                  QStringLiteral("1e99999"),
+                                                  QStringLiteral("0"),
+                                                  QStringLiteral("-1"),
+                                                  QString(4097, QLatin1Char('1'))}) {
             QVERIFY(!session.acceptCircleRadius(QStringView{invalid}));
             QCOMPARE(session.preview().fixedPoints.size(), 1);
             QCOMPARE(*session.anchor(), QPointF(0.1, 0.2));
@@ -385,7 +494,8 @@ private slots:
         const auto request = session.complete({});
         QVERIFY(request.has_value());
         QCOMPARE(request->points.size(), 2);
-        const auto inputs = request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        const auto inputs =
+            request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
         QCOMPARE(inputs[1].toObject().value(QStringLiteral("text")).toString(),
                  QStringLiteral("@1.0000000000000000000000000000000002,0"));
     }
@@ -402,8 +512,11 @@ private slots:
         QVERIFY(workspace.executeCommandText(QStringView{u"l"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"0,0"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"z"}));
-        for(const QString& factor : QStringList{QStringLiteral("0x"), QStringLiteral("-2x"),
-                QStringLiteral("nanx"), QStringLiteral("1e309x"), QStringLiteral("2xx")}) {
+        for (const QString& factor : QStringList{QStringLiteral("0x"),
+                                                 QStringLiteral("-2x"),
+                                                 QStringLiteral("nanx"),
+                                                 QStringLiteral("1e309x"),
+                                                 QStringLiteral("2xx")}) {
             QVERIFY(!workspace.executeCommandText(QStringView{factor}));
             QCOMPARE(workspace.precisionViewport().zoom, original.zoom);
             QCOMPARE(workspace.precisionViewport().center, original.center);
@@ -460,17 +573,21 @@ private slots:
 
     void visuallyCoincidentClosureStillRequestsCanonicalClosure() {
         aimora::studio::commands::DrawingCommandSession session;
-        QCOMPARE(session.begin(QStringView{u"pl"}), aimora::studio::commands::CommandStartResult::Started);
-        QVERIFY(session.acceptCoordinateInput(QStringView{u"0.1000000000000000000000000000000001,0"}, {}));
+        QCOMPARE(session.begin(QStringView{u"pl"}),
+                 aimora::studio::commands::CommandStartResult::Started);
+        QVERIFY(session.acceptCoordinateInput(
+            QStringView{u"0.1000000000000000000000000000000001,0"}, {}));
         QVERIFY(session.acceptCoordinateInput(QStringView{u"10,10"}, *session.anchor()));
-        QVERIFY(session.acceptCoordinateInput(QStringView{u"0.1000000000000000000000000000000002,0"}, *session.anchor()));
+        QVERIFY(session.acceptCoordinateInput(
+            QStringView{u"0.1000000000000000000000000000000002,0"}, *session.anchor()));
         QVERIFY(session.closePath());
         const auto request = session.complete({});
         QVERIFY(request.has_value());
         QCOMPARE(request->points.size(), 3);
         QCOMPARE(request->points.first(), request->points.last());
         QVERIFY(request->attributes.value(QStringLiteral("close_path")).toBool());
-        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 3);
+        QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(),
+                 3);
     }
 
     void equallyCloseAlignmentGuidesIgnoreCandidateOrder() {
@@ -486,19 +603,21 @@ private slots:
             {30, QPointF{-5, -1}, SnapKind::Endpoint, {}},
         };
         QVector<SnapCandidate> reversed;
-        for(auto iterator = candidates.crbegin(); iterator != candidates.crend(); ++iterator) {
+        for (auto iterator = candidates.crbegin(); iterator != candidates.crend(); ++iterator) {
             reversed.append(*iterator);
         }
         const SnapResolver resolver;
-        const auto forward = resolver.resolve({}, std::nullopt, viewport, QSizeF{100, 100}, candidates, settings);
-        const auto backward = resolver.resolve({}, std::nullopt, viewport, QSizeF{100, 100}, reversed, settings);
+        const auto forward =
+            resolver.resolve({}, std::nullopt, viewport, QSizeF{100, 100}, candidates, settings);
+        const auto backward =
+            resolver.resolve({}, std::nullopt, viewport, QSizeF{100, 100}, reversed, settings);
         QCOMPARE(forward.kind, SnapKind::Alignment);
         QCOMPARE(forward.scenePoint, QPointF(-1, -1));
         QCOMPARE(backward.scenePoint, forward.scenePoint);
         QCOMPARE(backward.kind, forward.kind);
         QCOMPARE(forward.guides.size(), 2);
         QCOMPARE(backward.guides.size(), forward.guides.size());
-        for(qsizetype index = 0; index < forward.guides.size(); ++index) {
+        for (qsizetype index = 0; index < forward.guides.size(); ++index) {
             QCOMPARE(backward.guides[index].orientation, forward.guides[index].orientation);
             QCOMPARE(backward.guides[index].coordinate, forward.guides[index].coordinate);
         }
@@ -544,7 +663,8 @@ private slots:
             return asynchronous || accept;
         });
         QVERIFY(workspace.executeCommandText(QStringView{u"l"}));
-        QVERIFY(workspace.executeCommandText(QStringView{u"0.1000000000000000000000000000000001,0.2"}));
+        QVERIFY(
+            workspace.executeCommandText(QStringView{u"0.1000000000000000000000000000000001,0.2"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"@10,0"}));
         QVERIFY(workspace.executeCommandText(QStringView{u"@0,99"}));
         QVERIFY(requests.isEmpty());
@@ -566,11 +686,13 @@ private slots:
         const auto& corrected = requests.last();
         QCOMPARE(corrected.points.size(), 4);
         QCOMPARE(corrected.points.first(), corrected.points.last());
-        const auto inputs = corrected.attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        const auto inputs =
+            corrected.attributes.value(QStringLiteral("coordinate_inputs")).toArray();
         QCOMPARE(inputs.size(), 4);
         QCOMPARE(inputs[0].toObject().value(QStringLiteral("text")).toString(),
                  QStringLiteral("0.1000000000000000000000000000000001,0.2"));
-        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("@0,5"));
+        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("@0,5"));
         QCOMPARE(inputs[3].toObject().value(QStringLiteral("reference")).toInt(-1), 0);
         if (asynchronous) {
             workspace.resolveCanonicalEdit(true);
@@ -582,10 +704,12 @@ private slots:
 
     void connectedLineUndoAndClosePreserveExactInput() {
         aimora::studio::commands::DrawingCommandSession session;
-        QCOMPARE(session.begin(QStringView{u"l"}), aimora::studio::commands::CommandStartResult::Started);
+        QCOMPARE(session.begin(QStringView{u"l"}),
+                 aimora::studio::commands::CommandStartResult::Started);
         QVERIFY(!session.undoPathVertex());
         QVERIFY(!session.closePath());
-        QVERIFY(session.acceptCoordinateInput(QStringView{u"0.1000000000000000000000000000000001,0.2"}, {}));
+        QVERIFY(session.acceptCoordinateInput(
+            QStringView{u"0.1000000000000000000000000000000001,0.2"}, {}));
         QVERIFY(session.acceptCoordinateInput(QStringView{u"@10,0"}, *session.anchor()));
         QVERIFY(!session.closePath());
         QVERIFY(session.acceptCoordinateInput(QStringView{u"@0,99"}, *session.anchor()));
@@ -600,12 +724,15 @@ private slots:
         const auto request = session.complete({});
         QVERIFY(request.has_value());
         QCOMPARE(request->points.first(), request->points.last());
-        const auto inputs = request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        const auto inputs =
+            request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
         QCOMPARE(inputs.size(), 4);
-        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("@0,5"));
+        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("@0,5"));
         QCOMPARE(inputs[3].toObject().value(QStringLiteral("reference")).toInt(-1), 0);
         QCOMPARE(session.completedEditCount(), 1);
-        QCOMPARE(session.begin(QStringView{u"c"}), aimora::studio::commands::CommandStartResult::Started);
+        QCOMPARE(session.begin(QStringView{u"c"}),
+                 aimora::studio::commands::CommandStartResult::Started);
         QVERIFY(session.acceptPoint(QPointF{1, 2}));
         QVERIFY(!session.undoPathVertex());
         QVERIFY(!session.closePath());
@@ -614,8 +741,10 @@ private slots:
 
     void connectedLineInputProducesOneExactCoordinateTransaction() {
         aimora::studio::commands::DrawingCommandSession session;
-        QCOMPARE(session.begin(QStringView{u"l"}), aimora::studio::commands::CommandStartResult::Started);
-        QVERIFY(session.acceptCoordinateInput(QStringView{u"0.1000000000000000000000000000000001,0.2"}, {}));
+        QCOMPARE(session.begin(QStringView{u"l"}),
+                 aimora::studio::commands::CommandStartResult::Started);
+        QVERIFY(session.acceptCoordinateInput(
+            QStringView{u"0.1000000000000000000000000000000001,0.2"}, {}));
         QVERIFY(session.acceptCoordinateInput(QStringView{u"@10,0"}, *session.anchor()));
         QVERIFY(session.acceptCoordinateInput(QStringView{u"@0,5"}, *session.anchor()));
         QCOMPARE(session.preview().segments.size(), 2);
@@ -624,12 +753,15 @@ private slots:
         QVERIFY(request.has_value());
         QCOMPARE(request->commandId, QStringLiteral("draw.line"));
         QCOMPARE(request->points.size(), 3);
-        const auto inputs = request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        const auto inputs =
+            request->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
         QCOMPARE(inputs.size(), 3);
         QCOMPARE(inputs[0].toObject().value(QStringLiteral("text")).toString(),
                  QStringLiteral("0.1000000000000000000000000000000001,0.2"));
-        QCOMPARE(inputs[1].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("@10,0"));
-        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("@0,5"));
+        QCOMPARE(inputs[1].toObject().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("@10,0"));
+        QCOMPARE(inputs[2].toObject().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("@0,5"));
         QCOMPARE(session.completedEditCount(), 1);
         QVERIFY(!session.isActive());
     }
@@ -654,6 +786,10 @@ private slots:
     void commandLineSpaceSubmitsRepeatsAndPreservesRejectedInput();
     void polylineVertexUndoAndClosureStayLocalUntilDispatch();
     void customAliasesValidateAtomicallyAndPersist();
+    void groupingAliasesCreateAndRemoveOnlyNamedGroups();
+    void selectionSetAliasesCreateDeleteAndApplyWithoutPoints();
+    void dimensionAliasRequiresThreePointsAndDispatches();
+    void tableAliasDispatchesOneInsertionPoint();
     void rectangleCommandPreviewsAndRendersFourEdges();
     void copyAliasesCarrySelectionWithoutSnappedPortTargets();
     void textCommandPlacesOneUnboundAnnotation();
@@ -831,7 +967,8 @@ void InteractionTests::selectAllDeduplicatesDrawingOwnersAndPreservesTextSelecti
     auto* workspace = window.drawingWorkspace();
     workspace->setScene(makeScene());
     QVector<quint64> inspected;
-    workspace->setInspectionSelectionHandler([&inspected](const auto& ids, bool) { inspected = ids; });
+    workspace->setInspectionSelectionHandler(
+        [&inspected](const auto& ids, bool) { inspected = ids; });
     QTest::keyClick(workspace->interactionSurface(), Qt::Key_A, Qt::ControlModifier);
     QCOMPARE(workspace->selection().selectedIds(), (QVector<quint64>{41, 42}));
     QCOMPARE(inspected, (QVector<quint64>{41, 42}));
@@ -859,17 +996,16 @@ void InteractionTests::marqueeIncludesLinesAndRejectsInvalidBounds() {
         {25, QRectF{2.0, 2.0, 6.0, 0.0}},
         {26, QRectF{1e308, 0.0, 1e308, 1.0}},
     };
-    selection.applyMarquee(records, {10.0, 10.0, -10.0, -10.0}, true,
-                           SelectionOperation::Replace);
+    selection.applyMarquee(records, {10.0, 10.0, -10.0, -10.0}, true, SelectionOperation::Replace);
     QCOMPARE(selection.selectedIds(), (QVector<quint64>{21, 22, 23, 25}));
-    selection.applyMarquee(records, {0.0, 0.0, 10.0, 10.0}, false,
+    selection.applyMarquee(records, {0.0, 0.0, 10.0, 10.0}, false, SelectionOperation::Replace);
+    QCOMPARE(selection.selectedIds(), (QVector<quint64>{23, 25}));
+    selection.applyMarquee(records,
+                           {std::numeric_limits<qreal>::quiet_NaN(), 0.0, 1.0, 1.0},
+                           true,
                            SelectionOperation::Replace);
     QCOMPARE(selection.selectedIds(), (QVector<quint64>{23, 25}));
-    selection.applyMarquee(records, {std::numeric_limits<qreal>::quiet_NaN(), 0.0, 1.0, 1.0},
-                           true, SelectionOperation::Replace);
-    QCOMPARE(selection.selectedIds(), (QVector<quint64>{23, 25}));
-    selection.applyMarquee(records, {0.0, 0.0, 10.0, 10.0}, true,
-                           SelectionOperation::Subtract);
+    selection.applyMarquee(records, {0.0, 0.0, 10.0, 10.0}, true, SelectionOperation::Subtract);
     QVERIFY(selection.selectedIds().isEmpty());
 }
 
@@ -1003,6 +1139,105 @@ void InteractionTests::canonicalDrawingDisplayIsBoundedAndIdentityPreserving() {
     QVERIFY(decoded.scene != nullptr);
     QCOMPARE(decoded.scene->segments().size(), qsizetype{1});
     QCOMPARE(decoded.ownerIds.value(41), QStringLiteral("drawing.line.main"));
+    QJsonObject plotOnly = line;
+    plotOnly.insert(QStringLiteral("plot_lineweight"), 7.5);
+    payload.insert(QStringLiteral("items"), QJsonArray{plotOnly});
+    const auto screenOnly = decodeDrawingScene(payload, Qt::black);
+    QVERIFY(screenOnly.scene != nullptr);
+    QCOMPARE(screenOnly.scene->styles().last().strokeWidth,
+             decoded.scene->styles().first().strokeWidth);
+    const auto plotOnlyPreview = decodeDrawingScene(payload, Qt::black, true);
+    QVERIFY(plotOnlyPreview.scene != nullptr);
+    QCOMPARE(plotOnlyPreview.scene->styles().last().strokeWidth, 7.5);
+    QJsonObject ellipse = line;
+    ellipse.insert(QStringLiteral("kind"), QStringLiteral("polyline"));
+    ellipse.insert(
+        QStringLiteral("points"),
+        QJsonArray{
+            QJsonArray{140, 100}, QJsonArray{100, 120}, QJsonArray{60, 100}, QJsonArray{140, 100}});
+    ellipse.insert(QStringLiteral("ellipse_bounds"),
+                   QJsonArray{QJsonArray{60, 80}, QJsonArray{140, 120}});
+    payload.insert(QStringLiteral("items"), QJsonArray{ellipse});
+    const auto analyticEllipse = decodeDrawingScene(payload, Qt::black);
+    QVERIFY(analyticEllipse.scene != nullptr);
+    QCOMPARE(analyticEllipse.scene->segments().analyticRadials.size(), 1);
+    QCOMPARE(analyticEllipse.scene->segments().analyticRadials.front().radiusX, qreal{40});
+    QCOMPARE(analyticEllipse.scene->segments().analyticRadials.front().radiusY, qreal{20});
+    for (const QJsonValue& invalid :
+         {QJsonValue{QJsonArray{QJsonArray{60, 80}}},
+          QJsonValue{QJsonArray{QJsonArray{60, 80}, QJsonArray{60, 120}}},
+          QJsonValue{QStringLiteral("60,80,140,120")}}) {
+        ellipse.insert(QStringLiteral("ellipse_bounds"), invalid);
+        payload.insert(QStringLiteral("items"), QJsonArray{ellipse});
+        QVERIFY(decodeDrawingScene(payload, Qt::black).scene == nullptr);
+    }
+    aimora::studio::canvas::RenderPalette plotPalette;
+    plotPalette.canvas = Qt::white;
+    plotPalette.gridVisible = false;
+    const aimora::studio::canvas::PainterSceneRenderer painter;
+    const auto visibleInk = [](const QImage& image) {
+        qsizetype count = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                if (image.pixelColor(x, y).value() < 128) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    };
+    const QImage screenPixels = painter.renderReferenceImage(
+        *screenOnly.scene, aimora::studio::canvas::ViewportState{}, QSize{128, 128}, plotPalette);
+    const QImage plotPixels = painter.renderReferenceImage(*plotOnlyPreview.scene,
+                                                           aimora::studio::canvas::ViewportState{},
+                                                           QSize{128, 128},
+                                                           plotPalette);
+    QVERIFY(!screenPixels.isNull() && !plotPixels.isNull());
+    QVERIFY(visibleInk(plotPixels) > visibleInk(screenPixels));
+    for (const QJsonValue& invalidWidth : {QJsonValue{-1.0},
+                                           QJsonValue{0.0},
+                                           QJsonValue{1001.0},
+                                           QJsonValue{QStringLiteral("wide")},
+                                           QJsonValue{true},
+                                           QJsonValue{QJsonValue::Null}}) {
+        plotOnly.insert(QStringLiteral("plot_lineweight"), invalidWidth);
+        payload.insert(QStringLiteral("items"), QJsonArray{plotOnly});
+        QVERIFY(decodeDrawingScene(payload, Qt::black).scene == nullptr);
+        QVERIFY(decodeDrawingScene(payload, Qt::black, true).scene == nullptr);
+    }
+    QJsonObject styled = line;
+    styled.insert(QStringLiteral("stroke_color"), QStringLiteral("#ff0000"));
+    styled.insert(QStringLiteral("stroke_pattern"), QStringLiteral("dash"));
+    styled.insert(QStringLiteral("stroke_width"), 3.5);
+    styled.insert(QStringLiteral("plot_lineweight"), 7.5);
+    QJsonObject secondStyled = styled;
+    secondStyled.insert(QStringLiteral("item_id"), QStringLiteral("42"));
+    secondStyled.insert(QStringLiteral("owner_id"), QStringLiteral("drawing.line.second"));
+    payload.insert(QStringLiteral("items"), QJsonArray{styled, secondStyled});
+    const auto appearance = decodeDrawingScene(payload, Qt::black);
+    QVERIFY(appearance.scene != nullptr);
+    QCOMPARE(appearance.scene->styles().size(), qsizetype{2});
+    QCOMPARE(appearance.scene->styles()[1].stroke, QColor{Qt::red});
+    QCOMPARE(appearance.scene->styles()[1].penStyle, Qt::DashLine);
+    QCOMPARE(appearance.scene->styles()[1].strokeWidth, qreal{3.5});
+    const auto plotAppearance = decodeDrawingScene(payload, Qt::black, true);
+    QVERIFY(plotAppearance.scene);
+    QCOMPARE(plotAppearance.scene->styles()[1].strokeWidth, qreal{7.5});
+    QJsonObject invalidPlotWidth = styled;
+    invalidPlotWidth.insert(QStringLiteral("plot_lineweight"), -1.0);
+    payload.insert(QStringLiteral("items"), QJsonArray{invalidPlotWidth});
+    QVERIFY(!decodeDrawingScene(payload, Qt::black).scene);
+    QJsonObject invalidWidth = styled;
+    invalidWidth.insert(QStringLiteral("stroke_width"), -1.0);
+    payload.insert(QStringLiteral("items"), QJsonArray{invalidWidth});
+    QVERIFY(!decodeDrawingScene(payload, Qt::black).scene);
+    styled.insert(QStringLiteral("stroke_pattern"), QStringLiteral("unknown"));
+    payload.insert(QStringLiteral("items"), QJsonArray{styled});
+    QVERIFY(!decodeDrawingScene(payload, Qt::black).scene);
+    styled.insert(QStringLiteral("stroke_pattern"), QStringLiteral("solid"));
+    styled.insert(QStringLiteral("stroke_color"), QStringLiteral("red"));
+    payload.insert(QStringLiteral("items"), QJsonArray{styled});
+    QVERIFY(!decodeDrawingScene(payload, Qt::black).scene);
     payload.insert(QStringLiteral("items"), QJsonArray{line, line});
     QVERIFY(!decodeDrawingScene(payload, Qt::black).scene);
     QJsonObject malformed = line;
@@ -1221,7 +1456,7 @@ void InteractionTests::customAliasesValidateAtomicallyAndPersist() {
     QVERIFY(!session.setCustomAliases({{QStringLiteral("grid"), QStringLiteral("draw.line")}}));
     QVERIFY(!session.setCustomAliases({{QStringLiteral("xy"), QStringLiteral("draw.missing")}}));
     QVERIFY(!session.setCustomAliases({{QStringLiteral("a"), QStringLiteral("draw.line")},
-                                      {QStringLiteral("A"), QStringLiteral("modify.move")}}));
+                                       {QStringLiteral("A"), QStringLiteral("modify.move")}}));
     QCOMPARE(session.begin(QStringView{u"dl"}), CommandStartResult::Started);
     QVERIFY(!session.setCustomAliases({}));
     session.cancel();
@@ -1244,6 +1479,95 @@ void InteractionTests::customAliasesValidateAtomicallyAndPersist() {
     QCOMPARE(session.begin(QStringView{u"l"}), CommandStartResult::Started);
 }
 
+void InteractionTests::groupingAliasesCreateAndRemoveOnlyNamedGroups() {
+    using namespace aimora::studio::commands;
+    DrawingCommandSession group;
+    QCOMPARE(group.begin(QStringView{u"group"}), CommandStartResult::Started);
+    QVERIFY(!group.acceptPoint({1.0, 2.0}));
+    const auto create = group.complete({41, 42});
+    QVERIFY(create.has_value());
+    QCOMPARE(create->commandId, QStringLiteral("group.create"));
+    QCOMPARE(create->selectedItemIds, QVector<quint64>({41, 42}));
+
+    DrawingCommandSession ungroup;
+    QCOMPARE(ungroup.begin(QStringView{u"ungroup"}), CommandStartResult::Started);
+    QVERIFY(!ungroup.acceptPoint({1.0, 2.0}));
+    const auto remove = ungroup.complete({});
+    QVERIFY(remove.has_value());
+    QCOMPARE(remove->commandId, QStringLiteral("group.ungroup"));
+    QVERIFY(remove->selectedItemIds.isEmpty());
+}
+
+void InteractionTests::selectionSetAliasesCreateDeleteAndApplyWithoutPoints() {
+    using namespace aimora::studio::commands;
+    for (const auto& spelling :
+         {qMakePair(QStringLiteral("ssave"), QStringLiteral("selection_set.create")),
+          qMakePair(QStringLiteral("sdel"), QStringLiteral("selection_set.delete")),
+          qMakePair(QStringLiteral("srename"), QStringLiteral("selection_set.rename")),
+          qMakePair(QStringLiteral("sset"), QStringLiteral("selection_set.apply"))}) {
+        DrawingCommandSession session;
+        QCOMPARE(session.begin(QStringView{spelling.first}), CommandStartResult::Started);
+        QVERIFY(!session.acceptPoint({1.0, 2.0}));
+        const auto request = session.complete({41, 42});
+        QVERIFY(request.has_value());
+        QCOMPARE(request->commandId, spelling.second);
+        QCOMPARE(request->points.size(), qsizetype{0});
+        if (spelling.second == QStringLiteral("selection_set.create")) {
+            QCOMPARE(request->selectedItemIds, (QVector<quint64>{41, 42}));
+        } else {
+            QVERIFY(request->selectedItemIds.isEmpty());
+        }
+    }
+}
+
+void InteractionTests::dimensionAliasRequiresThreePointsAndDispatches() {
+    using namespace aimora::studio::commands;
+    DrawingCommandSession session;
+    QCOMPARE(session.begin(QStringView{u"DLI"}), CommandStartResult::Started);
+    QVERIFY(session.acceptCoordinateInput(QStringView{u"0,0"}, {}));
+    QVERIFY(session.acceptCoordinateInput(QStringView{u"3,0"}, *session.anchor()));
+    QVERIFY(!session.complete({}).has_value());
+    QVERIFY(session.acceptCoordinateInput(QStringView{u"1,2"}, *session.anchor()));
+    const auto request = session.complete({});
+    QVERIFY(request.has_value());
+    QCOMPARE(request->commandId, QStringLiteral("draw.dimension"));
+    QCOMPARE(request->points, (QVector<QPointF>{{0, 0}, {3, 0}, {1, 2}}));
+    QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 3);
+    for (const auto& spelling :
+         {qMakePair(QStringLiteral("DRA"), QStringLiteral("draw.radius_dimension")),
+          qMakePair(QStringLiteral("DDIA"), QStringLiteral("draw.diameter_dimension"))}) {
+        DrawingCommandSession radial;
+        QCOMPARE(radial.begin(QStringView{spelling.first}), CommandStartResult::Started);
+        QVERIFY(radial.acceptCoordinateInput(QStringView{u"0,0"}, {}));
+        QVERIFY(radial.acceptCoordinateInput(QStringView{u"3,0"}, *radial.anchor()));
+        const auto radialRequest = radial.complete({});
+        QVERIFY(radialRequest.has_value());
+        QCOMPARE(radialRequest->commandId, spelling.second);
+        QCOMPARE(radialRequest->points, (QVector<QPointF>{{0, 0}, {3, 0}}));
+    }
+    DrawingCommandSession angular;
+    QCOMPARE(angular.begin(QStringView{u"DAN"}), CommandStartResult::Started);
+    QVERIFY(angular.acceptCoordinateInput(QStringView{u"0,0"}, {}));
+    QVERIFY(angular.acceptCoordinateInput(QStringView{u"3,0"}, *angular.anchor()));
+    QVERIFY(angular.acceptCoordinateInput(QStringView{u"0,3"}, *angular.anchor()));
+    const auto angularRequest = angular.complete({});
+    QVERIFY(angularRequest.has_value());
+    QCOMPARE(angularRequest->commandId, QStringLiteral("draw.angle_dimension"));
+    QCOMPARE(angularRequest->points, (QVector<QPointF>{{0, 0}, {3, 0}, {0, 3}}));
+}
+
+void InteractionTests::tableAliasDispatchesOneInsertionPoint() {
+    using namespace aimora::studio::commands;
+    DrawingCommandSession session;
+    QCOMPARE(session.begin(QStringView{u"TB"}), CommandStartResult::Started);
+    QVERIFY(session.acceptCoordinateInput(QStringView{u"12.5,-3"}, {}));
+    const auto request = session.complete({});
+    QVERIFY(request.has_value());
+    QCOMPARE(request->commandId, QStringLiteral("draw.table"));
+    QCOMPARE(request->points, (QVector<QPointF>{{12.5, -3.0}}));
+    QCOMPARE(request->attributes.value(QStringLiteral("coordinate_inputs")).toArray().size(), 1);
+}
+
 void InteractionTests::rectangleCommandPreviewsAndRendersFourEdges() {
     using namespace aimora::studio::commands;
     DrawingCommandSession session;
@@ -1263,19 +1587,21 @@ void InteractionTests::rectangleCommandPreviewsAndRendersFourEdges() {
         {QStringLiteral("item_id"), QStringLiteral("51")},
         {QStringLiteral("owner_id"), QStringLiteral("drawing.rectangle.main")},
         {QStringLiteral("kind"), QStringLiteral("polygon")},
-        {QStringLiteral("points"), QJsonArray{QJsonArray{1, 1}, QJsonArray{4, 1},
-                                              QJsonArray{4, 3}, QJsonArray{1, 3}}},
+        {QStringLiteral("points"),
+         QJsonArray{QJsonArray{1, 1}, QJsonArray{4, 1}, QJsonArray{4, 3}, QJsonArray{1, 3}}},
     };
     const auto decoded = aimora::studio::shell::decodeDrawingScene(
         {{QStringLiteral("items"), QJsonArray{item}},
-         {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}}, Qt::black);
+         {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}},
+        Qt::black);
     QVERIFY(decoded.scene != nullptr);
     QCOMPARE(decoded.scene->segments().size(), qsizetype{4});
 }
 
 void InteractionTests::copyAliasesCarrySelectionWithoutSnappedPortTargets() {
     using namespace aimora::studio::commands;
-    for (const QString& alias : {QStringLiteral("co"), QStringLiteral("cp"), QStringLiteral("copy")}) {
+    for (const QString& alias :
+         {QStringLiteral("co"), QStringLiteral("cp"), QStringLiteral("copy")}) {
         DrawingCommandSession session;
         QCOMPARE(session.begin(QStringView{alias}), CommandStartResult::Started);
         QVERIFY(session.acceptPoint({0.0, 0.0}, QStringLiteral("port.source")));
@@ -1312,7 +1638,8 @@ void InteractionTests::textCommandPlacesOneUnboundAnnotation() {
     };
     const auto decoded = aimora::studio::shell::decodeDrawingScene(
         {{QStringLiteral("items"), QJsonArray{item}},
-         {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}}, Qt::black);
+         {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}},
+        Qt::black);
     QVERIFY(decoded.scene != nullptr);
     QCOMPARE(decoded.scene->texts().size(), qsizetype{1});
     QCOMPARE(decoded.scene->texts().first().text, QStringLiteral("Feeder A \u03a9"));
@@ -1344,9 +1671,9 @@ void InteractionTests::circleCommandPreservesCenterAndCircumference() {
         {QStringLiteral("points"), QJsonArray{QJsonArray{2.0, 3.0}, QJsonArray{5.0, 7.0}}},
     };
     const auto decode = [&item]() {
-        return shell::decodeDrawingScene(
-            {{QStringLiteral("items"), QJsonArray{item}},
-             {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}}, Qt::black);
+        return shell::decodeDrawingScene({{QStringLiteral("items"), QJsonArray{item}},
+                                          {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}},
+                                         Qt::black);
     };
     const auto decoded = decode();
     QVERIFY(decoded.scene != nullptr);
@@ -1365,8 +1692,10 @@ void InteractionTests::circleRadiusEntrySubmitsAndRetainsCenterAfterRejection() 
     QCOMPARE(session.begin(QStringView{u"c"}), commands::CommandStartResult::Started);
     QVERIFY(!session.acceptCircleRadius(QStringView{u"5"}));
     QVERIFY(session.acceptPoint({2.0, 3.0}));
-    for (const QString& value : {QStringLiteral("0"), QStringLiteral("-1"),
-                                 QStringLiteral("nan"), QStringLiteral("1e999"),
+    for (const QString& value : {QStringLiteral("0"),
+                                 QStringLiteral("-1"),
+                                 QStringLiteral("nan"),
+                                 QStringLiteral("1e999"),
                                  QStringLiteral("5,6")}) {
         QVERIFY(!session.acceptCircleRadius(QStringView{value}));
     }
@@ -1415,10 +1744,11 @@ void InteractionTests::scaleCommandCarriesSelectionAndOnePivot() {
 
 void InteractionTests::scaleFactorEntryPreservesDecimalTextAndRejectedGesture() {
     using namespace aimora::studio;
-    for (const auto& spelling : {qMakePair(QStringLiteral("+.5"), QStringLiteral("0.5")),
-                                qMakePair(QStringLiteral("002."), QStringLiteral("2")),
-                                qMakePair(QStringLiteral("+0001.0000000000000000000000000000000001e+0"),
-                                          QStringLiteral("1.0000000000000000000000000000000001e+0"))}) {
+    for (const auto& spelling :
+         {qMakePair(QStringLiteral("+.5"), QStringLiteral("0.5")),
+          qMakePair(QStringLiteral("002."), QStringLiteral("2")),
+          qMakePair(QStringLiteral("+0001.0000000000000000000000000000000001e+0"),
+                    QStringLiteral("1.0000000000000000000000000000000001e+0"))}) {
         commands::DrawingCommandSession normalized;
         QCOMPARE(normalized.begin(QStringView{u"sc"}), commands::CommandStartResult::Started);
         QVERIFY(normalized.acceptPoint({0.0, 0.0}));
@@ -1432,9 +1762,12 @@ void InteractionTests::scaleFactorEntryPreservesDecimalTextAndRejectedGesture() 
     QCOMPARE(session.begin(QStringView{u"sc"}), commands::CommandStartResult::Started);
     QVERIFY(!session.acceptScaleFactor(QStringView{u"2"}));
     QVERIFY(session.acceptPoint({0.0, 0.0}));
-    for (const QString& invalid : {QStringLiteral("0"), QStringLiteral("0.00e9"),
-                                   QStringLiteral("-2"), QStringLiteral("nan"),
-                                   QStringLiteral("1,5"), QStringLiteral("1e")}) {
+    for (const QString& invalid : {QStringLiteral("0"),
+                                   QStringLiteral("0.00e9"),
+                                   QStringLiteral("-2"),
+                                   QStringLiteral("nan"),
+                                   QStringLiteral("1,5"),
+                                   QStringLiteral("1e")}) {
         QVERIFY(!session.acceptScaleFactor(QStringView{invalid}));
     }
     const QString exact = QStringLiteral("1.0000000000000000000000000000000001");
@@ -1465,12 +1798,85 @@ void InteractionTests::scaleFactorEntryPreservesDecimalTextAndRejectedGesture() 
     accepted = true;
     QVERIFY(workspace.executeCommandText(QStringView{u"2.5"}));
     QCOMPARE(requests.last().points, (QVector<QPointF>{{2.0, 3.0}}));
-    QCOMPARE(requests.last().attributes.value(QStringLiteral("factor")).toString(), QStringLiteral("2.5"));
-    QCOMPARE(workspace.dispatchedCanonicalEditCount(), quint64{1});
+    QCOMPARE(requests.last().attributes.value(QStringLiteral("factor")).toString(),
+             QStringLiteral("2.5"));
+    QVERIFY(workspace.executeCommandText(QStringView{u"sc"}));
+    QVERIFY(workspace.executeCommandText(QStringView{u"0,0"}));
+    QVERIFY(workspace.executeCommandText(QStringView{u"0,5"}) == false);
+    QVERIFY(workspace.executeCommandText(QStringView{u"2x0.5"}));
+    QCOMPARE(requests.last().attributes.value(QStringLiteral("factor_x")).toString(),
+             QStringLiteral("2"));
+    QCOMPARE(requests.last().attributes.value(QStringLiteral("factor_y")).toString(),
+             QStringLiteral("0.5"));
+    QVERIFY(!requests.last().attributes.contains(QStringLiteral("factor")));
+    QCOMPARE(workspace.dispatchedCanonicalEditCount(), quint64{2});
+    QVERIFY(workspace.executeCommandText(QStringView{u"ro"}));
+    QVERIFY(workspace.executeCommandText(QStringView{u"0,0"}));
+    QVERIFY(workspace.executeCommandText(QStringView{u"-45"}));
+    QCOMPARE(requests.last().commandId, QStringLiteral("modify.rotate"));
+    QCOMPARE(requests.last().attributes.value(QStringLiteral("angle_degrees")).toString(),
+             QStringLiteral("-45"));
+    QCOMPARE(workspace.dispatchedCanonicalEditCount(), quint64{3});
 }
 
 void InteractionTests::CartesianInputPreservesLiteralsAndClosingReference() {
     using namespace aimora::studio::commands;
+    DrawingCommandSession split;
+    QCOMPARE(split.begin(QStringView{u"breakatpoint"}), CommandStartResult::Started);
+    QVERIFY(split.acceptPoint({5.0, 2.5}));
+    QVERIFY(!split.acceptPoint({6.0, 3.0}));
+    const auto splitRequest = split.complete({41});
+    QVERIFY(splitRequest.has_value());
+    QCOMPARE(splitRequest->commandId, QStringLiteral("modify.break_at_point"));
+    QCOMPARE(splitRequest->points.size(), qsizetype{1});
+    QCOMPARE(splitRequest->selectedItemIds, QVector<quint64>{41});
+    DrawingCommandSession trim;
+    QCOMPARE(trim.begin(QStringView{u"trim"}), CommandStartResult::Started);
+    QVERIFY(trim.acceptPoint({5.0, 5.0}));
+    QVERIFY(trim.acceptPoint({1.0, 1.0}));
+    const auto trimRequest = trim.complete({41, 42});
+    QVERIFY(trimRequest.has_value());
+    QCOMPARE(trimRequest->commandId, QStringLiteral("modify.trim"));
+    QCOMPARE(trimRequest->selectedItemIds, (QVector<quint64>{41, 42}));
+    QCOMPARE(trimRequest->points.size(), qsizetype{2});
+    DrawingCommandSession extend;
+    QCOMPARE(extend.begin(QStringView{u"extend"}), CommandStartResult::Started);
+    QVERIFY(extend.acceptPoint({15.0, 15.0}));
+    QVERIFY(extend.acceptPoint({1.0, 1.0}));
+    const auto extendRequest = extend.complete({41, 42});
+    QVERIFY(extendRequest.has_value());
+    QCOMPARE(extendRequest->commandId, QStringLiteral("modify.extend"));
+    QCOMPARE(extendRequest->selectedItemIds, (QVector<quint64>{41, 42}));
+    DrawingCommandSession offset;
+    QCOMPARE(offset.begin(QStringView{u"offset"}), CommandStartResult::Started);
+    QVERIFY(offset.acceptPoint({20.0, 30.0}));
+    const auto offsetRequest = offset.complete({41});
+    QVERIFY(offsetRequest.has_value());
+    QCOMPARE(offsetRequest->commandId, QStringLiteral("modify.offset_through"));
+    QCOMPARE(offsetRequest->selectedItemIds, QVector<quint64>{41});
+    for (const QString& alias : {QStringLiteral("link"), QStringLiteral("unlink")}) {
+        DrawingCommandSession link;
+        QCOMPARE(link.begin(QStringView{alias}), CommandStartResult::Started);
+        QVERIFY(!link.acceptPoint({1.0, 2.0}));
+        const auto request = link.complete({41});
+        QVERIFY(request.has_value());
+        QCOMPARE(request->commandId, QStringLiteral("modify.") + alias);
+        QCOMPARE(request->selectedItemIds, QVector<quint64>{41});
+        QVERIFY(request->points.isEmpty());
+    }
+    for (const QString& alias : {QStringLiteral("layernew"),
+                                 QStringLiteral("la"),
+                                 QStringLiteral("chl"),
+                                 QStringLiteral("ldel")}) {
+        DrawingCommandSession layer;
+        QCOMPARE(layer.begin(QStringView{alias}), CommandStartResult::Started);
+        QVERIFY(!layer.acceptPoint({1.0, 2.0}));
+        const auto request = layer.complete({41, 42});
+        QVERIFY(request.has_value());
+        QCOMPARE(request->selectedItemIds,
+                 alias == QStringLiteral("chl") ? (QVector<quint64>{41, 42}) : QVector<quint64>{});
+        QVERIFY(request->points.isEmpty());
+    }
     for (const QString& alias : {QStringLiteral("j"), QStringLiteral("join")}) {
         DrawingCommandSession join;
         QCOMPARE(join.begin(QStringView{alias}), CommandStartResult::Started);
@@ -1502,13 +1908,15 @@ void InteractionTests::CartesianInputPreservesLiteralsAndClosingReference() {
         QVERIFY(request->points.isEmpty());
         QVERIFY(request->semanticIds.isEmpty());
     }
-    for (const QString& alias : {QStringLiteral("ax"), QStringLiteral("ay"), QStringLiteral("dx"), QStringLiteral("dy")}) {
+    for (const QString& alias :
+         {QStringLiteral("ax"), QStringLiteral("ay"), QStringLiteral("dx"), QStringLiteral("dy")}) {
         DrawingCommandSession arrangement;
         QCOMPARE(arrangement.begin(QStringView{alias}), CommandStartResult::Started);
         const bool alignment = alias.startsWith(QLatin1Char('a'));
         if (alignment) {
             QVERIFY(!arrangement.complete({1, 2, 3}).has_value());
-            QVERIFY(arrangement.acceptCoordinateInput(QStringView{u"1.0000000000000000000000000000000001,2"}, {}));
+            QVERIFY(arrangement.acceptCoordinateInput(
+                QStringView{u"1.0000000000000000000000000000000001,2"}, {}));
         }
         QVERIFY(!arrangement.acceptPoint({4.0, 5.0}));
         const auto edit = arrangement.complete({1, 2, 3});
@@ -1521,17 +1929,19 @@ void InteractionTests::CartesianInputPreservesLiteralsAndClosingReference() {
         DrawingCommandSession normalized;
         QCOMPARE(normalized.begin(QStringView{u"l"}), CommandStartResult::Started);
         QVERIFY(normalized.acceptCoordinateInput(QStringView{u"+.5,-0002."}, {}));
-        QVERIFY(normalized.acceptCoordinateInput(QStringView{u"@000.1000000000000000000000000000000001,+.25"},
-                                                  *normalized.anchor()));
+        QVERIFY(normalized.acceptCoordinateInput(
+            QStringView{u"@000.1000000000000000000000000000000001,+.25"}, *normalized.anchor()));
         const auto edit = normalized.complete({});
         QVERIFY(edit.has_value());
-        const auto exactInputs = edit->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
-        QCOMPARE(exactInputs[0].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("0.5,-2"));
+        const auto exactInputs =
+            edit->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        QCOMPARE(exactInputs[0].toObject().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("0.5,-2"));
         QCOMPARE(exactInputs[1].toObject().value(QStringLiteral("text")).toString(),
                  QStringLiteral("@0.1000000000000000000000000000000001,0.25"));
     }
     for (const auto& spelling : {qMakePair(QStringLiteral("+.5"), QStringLiteral("@0.5,0")),
-                                qMakePair(QStringLiteral("002."), QStringLiteral("@2,0"))}) {
+                                 qMakePair(QStringLiteral("002."), QStringLiteral("@2,0"))}) {
         DrawingCommandSession circle;
         QCOMPARE(circle.begin(QStringView{u"c"}), CommandStartResult::Started);
         QVERIFY(circle.acceptPoint({0.0, 0.0}));
@@ -1539,8 +1949,10 @@ void InteractionTests::CartesianInputPreservesLiteralsAndClosingReference() {
         QVERIFY(circle.acceptCircleRadius(QStringView{spelling.first}));
         const auto edit = circle.complete({});
         QVERIFY(edit.has_value());
-        const auto exactInputs = edit->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
-        QCOMPARE(exactInputs[1].toObject().value(QStringLiteral("text")).toString(), spelling.second);
+        const auto exactInputs =
+            edit->attributes.value(QStringLiteral("coordinate_inputs")).toArray();
+        QCOMPARE(exactInputs[1].toObject().value(QStringLiteral("text")).toString(),
+                 spelling.second);
     }
     DrawingCommandSession session;
     QCOMPARE(session.begin(QStringView{u"pl"}), CommandStartResult::Started);

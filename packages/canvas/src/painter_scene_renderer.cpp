@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
 
+#include "aimora/studio/canvas/paragraph_layout.hpp"
+#include "aimora/studio/canvas/stroke_join.hpp"
+
 #include <QFont>
 #include <QLineF>
+#include <QPainterPath>
 #include <QPen>
 #include <algorithm>
 #include <cmath>
@@ -47,28 +51,58 @@ void drawGrid(QPainter& painter,
     }
 }
 
-void configurePen(QPainter& painter, const SceneStyle& style) {
+void configurePen(QPainter& painter, const SceneStyle& style, qreal dashOffset = 0.0) {
     QPen pen{style.stroke};
     pen.setWidthF(style.strokeWidth);
     pen.setStyle(style.penStyle);
+    if (style.penStyle != Qt::SolidLine && style.penStyle != Qt::NoPen) {
+        pen.setDashOffset(dashOffset);
+    }
     pen.setCosmetic(false);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::FlatCap);
+    pen.setJoinStyle(Qt::MiterJoin);
     painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
+}
+
+void drawSegmentJoin(QPainter& painter,
+                     const SegmentBuffer& buffer,
+                     qsizetype index,
+                     const SceneStyle& style) {
+    const auto previous = precedingStrokeSegment(buffer, index);
+    if (style.penStyle != Qt::SolidLine || !previous.has_value()) {
+        return;
+    }
+    const auto join = strokeJoin(
+        buffer.starts[*previous], buffer.starts[index], buffer.ends[index], style.strokeWidth);
+    if (join.has_value()) {
+        QPainterPath triangle;
+        triangle.moveTo((*join)[0]);
+        triangle.lineTo((*join)[1]);
+        triangle.lineTo((*join)[2]);
+        triangle.lineTo((*join)[3]);
+        triangle.closeSubpath();
+        painter.fillPath(triangle, style.stroke);
+    }
 }
 
 void drawSegmentBuffer(QPainter& painter,
                        const SegmentBuffer& buffer,
                        const QVector<SceneStyle>& styles,
-                       qsizetype& renderedSegments) {
+                       qsizetype& renderedSegments,
+                       bool nonSolidOnly) {
     quint32 activeStyle = std::numeric_limits<quint32>::max();
     for (qsizetype index = 0; index < buffer.size(); ++index) {
-        if (buffer.styleIndices[index] != activeStyle) {
+        if (nonSolidOnly && styles[buffer.styleIndices[index]].penStyle == Qt::SolidLine) {
+            continue;
+        }
+        if (buffer.styleIndices[index] != activeStyle ||
+            styles[buffer.styleIndices[index]].penStyle != Qt::SolidLine) {
             activeStyle = buffer.styleIndices[index];
-            configurePen(painter, styles[activeStyle]);
+            configurePen(painter, styles[activeStyle], buffer.dashOffsets[index]);
         }
         painter.drawLine(QLineF{buffer.starts[index], buffer.ends[index]});
+        drawSegmentJoin(painter, buffer, index, styles[buffer.styleIndices[index]]);
         ++renderedSegments;
     }
 }
@@ -86,7 +120,8 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
                                               const ViewportState& viewport,
                                               const QSizeF& viewportPixels,
                                               const RenderPalette& palette,
-                                              const PainterRenderPass pass) const {
+                                              const PainterRenderPass pass,
+                                              const QSet<SceneItemId>& hiddenDrawingOwners) const {
     RenderStatistics statistics;
     if (!scene.isValid() || !viewport.isValid() || !viewportPixels.isValid() ||
         viewportPixels.isEmpty() || !palette.isValid()) {
@@ -107,26 +142,40 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
     painter.scale(viewport.zoom, viewport.zoom);
     painter.translate(-viewport.center.x(), -viewport.center.y());
 
-    if (pass == PainterRenderPass::Complete) {
-        if (scene.page().has_value() && scene.page()->bounds.intersects(visible)) {
+    if (pass == PainterRenderPass::Complete ||
+        pass == PainterRenderPass::NonSolidTextAndDiagnostics) {
+        if (pass == PainterRenderPass::Complete && scene.page().has_value() &&
+            scene.page()->bounds.intersects(visible)) {
             painter.fillRect(scene.page()->bounds, scene.page()->paper);
             QPen pagePen{palette.gridMajor};
             pagePen.setCosmetic(true);
             painter.setPen(pagePen);
             painter.drawRect(scene.page()->bounds);
         }
-        drawGrid(painter, visible, viewport.zoom, palette);
+        if (pass == PainterRenderPass::Complete) {
+            drawGrid(painter, visible, viewport.zoom, palette);
+        }
         quint32 activeStyle = std::numeric_limits<quint32>::max();
         for (const SpatialRecord& record : candidates) {
-            if (record.kind != SceneItemKind::Segment) {
+            if (record.kind != SceneItemKind::Segment || hiddenDrawingOwners.contains(record.id)) {
                 continue;
             }
             const SegmentBuffer& segments = scene.segments();
-            if (segments.styleIndices[record.index] != activeStyle) {
+            if (pass == PainterRenderPass::NonSolidTextAndDiagnostics &&
+                scene.styles()[segments.styleIndices[record.index]].penStyle == Qt::SolidLine) {
+                continue;
+            }
+            if (segments.styleIndices[record.index] != activeStyle ||
+                scene.styles()[segments.styleIndices[record.index]].penStyle != Qt::SolidLine) {
                 activeStyle = segments.styleIndices[record.index];
-                configurePen(painter, scene.styles()[activeStyle]);
+                configurePen(
+                    painter, scene.styles()[activeStyle], segments.dashOffsets[record.index]);
             }
             painter.drawLine(QLineF{segments.starts[record.index], segments.ends[record.index]});
+            drawSegmentJoin(painter,
+                            segments,
+                            record.index,
+                            scene.styles()[segments.styleIndices[record.index]]);
             ++statistics.renderedSegments;
         }
         for (const SpatialRecord& record : candidates) {
@@ -141,20 +190,24 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
             drawSegmentBuffer(painter,
                               symbolSegments(geometry, level),
                               scene.styles(),
-                              statistics.renderedSegments);
+                              statistics.renderedSegments,
+                              pass == PainterRenderPass::NonSolidTextAndDiagnostics);
             painter.restore();
             ++statistics.renderedSymbols;
         }
     }
 
     for (const SpatialRecord& record : candidates) {
-        if (record.kind == SceneItemKind::Text) {
+        if (record.kind == SceneItemKind::Text && !hiddenDrawingOwners.contains(record.id)) {
             const SceneText& text = scene.texts()[record.index];
             QFont font{text.fontFamily};
             font.setPointSizeF(text.pointSize);
+            font.setBold(text.bold);
+            font.setItalic(text.italic);
             painter.setFont(font);
             painter.setPen(scene.styles()[text.styleIndex].stroke);
-            painter.drawText(text.position, text.text);
+            static_cast<void>(
+                layoutParagraph(text.text, font, text.paragraphWidth, text.position, &painter));
             ++statistics.renderedTexts;
         } else if (record.kind == SceneItemKind::Symbol) {
             const SymbolInstance& instance = scene.symbolInstances()[record.index];
@@ -181,11 +234,13 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
     return statistics;
 }
 
-QImage PainterSceneRenderer::renderReferenceImage(const RetainedScene& scene,
-                                                  const ViewportState& viewport,
-                                                  const QSize& pixelSize,
-                                                  const RenderPalette& palette,
-                                                  const qreal devicePixelRatio) const {
+QImage
+PainterSceneRenderer::renderReferenceImage(const RetainedScene& scene,
+                                           const ViewportState& viewport,
+                                           const QSize& pixelSize,
+                                           const RenderPalette& palette,
+                                           const qreal devicePixelRatio,
+                                           const QSet<SceneItemId>& hiddenDrawingOwners) const {
     if (pixelSize.isEmpty() || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
         return {};
     }
@@ -197,7 +252,13 @@ QImage PainterSceneRenderer::renderReferenceImage(const RetainedScene& scene,
     image.setDevicePixelRatio(devicePixelRatio);
     image.fill(palette.canvas);
     QPainter painter{&image};
-    (void)render(painter, scene, viewport, QSizeF{pixelSize}, palette);
+    (void)render(painter,
+                 scene,
+                 viewport,
+                 QSizeF{pixelSize},
+                 palette,
+                 PainterRenderPass::Complete,
+                 hiddenDrawingOwners);
     painter.end();
     return image;
 }

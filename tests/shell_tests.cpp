@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "aimora/studio/protocol/service_process.hpp"
+#include "aimora/studio/shell/command_completion.hpp"
+#include "aimora/studio/shell/command_input_focus.hpp"
+#include "aimora/studio/shell/compact_window_chrome.hpp"
+#include "aimora/studio/shell/drawing_appearance_dialog.hpp"
+#include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/local_service_configuration.hpp"
-#include <QFile>
-#include <QTimer>
-#include <QTemporaryDir>
+#include "aimora/studio/shell/portable_preferences.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/themes/theme_system.hpp"
 
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QFontMetrics>
 #include <QImage>
+#include <QInputMethodEvent>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMenuBar>
 #include <QPainter>
 #include <QPair>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolBar>
+#include <QTreeWidget>
 #include <QtTest>
 
 namespace {
 
 [[nodiscard]] QJsonObject loadFixture(const QString& mode) {
-    const QString path = QStringLiteral(AIMORA_TEST_FIXTURE_DIR)
-        + QStringLiteral("/theme-")
-        + mode
-        + QStringLiteral(".json");
+    const QString path = QStringLiteral(AIMORA_TEST_FIXTURE_DIR) + QStringLiteral("/theme-") +
+                         mode + QStringLiteral(".json");
     QFile fixture{path};
-    if(!fixture.open(QIODevice::ReadOnly)) {
+    if (!fixture.open(QIODevice::ReadOnly)) {
         return {};
     }
 
@@ -37,37 +48,20 @@ namespace {
     return document.isObject() ? document.object() : QJsonObject{};
 }
 
-[[nodiscard]] QJsonObject tokenObject(
-    const aimora::studio::themes::ThemeTokens& tokens
-) {
+[[nodiscard]] QJsonObject tokenObject(const aimora::studio::themes::ThemeTokens& tokens) {
     return QJsonObject{
         {QStringLiteral("window"), tokens.window.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("panel"), tokens.panel.name(QColor::HexRgb).toUpper()},
-        {
-            QStringLiteral("panel_alternate"),
-            tokens.panelAlternate.name(QColor::HexRgb).toUpper()
-        },
+        {QStringLiteral("panel_alternate"), tokens.panelAlternate.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("canvas"), tokens.canvas.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("grid_minor"), tokens.gridMinor.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("grid_major"), tokens.gridMajor.name(QColor::HexRgb).toUpper()},
-        {
-            QStringLiteral("text_primary"),
-            tokens.textPrimary.name(QColor::HexRgb).toUpper()
-        },
-        {
-            QStringLiteral("text_secondary"),
-            tokens.textSecondary.name(QColor::HexRgb).toUpper()
-        },
-        {
-            QStringLiteral("text_disabled"),
-            tokens.textDisabled.name(QColor::HexRgb).toUpper()
-        },
+        {QStringLiteral("text_primary"), tokens.textPrimary.name(QColor::HexRgb).toUpper()},
+        {QStringLiteral("text_secondary"), tokens.textSecondary.name(QColor::HexRgb).toUpper()},
+        {QStringLiteral("text_disabled"), tokens.textDisabled.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("border"), tokens.border.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("accent"), tokens.accent.name(QColor::HexRgb).toUpper()},
-        {
-            QStringLiteral("accent_text"),
-            tokens.accentText.name(QColor::HexRgb).toUpper()
-        },
+        {QStringLiteral("accent_text"), tokens.accentText.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("selection"), tokens.selection.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("focus"), tokens.focus.name(QColor::HexRgb).toUpper()},
         {QStringLiteral("warning"), tokens.warning.name(QColor::HexRgb).toUpper()},
@@ -90,7 +84,748 @@ namespace {
 class ShellTests final : public QObject {
     Q_OBJECT
 
-private slots:
+  private slots:
+    void portablePreferencesRoundTripWithoutMachinePaths() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.json"));
+        QSettings local{root.filePath(QStringLiteral("local.ini")), QSettings::IniFormat};
+        aimora::studio::shell::PortablePreferences preferences{path};
+        QString error;
+        QVERIFY2(preferences.load(local, error), qPrintable(error));
+        local.setValue(QStringLiteral("appearance/theme"), QStringLiteral("light"));
+        local.setValue(QStringLiteral("interface/scalePercent"), 125);
+        local.setValue(QStringLiteral("commands/aliases"),
+                       QVariantMap{{QStringLiteral("P"), QStringLiteral("draw.polyline")}});
+        local.setValue(QStringLiteral("service/program"), QStringLiteral("private-machine-path"));
+        QVERIFY2(preferences.save(local, error), qPrintable(error));
+        QFile file{path};
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto bytes = file.readAll();
+        QVERIFY(!bytes.contains("private-machine-path"));
+        QSettings other{root.filePath(QStringLiteral("other.ini")), QSettings::IniFormat};
+        aimora::studio::shell::PortablePreferences relocated{path};
+        QVERIFY2(relocated.load(other, error), qPrintable(error));
+        QCOMPARE(other.value(QStringLiteral("appearance/theme")).toString(),
+                 QStringLiteral("light"));
+        QCOMPARE(other.value(QStringLiteral("interface/scalePercent")).toInt(), 125);
+        QCOMPARE(other.value(QStringLiteral("commands/aliases")).toMap(),
+                 local.value(QStringLiteral("commands/aliases")).toMap());
+    }
+
+    void portablePreferencesRejectMalformedAndPreserveExternalEdits() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.json"));
+        QFile file{path};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("{broken"), qint64{7});
+        file.close();
+        QSettings local{root.filePath(QStringLiteral("local.ini")), QSettings::IniFormat};
+        QString error;
+        aimora::studio::shell::PortablePreferences malformed{path};
+        QVERIFY(!malformed.load(local, error));
+        QVERIFY(malformed.save(local, error));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray{"{broken"});
+        file.close();
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray original{"{\"extension.preference\":true}"};
+        QCOMPARE(file.write(original), qint64{original.size()});
+        file.close();
+        aimora::studio::shell::PortablePreferences preferences{path};
+        QVERIFY(preferences.load(local, error));
+        QVERIFY(preferences.save(local, error));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(file.readAll())
+                    .object()
+                    .value(QStringLiteral("extension.preference"))
+                    .toBool());
+        file.close();
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray external{"{\"appearance.theme\":\"dark\"}"};
+        QCOMPARE(file.write(external), qint64{external.size()});
+        file.close();
+        QVERIFY(!preferences.save(local, error));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), external);
+    }
+
+    void themeSwitchRefreshesDrawingInkWithoutEditingTheProject() {
+        QTemporaryDir root;
+        QSettings settings{root.filePath(QStringLiteral("theme.ini")), QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        controller.setRequestedMode(aimora::studio::themes::ThemeMode::Dark);
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        aimora::studio::protocol::ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/aimora_studio_mock_service") +
+#ifdef Q_OS_WIN
+                                QStringLiteral(".exe");
+#else
+                                QString{};
+#endif
+        configuration.allowedRoots = {root.path()};
+        configuration.maximumAutomaticRestarts = 0;
+        aimora::studio::protocol::ServiceProcess service{configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(
+            service.state(), aimora::studio::protocol::ServiceProcess::State::Ready, 10000);
+        window.bindProjectService(service.client());
+        QVERIFY(window.openDrawingProject(root.filePath(QStringLiteral("theme.aimora.yaml"))));
+        auto* workspace = window.drawingWorkspace();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 10000);
+        QVERIFY(workspace->executeCommandText(QStringView{u"draw.line"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"40,0"}));
+        static_cast<void>(workspace->executeCommandText(QStringView{}));
+        QTRY_VERIFY_WITH_TIMEOUT(!workspace->sceneSurface()->scene()->segments().ids.isEmpty(),
+                                 10000);
+        QVERIFY(workspace->selectAllDrawingItems());
+        const auto selected = workspace->selection().selectedIds();
+        const auto edits = workspace->dispatchedCanonicalEditCount();
+        QCOMPARE(workspace->sceneSurface()->scene()->styles().first().stroke,
+                 aimora::studio::themes::darkThemeTokens().textPrimary);
+        controller.setRequestedMode(aimora::studio::themes::ThemeMode::Light);
+        QCOMPARE(workspace->sceneSurface()->scene()->styles().first().stroke,
+                 aimora::studio::themes::lightThemeTokens().textPrimary);
+        QCOMPARE(workspace->selection().selectedIds(), selected);
+        QCOMPARE(workspace->dispatchedCanonicalEditCount(), edits);
+        controller.setRequestedMode(aimora::studio::themes::ThemeMode::Dark);
+        QCOMPARE(workspace->sceneSurface()->scene()->styles().first().stroke,
+                 aimora::studio::themes::darkThemeTokens().textPrimary);
+    }
+
+    void connectedPathIsThePrimaryDrawingAction() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QSettings settings{directory.filePath(QStringLiteral("connected-path.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        auto* path = window.commandAction(QStringView{u"draw.polyline"});
+        auto* segment = window.commandAction(QStringView{u"draw.line"});
+        auto* join = window.commandAction(QStringView{u"modify.join_lines"});
+        QVERIFY(path != nullptr);
+        QVERIFY(segment != nullptr);
+        QVERIFY(join != nullptr);
+        QVERIFY(path != segment);
+        QMenu* drawingMenu = nullptr;
+        for (auto* object : path->associatedObjects()) {
+            if (auto* candidate = qobject_cast<QMenu*>(object)) {
+                drawingMenu = candidate;
+                break;
+            }
+        }
+        QVERIFY(drawingMenu != nullptr);
+        const auto actions = drawingMenu->actions();
+        QVERIFY(actions.contains(segment));
+        QVERIFY(actions.indexOf(path) < actions.indexOf(segment));
+        QVERIFY(path->text().contains(QStringLiteral("Connected")));
+        QVERIFY(segment->text().contains(QStringLiteral("Independent")));
+        QVERIFY(!join->statusTip().isEmpty());
+    }
+    void commandCompletionPreservesTypingAndCoordinates() {
+        QLineEdit editor;
+        QSignalSpy submitted{&editor, &QLineEdit::returnPressed};
+        aimora::studio::shell::CommandCompletion completion{editor, []() {
+                                                                return QStringList{
+                                                                    QStringLiteral("move"),
+                                                                    QStringLiteral("modify.move"),
+                                                                    QStringLiteral("line"),
+                                                                    QStringLiteral("copy")};
+                                                            }};
+        editor.show();
+        editor.setFocus();
+        QTest::keyClicks(&editor, QStringLiteral("mo"));
+        QCOMPARE(editor.text().left(2), QStringLiteral("mo"));
+        QCOMPARE(editor.selectionStart(), 2);
+        auto* completer = editor.findChild<QCompleter*>(QStringLiteral("aimora.command-completer"));
+        QVERIFY(completer != nullptr);
+        QCOMPARE(completer->completionCount(), 2);
+        QCOMPARE(completer->completionMode(), QCompleter::InlineCompletion);
+        QVERIFY(completer->popup() == nullptr || !completer->popup()->isVisible());
+        const QString firstSuggestion = editor.text();
+        QTest::keyClick(&editor, Qt::Key_Tab);
+        QVERIFY(editor.text() != firstSuggestion);
+        QCOMPARE(editor.text().left(2), QStringLiteral("mo"));
+        QTest::keyClick(&editor, Qt::Key_Backtab);
+        QCOMPARE(editor.text(), firstSuggestion);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QCOMPARE(editor.text(), QStringLiteral("mo"));
+        QTest::keyClicks(&editor, QStringLiteral("ve"));
+        QCOMPARE(editor.text(), QStringLiteral("move"));
+        QCOMPARE(submitted.size(), qsizetype{0});
+        QTest::keyClick(&editor, Qt::Key_Return);
+        QCOMPARE(submitted.size(), qsizetype{1});
+        editor.clear();
+        QTest::keyClicks(&editor, QStringLiteral("@12.5,-3"));
+        QCOMPARE(editor.text(), QStringLiteral("@12.5,-3"));
+        QVERIFY(completer->popup() == nullptr || !completer->popup()->isVisible());
+        editor.clear();
+        QTest::keyClicks(&editor, QStringLiteral("12<45"));
+        QCOMPARE(editor.text(), QStringLiteral("12<45"));
+        QVERIFY(completer->popup() == nullptr || !completer->popup()->isVisible());
+        editor.clear();
+        QTest::keyClicks(&editor, QStringLiteral("MO"));
+        QCOMPARE(editor.text().left(2), QStringLiteral("MO"));
+        QCOMPARE(editor.selectionStart(), 2);
+        QTest::keyClick(&editor, Qt::Key_Backspace);
+        QCOMPARE(editor.text().left(1), QStringLiteral("M"));
+        QCOMPARE(editor.selectionStart(), 1);
+        QTest::keyClick(&editor, Qt::Key_Backspace);
+        QVERIFY(editor.text().isEmpty());
+        editor.setText(QStringLiteral("@12.5,-3"));
+        editor.setSelection(6, 2);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QCOMPARE(editor.text(), QStringLiteral("@12.5,-3"));
+    }
+
+    void commandCompletionPreservesInputMethodComposition() {
+        QLineEdit editor;
+        QSignalSpy submitted{&editor, &QLineEdit::returnPressed};
+        aimora::studio::shell::CommandCompletion completion{
+            editor,
+            []() { return QStringList{QStringLiteral("move"), QStringLiteral("modify.move")}; }};
+        editor.show();
+        editor.setFocus();
+        QTest::keyClicks(&editor, QStringLiteral("m"));
+        QCOMPARE(editor.selectionStart(), 1);
+        QInputMethodEvent preedit{QStringLiteral("ov"), {}};
+        QApplication::sendEvent(&editor, &preedit);
+        QCOMPARE(editor.text(), QStringLiteral("m"));
+        QVERIFY(!editor.hasSelectedText());
+        QInputMethodEvent commit;
+        commit.setCommitString(QStringLiteral("ov"));
+        QApplication::sendEvent(&editor, &commit);
+        QCOMPARE(editor.text(), QStringLiteral("move"));
+        QCOMPARE(editor.selectionStart(), 3);
+        QTest::keyClicks(&editor, QStringLiteral("e"));
+        QCOMPARE(editor.text(), QStringLiteral("move"));
+        QVERIFY(!editor.hasSelectedText());
+        QCOMPARE(submitted.size(), qsizetype{0});
+        QTest::keyClick(&editor, Qt::Key_Return);
+        QCOMPARE(submitted.size(), qsizetype{1});
+    }
+
+    void commandCompletionPrefersReadableConfiguredAliasExpansion() {
+        QLineEdit editor;
+        QString preferred = QStringLiteral("move");
+        aimora::studio::shell::CommandCompletion completion{
+            editor,
+            []() {
+                return QStringList{QStringLiteral("m"),
+                                   QStringLiteral("measure"),
+                                   QStringLiteral("move"),
+                                   QStringLiteral("modify.move")};
+            },
+            [&preferred](const QString&) { return preferred; }};
+        editor.show();
+        editor.setFocus();
+        QTest::keyClicks(&editor, QStringLiteral("M"));
+        QCOMPARE(editor.text(), QStringLiteral("Move"));
+        QCOMPARE(editor.selectionStart(), 1);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        QCOMPARE(editor.text(), QStringLiteral("M"));
+        editor.clear();
+        preferred = QStringLiteral("measure");
+        QTest::keyClicks(&editor, QStringLiteral("m"));
+        QCOMPARE(editor.text(), QStringLiteral("measure"));
+        QCOMPARE(editor.selectionStart(), 1);
+        editor.clear();
+        QTest::keyClicks(&editor, QStringLiteral("mo"));
+        QCOMPARE(editor.text(), QStringLiteral("move"));
+        QCOMPARE(editor.selectionStart(), 2);
+    }
+
+    void interactionAccentsRemainVisibleInBothThemes() {
+        using namespace aimora::studio::themes;
+        for (const auto& tokens : {lightThemeTokens(), darkThemeTokens()}) {
+            QVERIFY(contrastRatio(tokens.accent, tokens.canvas) >= 3.0);
+            QVERIFY(contrastRatio(tokens.focus, tokens.canvas) >= 3.0);
+            QVERIFY(contrastRatio(tokens.textPrimary, tokens.canvas) >= 4.5);
+        }
+    }
+
+    void directObjectDragPreservesSelectionAndCommitsOnRelease() {
+        using namespace aimora::studio::canvas;
+        SceneDocument document;
+        document.styles.append(SceneStyle{});
+        for (quint64 id : {quint64{17}, quint64{18}}) {
+            PrimitiveVector line;
+            line.id = id;
+            line.kind = PrimitiveKind::Line;
+            const qreal y = id == 17 ? -10.0 : 50.0;
+            line.points = {{-40.0, y}, {40.0, y}};
+            document.primitives.append(line);
+        }
+        const auto compiled = RetainedSceneCompiler{}.compile(document);
+        QVERIFY(compiled.succeeded());
+        aimora::studio::shell::DrawingWorkspace workspace;
+        workspace.resize(640, 400);
+        workspace.setScene(compiled.scene);
+        workspace.setGridSnapEnabled(false);
+        workspace.setObjectSnapEnabled(false);
+        QVector<aimora::studio::commands::CanonicalEditRequest> requests;
+        workspace.setCanonicalEditHandler([&](const auto& request) {
+            requests.append(request);
+            return true;
+        });
+        workspace.show();
+        QCoreApplication::processEvents();
+        QVERIFY(workspace.selectAllDrawingItems());
+        QCOMPARE(workspace.selection().size(), qsizetype{2});
+        QWidget* surface = workspace.interactionSurface();
+        const auto pixel = [&](QPointF point) {
+            const auto& viewport = workspace.precisionViewport();
+            return (QPointF{surface->width() / 2.0, surface->height() / 2.0} +
+                    (point - viewport.center) * viewport.zoom)
+                .toPoint();
+        };
+        const QPoint start = pixel({-20.0, -10.0});
+        const QPoint finish = pixel({0.0, 20.0});
+        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QVERIFY(requests.isEmpty());
+        QCOMPARE(workspace.selection().size(), qsizetype{2});
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(surface, finish);
+        QVERIFY(requests.isEmpty());
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, finish);
+        QCOMPARE(requests.size(), qsizetype{1});
+        document.primitives.removeLast();
+        const auto singleLine = RetainedSceneCompiler{}.compile(document);
+        QVERIFY(singleLine.succeeded());
+        workspace.setScene(singleLine.scene);
+        QVERIFY(workspace.selectAllDrawingItems());
+        const QPoint endpoint = pixel({-40.0, -10.0});
+        const QPoint reshaped = pixel({-60.0, -30.0});
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, endpoint);
+        QTest::mouseMove(surface, reshaped);
+        QCOMPARE(requests.size(), qsizetype{1});
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, reshaped);
+        QCOMPARE(requests.size(), qsizetype{2});
+        QCOMPARE(requests.back().attributes.value(QStringLiteral("endpoint_index")).toString(),
+                 QStringLiteral("1"));
+        QCOMPARE(requests.back().selectedItemIds.size(), qsizetype{1});
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, finish);
+        QCOMPARE(requests.size(), qsizetype{3});
+        QVERIFY(!requests.back().attributes.contains(QStringLiteral("endpoint_index")));
+        QCOMPARE(requests.front().commandId, QStringLiteral("modify.move"));
+        QCOMPARE(requests.front().selectedItemIds.size(), qsizetype{2});
+        QCOMPARE(requests.front().points.size(), qsizetype{2});
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(surface, finish);
+        QTest::keyClick(surface, Qt::Key_Escape);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, finish);
+        QCOMPARE(requests.size(), qsizetype{3});
+    }
+
+    void compactWindowButtonsChangeWindowState() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QSettings settings{root.filePath(QStringLiteral("window.ini")), QSettings::IniFormat};
+        QMainWindow window;
+        aimora::studio::shell::CompactWindowChrome chrome{window, settings};
+        window.resize(800, 500);
+        window.menuBar()->addMenu(QStringLiteral("File"));
+        window.show();
+        QCoreApplication::processEvents();
+        auto* maximize = window.findChild<QToolButton*>(QStringLiteral("window.maximize"));
+        auto* minimize = window.findChild<QToolButton*>(QStringLiteral("window.minimize"));
+        auto* close = window.findChild<QToolButton*>(QStringLiteral("window.close"));
+        QVERIFY(maximize != nullptr && minimize != nullptr && close != nullptr);
+        QTest::mouseClick(maximize, Qt::LeftButton);
+        QTRY_VERIFY(window.isMaximized());
+        QTest::mouseClick(maximize, Qt::LeftButton);
+        QTRY_VERIFY(!window.isMaximized());
+        QTest::mouseClick(minimize, Qt::LeftButton);
+        QTRY_VERIFY(window.isMinimized());
+        window.showNormal();
+        QTRY_VERIFY(!window.isMinimized());
+        QTest::mouseClick(close, Qt::LeftButton);
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    void compactChromeKeepsMenusAndControlsTogether() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QSettings settings{root.filePath(QStringLiteral("chrome.ini")), QSettings::IniFormat};
+        QMainWindow window;
+        aimora::studio::shell::CompactWindowChrome chrome{window, settings};
+        window.menuBar()->addMenu(QStringLiteral("File"));
+        QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
+        QWidget* controls = window.findChild<QWidget*>(QStringLiteral("aimora.window-controls"));
+        QVERIFY(controls != nullptr);
+        QCOMPARE(window.menuBar()->cornerWidget(Qt::TopRightCorner), controls);
+        chrome.applySide(QStringLiteral("left"));
+        QCOMPARE(window.menuBar()->cornerWidget(Qt::TopLeftCorner), controls);
+        QCOMPARE(settings.value(QStringLiteral("interface/windowControlsSide")).toString(),
+                 QStringLiteral("left"));
+        for (const auto* button : controls->findChildren<QToolButton*>()) {
+            QVERIFY(!button->accessibleName().isEmpty());
+            QCOMPARE(button->focusPolicy(), Qt::StrongFocus);
+        }
+        QCOMPARE(controls->findChildren<QToolButton*>().size(), qsizetype{3});
+    }
+
+    void interfaceScaleChangesWidgetTextWithoutChangingDrawingCoordinates() {
+        const QFont originalFont = qApp->font();
+        const QString originalStyle = qApp->styleSheet();
+        const QVariant originalBase = qApp->property("aimoraInterfaceBaseFont");
+        const QVariant originalScale = qApp->property("aimoraInterfaceScale");
+        const auto restore = qScopeGuard([=]() {
+            qApp->setFont(originalFont);
+            qApp->setStyleSheet(originalStyle);
+            qApp->setProperty("aimoraInterfaceBaseFont", originalBase);
+            qApp->setProperty("aimoraInterfaceScale", originalScale);
+        });
+        qApp->setProperty("aimoraInterfaceBaseFont", QVariant{});
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QSettings settings{root.filePath(QStringLiteral("widget-scale.ini")), QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController themeController{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{themeController, settings};
+        window.show();
+        auto* editor = window.findChild<QLineEdit*>(QStringLiteral("aimora.command-line"));
+        QVERIFY(editor != nullptr);
+        auto* workspace = window.drawingWorkspace();
+        QVERIFY(workspace != nullptr);
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 100);
+        QCoreApplication::processEvents();
+        const QPointF center = workspace->precisionViewport().center;
+        const qreal zoom = workspace->precisionViewport().zoom;
+        const QString label = QStringLiteral("Drawing command");
+        const int menuWidth = QFontMetrics{window.menuBar()->font()}.horizontalAdvance(label);
+        const int inputWidth = QFontMetrics{editor->font()}.horizontalAdvance(label);
+        for (int scale : {150, 75, 100}) {
+            aimora::studio::shell::setInterfaceScale(*qApp, settings, scale);
+            QCoreApplication::processEvents();
+            const int scaledMenu = QFontMetrics{window.menuBar()->font()}.horizontalAdvance(label);
+            const int scaledInput = QFontMetrics{editor->font()}.horizontalAdvance(label);
+            if (scale > 100) {
+                QVERIFY(scaledMenu > menuWidth);
+                QVERIFY(scaledInput > inputWidth);
+            } else if (scale < 100) {
+                QVERIFY(scaledMenu < menuWidth);
+                QVERIFY(scaledInput < inputWidth);
+            } else {
+                QCOMPARE(scaledMenu, menuWidth);
+                QCOMPARE(scaledInput, inputWidth);
+            }
+            QCOMPARE(workspace->precisionViewport().center, center);
+            QCOMPARE(workspace->precisionViewport().zoom, zoom);
+            QCOMPARE(settings.value(QStringLiteral("interface/scalePercent")).toInt(), scale);
+            themeController.setRequestedMode(scale == 75 ? aimora::studio::themes::ThemeMode::Light
+                                                         : aimora::studio::themes::ThemeMode::Dark);
+            QCoreApplication::processEvents();
+            QCOMPARE(QFontMetrics{window.menuBar()->font()}.horizontalAdvance(label), scaledMenu);
+            QCOMPARE(QFontMetrics{editor->font()}.horizontalAdvance(label), scaledInput);
+            QCOMPARE(workspace->precisionViewport().center, center);
+            QCOMPARE(workspace->precisionViewport().zoom, zoom);
+        }
+    }
+
+    void interfaceScaleIsBoundedPersistentAndNonCumulative() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QSettings settings{root.filePath(QStringLiteral("scale.ini")), QSettings::IniFormat};
+        const QFont original = qApp->font();
+        const QVariant originalBase = qApp->property("aimoraInterfaceBaseFont");
+        const QVariant originalScale = qApp->property("aimoraInterfaceScale");
+        const auto restore = qScopeGuard([&]() {
+            qApp->setFont(original);
+            qApp->setProperty("aimoraInterfaceBaseFont", originalBase);
+            qApp->setProperty("aimoraInterfaceScale", originalScale);
+        });
+        qApp->setProperty("aimoraInterfaceBaseFont", original);
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 150);
+        const QFont enlarged = qApp->font();
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 150);
+        QCOMPARE(qApp->font(), enlarged);
+        QCOMPARE(settings.value(QStringLiteral("interface/scalePercent")).toInt(), 150);
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 500);
+        QCOMPARE(qApp->property("aimoraInterfaceScale").toInt(), 200);
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 10);
+        QCOMPARE(qApp->property("aimoraInterfaceScale").toInt(), 75);
+        aimora::studio::shell::setInterfaceScale(*qApp, settings, 100);
+        QCOMPARE(qApp->font(), original);
+    }
+
+    void shortcutFocusPreservesFirstCharacterAndExplicitSelection() {
+        QLineEdit editor;
+        aimora::studio::shell::CommandInputFocus focus{editor};
+        editor.setText(QStringLiteral("m"));
+        editor.selectAll();
+        QFocusEvent focusEvent{QEvent::FocusIn, Qt::ShortcutFocusReason};
+        QCoreApplication::sendEvent(&editor, &focusEvent);
+        QTest::keyClicks(&editor, QStringLiteral("ove"));
+        QCOMPARE(editor.text(), QStringLiteral("move"));
+        editor.selectAll();
+        QTest::keyClicks(&editor, QStringLiteral("line"));
+        QCOMPARE(editor.text(), QStringLiteral("line"));
+        editor.setProperty("aimoraInputRejected", true);
+        editor.selectAll();
+        QCoreApplication::sendEvent(&editor, &focusEvent);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor.selectedText(), QStringLiteral("line"));
+    }
+
+    void appearanceKeyboardErrorsRemainAccessibleAndEditable() {
+        bool controlsNamed = false;
+        bool tabNavigation = false;
+        bool errorAnnounced = false;
+        bool rejectedInputRetained = false;
+        QTimer::singleShot(0, [&]() {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr) {
+                return;
+            }
+            auto* color = dialog->findChild<QLineEdit*>(QStringLiteral("strokeColor"));
+            auto* size = dialog->findChild<QLineEdit*>(QStringLiteral("fontPointSize"));
+            auto* error = dialog->findChild<QLabel*>(QStringLiteral("appearanceInputError"));
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            if (color == nullptr || size == nullptr || error == nullptr || buttons == nullptr) {
+                dialog->reject();
+                return;
+            }
+            controlsNamed = !dialog->accessibleName().isEmpty();
+            controlsNamed = controlsNamed && !color->accessibleName().isEmpty() &&
+                            !size->accessibleName().isEmpty();
+            dialog->activateWindow();
+            QCoreApplication::processEvents();
+            color->setFocus();
+            QTest::keyClick(color, Qt::Key_Tab);
+            auto* nextField = dialog->focusWidget();
+            tabNavigation = nextField != nullptr && nextField != color;
+            if (nextField != nullptr) {
+                QTest::keyClick(nextField, Qt::Key_Tab, Qt::ShiftModifier);
+            }
+            tabNavigation = tabNavigation && color->hasFocus();
+            size->setFocus();
+            QTest::keyClicks(size, QStringLiteral("-1"));
+            QTest::keyClick(size, Qt::Key_Return);
+            auto* accessibleError = QAccessible::queryAccessibleInterface(error);
+            errorAnnounced = error->isVisible() && accessibleError != nullptr &&
+                             !accessibleError->text(QAccessible::Description).isEmpty();
+            rejectedInputRetained = size->hasFocus() && size->text() == QStringLiteral("-1") &&
+                                    size->selectedText() == QStringLiteral("-1");
+            QTest::keyClicks(size, QStringLiteral("22"));
+            QTest::keyClick(size, Qt::Key_Return);
+        });
+        const auto result = aimora::studio::shell::promptDrawingAppearance(nullptr);
+        QVERIFY(controlsNamed);
+        QVERIFY(tabNavigation);
+        QVERIFY(errorAnnounced);
+        QVERIFY(rejectedInputRetained);
+        QVERIFY(result.has_value());
+        QCOMPARE(result->value(QStringLiteral("font_point_size")).toString(), QStringLiteral("22"));
+    }
+
+    void decodesHashPinnedSemanticSymbolInstances() {
+        const QJsonObject line{
+            {QStringLiteral("id"), QStringLiteral("9001")},
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{-10, 0}, QJsonArray{10, 0}}},
+            {QStringLiteral("radii"), QJsonArray{}},
+            {QStringLiteral("angles"), QJsonArray{}},
+            {QStringLiteral("stroke_color"), QStringLiteral("#1b2630")},
+            {QStringLiteral("fill_color"), QStringLiteral("#00000000")},
+            {QStringLiteral("stroke_width"), 1.0}};
+        const QJsonObject circle{
+            {QStringLiteral("id"), QStringLiteral("9002")},
+            {QStringLiteral("kind"), QStringLiteral("circle")},
+            {QStringLiteral("points"), QJsonArray{QJsonValue{QJsonArray{-3, 0}}}},
+            {QStringLiteral("radii"), QJsonArray{5}},
+            {QStringLiteral("angles"), QJsonArray{}},
+            {QStringLiteral("stroke_color"), QStringLiteral("#1b2630")},
+            {QStringLiteral("fill_color"), QStringLiteral("#00000000")},
+            {QStringLiteral("stroke_width"), 1.0}};
+        const QJsonObject geometry{
+            {QStringLiteral("geometry_id"), QStringLiteral("456")},
+            {QStringLiteral("symbol_id"), QStringLiteral("transformer.two_winding")},
+            {QStringLiteral("content_sha256"),
+             QStringLiteral("d194ded22c53647033bf236493c41908e554ae404ecf09784233225c59f49552")},
+            {QStringLiteral("primitives"), QJsonArray{line, circle}}};
+        const QJsonObject instance{
+            {QStringLiteral("item_id"), QStringLiteral("123")},
+            {QStringLiteral("owner_id"), QStringLiteral("asset.transformer")},
+            {QStringLiteral("projection_id"), QStringLiteral("drawing.projection.transformer")},
+            {QStringLiteral("geometry_id"), QStringLiteral("456")},
+            {QStringLiteral("transform"), QJsonArray{0, 1.5, -1.5, 0, 25, 40}}};
+        const auto decoded = aimora::studio::shell::decodeDrawingScene(
+            QJsonObject{{QStringLiteral("items"), QJsonArray{}},
+                        {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                        {QStringLiteral("symbol_geometries"), QJsonArray{geometry}},
+                        {QStringLiteral("symbol_instances"), QJsonArray{instance}}},
+            Qt::black);
+        QVERIFY2(decoded.scene != nullptr, qPrintable(decoded.error));
+        QCOMPARE(decoded.scene->symbolGeometries().size(), 1);
+        QCOMPARE(decoded.scene->symbolInstances().size(), 1);
+        QCOMPARE(decoded.scene->symbolGeometries().first().detailIndex.recordCount(), 129);
+        QCOMPARE(decoded.ownerIds.value(123), QStringLiteral("asset.transformer"));
+        QCOMPARE(decoded.unsupportedOwnerIds.size(), 0);
+        QVERIFY(decoded.scene->symbolInstances().first().transform.isInvertible());
+        QCOMPARE(decoded.scene->symbolInstances().first().transform.map(QPointF{0, 0}),
+                 (QPointF{25, 40}));
+    }
+
+    void blockContentsEditsSharedMembersWithoutTargetingInstances() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QSettings settings{directory.filePath(QStringLiteral("workspace.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{
+            *qobject_cast<QApplication*>(QCoreApplication::instance()), themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        auto* workspace = window.drawingWorkspace();
+        QJsonObject line{
+            {QStringLiteral("item_id"), QStringLiteral("41")},
+            {QStringLiteral("owner_id"), QStringLiteral("instance.first")},
+            {QStringLiteral("member_id"), QStringLiteral("member.line")},
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}, QJsonArray{10, 0}}}};
+        QJsonObject secondLine = line;
+        secondLine.insert(QStringLiteral("item_id"), QStringLiteral("42"));
+        secondLine.insert(QStringLiteral("owner_id"), QStringLiteral("instance.second"));
+        QJsonObject label{{QStringLiteral("item_id"), QStringLiteral("43")},
+                          {QStringLiteral("owner_id"), QStringLiteral("instance.first")},
+                          {QStringLiteral("member_id"), QStringLiteral("member.text")},
+                          {QStringLiteral("kind"), QStringLiteral("text")},
+                          {QStringLiteral("text"), QStringLiteral("Motor")},
+                          {QStringLiteral("points"), QJsonArray{QJsonValue{QJsonArray{1, 1}}}}};
+        const auto decoded = aimora::studio::shell::decodeDrawingScene(
+            QJsonObject{{QStringLiteral("items"), QJsonArray{line, secondLine, label}},
+                        {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}},
+            Qt::black);
+        QVERIFY(decoded.scene != nullptr);
+        workspace->setScene(decoded.scene);
+        workspace->setSemanticItemIds(decoded.ownerIds);
+        workspace->setSemanticMemberIds({{41, QStringLiteral("member.line")},
+                                         {42, QStringLiteral("member.line")},
+                                         {43, QStringLiteral("member.text")}});
+        QVector<aimora::studio::commands::CanonicalEditRequest> edits;
+        workspace->setCanonicalEditHandler([&edits](const auto& request) {
+            edits.append(request);
+            return true;
+        });
+        workspace->setCanonicalEditConfirmationRequired(false);
+        const QJsonArray members{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("member.line")},
+                        {QStringLiteral("kind"), QStringLiteral("entity.line")}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("member.text")},
+                        {QStringLiteral("kind"), QStringLiteral("text")},
+                        {QStringLiteral("text"), QStringLiteral("Motor")}}};
+        const QJsonArray blocks{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("definition.motor")},
+                        {QStringLiteral("name"), QStringLiteral("Motor")},
+                        {QStringLiteral("member_count"), 2},
+                        {QStringLiteral("member_details"), members}}};
+        window.setProperty("aimoraDrawingBlocks", blocks.toVariantList());
+        auto* tree = window.findChild<QTreeWidget*>(QStringLiteral("aimora.block-contents"));
+        auto* appearance =
+            window.findChild<QAction*>(QStringLiteral("block-contents.edit-appearance"));
+        auto* text = window.findChild<QAction*>(QStringLiteral("block-contents.edit-text"));
+        auto* move = window.findChild<QAction*>(QStringLiteral("block-contents.move"));
+        auto* rotate = window.findChild<QAction*>(QStringLiteral("block-contents.rotate"));
+        auto* scale = window.findChild<QAction*>(QStringLiteral("block-contents.scale"));
+        auto* quarterTurn =
+            window.findChild<QAction*>(QStringLiteral("block-contents.quarter-turn"));
+        auto* mirrorHorizontal =
+            window.findChild<QAction*>(QStringLiteral("block-contents.mirror-horizontal"));
+        auto* mirrorVertical =
+            window.findChild<QAction*>(QStringLiteral("block-contents.mirror-vertical"));
+        QVERIFY(tree != nullptr);
+        QCOMPARE(tree->accessibleName(), QStringLiteral("Shared Block Contents"));
+        QVERIFY(!tree->accessibleDescription().isEmpty());
+        QVERIFY(appearance != nullptr);
+        QVERIFY(text != nullptr);
+        QVERIFY(move != nullptr);
+        QVERIFY(rotate != nullptr);
+        QVERIFY(scale != nullptr);
+        QVERIFY(quarterTurn != nullptr);
+        QVERIFY(mirrorHorizontal != nullptr);
+        QVERIFY(mirrorVertical != nullptr);
+        QCOMPARE(tree->topLevelItemCount(), 1);
+        auto* block = tree->topLevelItem(0);
+        QCOMPARE(block->childCount(), 2);
+        tree->setCurrentItem(block);
+        QVERIFY(!appearance->isEnabled());
+        QVERIFY(!move->isEnabled());
+        QVERIFY(!rotate->isEnabled());
+        QVERIFY(!scale->isEnabled());
+        QVERIFY(!quarterTurn->isEnabled());
+        QVERIFY(!mirrorHorizontal->isEnabled());
+        QVERIFY(!mirrorVertical->isEnabled());
+        tree->setCurrentItem(block->child(0));
+        QVERIFY(appearance->isEnabled());
+        QVERIFY(move->isEnabled());
+        QVERIFY(rotate->isEnabled());
+        QVERIFY(scale->isEnabled());
+        QVERIFY(quarterTurn->isEnabled());
+        QVERIFY(mirrorHorizontal->isEnabled());
+        QVERIFY(mirrorVertical->isEnabled());
+        QVERIFY(!text->isEnabled());
+        appearance->trigger();
+        QCOMPARE(edits.size(), qsizetype{1});
+        QCOMPARE(edits.last().commandId, QStringLiteral("modify.appearance"));
+        QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.line")});
+        QCOMPARE(edits.last().selectedItemIds.size(), qsizetype{2});
+        tree->setCurrentItem(block->child(1));
+        QVERIFY(text->isEnabled());
+        QVERIFY(rotate->isEnabled());
+        QVERIFY(scale->isEnabled());
+        text->trigger();
+        QCOMPARE(edits.size(), qsizetype{2});
+        QCOMPARE(edits.last().commandId, QStringLiteral("modify.text"));
+        QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.text")});
+        QCOMPARE(edits.last().selectedItemIds.size(), qsizetype{1});
+        tree->setCurrentItem(block->child(0));
+        move->trigger();
+        auto* commandLine = window.findChild<QLineEdit*>(QStringLiteral("aimora.command-line"));
+        QVERIFY(commandLine != nullptr);
+        QVERIFY(commandLine->accessibleDescription().contains(QStringLiteral("base point")));
+        QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"3,4"}));
+        QVERIFY(workspace->executeCommandText(QStringView{}));
+        QCOMPARE(edits.size(), qsizetype{3});
+        QCOMPARE(edits.last().commandId, QStringLiteral("modify.move"));
+        QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.line")});
+        QCOMPARE(edits.last().selectedItemIds.size(), qsizetype{0});
+        rotate->trigger();
+        QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"90"}));
+        QCOMPARE(edits.size(), qsizetype{4});
+        QCOMPARE(edits.last().commandId, QStringLiteral("modify.rotate"));
+        QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.line")});
+        QCOMPARE(edits.last().attributes.value(QStringLiteral("angle_degrees")).toString(),
+                 QStringLiteral("90"));
+        scale->trigger();
+        QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"2"}));
+        QCOMPARE(edits.size(), qsizetype{5});
+        QCOMPARE(edits.last().commandId, QStringLiteral("modify.scale"));
+        QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.line")});
+        QCOMPARE(edits.last().attributes.value(QStringLiteral("factor")).toString(),
+                 QStringLiteral("2"));
+        for (const auto& pair :
+             {qMakePair(quarterTurn, QStringLiteral("modify.rotate_quarter")),
+              qMakePair(mirrorHorizontal, QStringLiteral("modify.mirror_horizontal")),
+              qMakePair(mirrorVertical, QStringLiteral("modify.mirror_vertical"))}) {
+            pair.first->trigger();
+            QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+            QVERIFY(workspace->executeCommandText(QStringView{}));
+            QCOMPARE(edits.last().commandId, pair.second);
+            QCOMPARE(edits.last().semanticIds, QStringList{QStringLiteral("member.line")});
+        }
+        QCOMPARE(edits.size(), qsizetype{8});
+        QVERIFY(!workspace->replaceSelectionForSemanticIds({QStringLiteral("member.line")}));
+    }
+
     void cancelingLocalServiceSetupLeavesSettingsUntouched_data() {
         QTest::addColumn<bool>("chooseAgain");
         QTest::newRow("first-use") << false;
@@ -102,14 +837,16 @@ private slots:
         QTemporaryDir root;
         QVERIFY(root.isValid());
         QSettings settings{root.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
-        settings.setValue(QStringLiteral("workspace/retainedPreference"), QStringLiteral("unchanged"));
+        settings.setValue(QStringLiteral("workspace/retainedPreference"),
+                          QStringLiteral("unchanged"));
         const QString program = root.filePath(QStringLiteral("julia.exe"));
         const QString project = root.filePath(QStringLiteral("service"));
-        if(chooseAgain) {
+        if (chooseAgain) {
             QVERIFY(QDir{}.mkpath(QDir{project}.filePath(QStringLiteral("bin"))));
-            for(const QString& path : QStringList{program,
-                    QDir{project}.filePath(QStringLiteral("Project.toml")),
-                    QDir{project}.filePath(QStringLiteral("bin/aimora-service.jl"))}) {
+            for (const QString& path :
+                 QStringList{program,
+                             QDir{project}.filePath(QStringLiteral("Project.toml")),
+                             QDir{project}.filePath(QStringLiteral("bin/aimora-service.jl"))}) {
                 QFile file{path};
                 QVERIFY(file.open(QIODevice::WriteOnly));
             }
@@ -123,10 +860,11 @@ private slots:
         QTimer dismiss;
         dismiss.setInterval(10);
         QObject::connect(&dismiss, &QTimer::timeout, &parent, [&]() {
-            if(auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
                 ++explanations;
                 message->accept();
-            } else if(auto* chooser = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+            } else if (auto* chooser =
+                           qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
                 ++fileChoosers;
                 chooser->reject();
             }
@@ -134,18 +872,21 @@ private slots:
         const bool nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
         dismiss.start();
-        const auto configuration = aimora::studio::shell::configureLocalDrawingService(parent, settings, chooseAgain);
+        const auto configuration =
+            aimora::studio::shell::configureLocalDrawingService(parent, settings, chooseAgain);
         dismiss.stop();
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled);
         QVERIFY(!configuration.has_value());
         QCOMPARE(explanations, 1);
         QCOMPARE(fileChoosers, 1);
         QCOMPARE(settings.allKeys(), previousKeys);
-        if(chooseAgain) {
+        if (chooseAgain) {
             QCOMPARE(settings.value(QStringLiteral("service/juliaExecutable")).toString(), program);
-            QCOMPARE(settings.value(QStringLiteral("service/projectDirectory")).toString(), project);
+            QCOMPARE(settings.value(QStringLiteral("service/projectDirectory")).toString(),
+                     project);
         }
-        QCOMPARE(settings.value(QStringLiteral("workspace/retainedPreference")).toString(), QStringLiteral("unchanged"));
+        QCOMPARE(settings.value(QStringLiteral("workspace/retainedPreference")).toString(),
+                 QStringLiteral("unchanged"));
     }
 
     void localServiceConfigurationKeepsPathsAsSeparateArguments() {
@@ -155,16 +896,20 @@ private slots:
         QVERIFY(QDir{}.mkpath(QDir{project}.filePath(QStringLiteral("bin"))));
         const QString program = root.filePath(QStringLiteral("julia executable.exe"));
         const QString entrypoint = QDir{project}.filePath(QStringLiteral("bin/aimora-service.jl"));
-        for(const QString& path : QStringList{program, QDir{project}.filePath(QStringLiteral("Project.toml")), entrypoint}) {
+        for (const QString& path : QStringList{
+                 program, QDir{project}.filePath(QStringLiteral("Project.toml")), entrypoint}) {
             QFile file{path};
             QVERIFY(file.open(QIODevice::WriteOnly));
         }
-        const auto configuration = aimora::studio::shell::localDrawingServiceConfiguration(program, project);
+        const auto configuration =
+            aimora::studio::shell::localDrawingServiceConfiguration(program, project);
         QVERIFY(configuration.has_value());
         QCOMPARE(configuration->program, program);
-        QCOMPARE(configuration->programArguments, (QStringList{
-            QStringLiteral("--startup-file=no"), QStringLiteral("--threads=1"),
-            QStringLiteral("--project=%1").arg(project), entrypoint}));
+        QCOMPARE(configuration->programArguments,
+                 (QStringList{QStringLiteral("--startup-file=no"),
+                              QStringLiteral("--threads=1"),
+                              QStringLiteral("--project=%1").arg(project),
+                              entrypoint}));
         QVERIFY(configuration->allowedRoots.isEmpty());
         QSettings settings{root.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
         settings.setValue(QStringLiteral("service/juliaExecutable"), program);
@@ -173,8 +918,10 @@ private slots:
         const auto restored = aimora::studio::shell::configureLocalDrawingService(parent, settings);
         QVERIFY(restored.has_value());
         QCOMPARE(restored->programArguments, configuration->programArguments);
-        QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(QStringLiteral("julia.exe"), project));
-        QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(program, QStringLiteral("relative/service")));
+        QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(
+            QStringLiteral("julia.exe"), project));
+        QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(
+            program, QStringLiteral("relative/service")));
         QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(root.path(), project));
         QVERIFY(QFile::remove(entrypoint));
         QVERIFY(!aimora::studio::shell::localDrawingServiceConfiguration(program, project));
@@ -189,30 +936,25 @@ private slots:
 };
 
 void ShellTests::themeTokensMatchCommittedFixtures() {
-    using aimora::studio::themes::ThemeTokens;
     using aimora::studio::themes::contrastRatio;
     using aimora::studio::themes::darkThemeTokens;
     using aimora::studio::themes::lightThemeTokens;
+    using aimora::studio::themes::ThemeTokens;
 
     const QList<QPair<QString, ThemeTokens>> themes{
         {QStringLiteral("light"), lightThemeTokens()},
         {QStringLiteral("dark"), darkThemeTokens()},
     };
 
-    for(const auto& [mode, tokens] : themes) {
+    for (const auto& [mode, tokens] : themes) {
         QVERIFY2(tokens.isValid(), qPrintable(mode + QStringLiteral(" theme is invalid")));
 
         const QJsonObject fixture = loadFixture(mode);
         QVERIFY2(!fixture.isEmpty(), qPrintable(mode + QStringLiteral(" fixture missing")));
-        QCOMPARE(
-            fixture.value(QStringLiteral("schema")).toString(),
-            QStringLiteral("aimora.theme.tokens.v1")
-        );
+        QCOMPARE(fixture.value(QStringLiteral("schema")).toString(),
+                 QStringLiteral("aimora.theme.tokens.v1"));
         QCOMPARE(fixture.value(QStringLiteral("mode")).toString(), mode);
-        QVERIFY(
-            tokenObject(tokens)
-            == fixture.value(QStringLiteral("tokens")).toObject()
-        );
+        QVERIFY(tokenObject(tokens) == fixture.value(QStringLiteral("tokens")).toObject());
 
         QVERIFY(contrastRatio(tokens.textPrimary, tokens.window) >= 4.5);
         QVERIFY(contrastRatio(tokens.textPrimary, tokens.panel) >= 4.5);
@@ -236,28 +978,16 @@ void ShellTests::themePreferencePersists() {
         ThemeSettings themeSettings{settings};
         ThemeController controller{*qApp, themeSettings};
         controller.setRequestedMode(ThemeMode::Dark);
-        QCOMPARE(
-            static_cast<int>(controller.requestedMode()),
-            static_cast<int>(ThemeMode::Dark)
-        );
-        QCOMPARE(
-            static_cast<int>(controller.effectiveMode()),
-            static_cast<int>(ThemeMode::Dark)
-        );
+        QCOMPARE(static_cast<int>(controller.requestedMode()), static_cast<int>(ThemeMode::Dark));
+        QCOMPARE(static_cast<int>(controller.effectiveMode()), static_cast<int>(ThemeMode::Dark));
     }
 
     {
         QSettings settings{settingsPath, QSettings::IniFormat};
         ThemeSettings themeSettings{settings};
         ThemeController controller{*qApp, themeSettings};
-        QCOMPARE(
-            static_cast<int>(controller.requestedMode()),
-            static_cast<int>(ThemeMode::Dark)
-        );
-        QCOMPARE(
-            static_cast<int>(controller.effectiveMode()),
-            static_cast<int>(ThemeMode::Dark)
-        );
+        QCOMPARE(static_cast<int>(controller.requestedMode()), static_cast<int>(ThemeMode::Dark));
+        QCOMPARE(static_cast<int>(controller.effectiveMode()), static_cast<int>(ThemeMode::Dark));
     }
 }
 
@@ -268,10 +998,7 @@ void ShellTests::shellDefaultsToMenuAndCanvasOnly() {
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QSettings settings{
-        directory.filePath(QStringLiteral("settings.ini")),
-        QSettings::IniFormat
-    };
+    QSettings settings{directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
     ThemeSettings themeSettings{settings};
     ThemeController controller{*qApp, themeSettings};
     StudioMainWindow window{controller, settings};
@@ -295,13 +1022,27 @@ void ShellTests::shellDefaultsToMenuAndCanvasOnly() {
         QStringLiteral("Help"),
     };
     QCOMPARE(window.menuTitles(), expectedMenus);
+    const auto* associativeAnnotation =
+        window.commandAction(QStringView{u"cross_reference.update"});
+    QVERIFY(associativeAnnotation != nullptr);
+    QCOMPARE(associativeAnnotation->text(), QStringLiteral("Associative Annotation (XREF)"));
+    const auto* detachAnnotation = window.commandAction(QStringView{u"cross_reference.detach"});
+    QVERIFY(detachAnnotation != nullptr);
+    QCOMPARE(detachAnnotation->text(), QStringLiteral("Detach Annotation Association"));
+    QCOMPARE(window.drawingWorkspace()->commandAliases().value(QStringLiteral("xref")),
+             QStringLiteral("cross_reference.update"));
+    QAction* plotLineweightPreview = window.commandAction(QStringView{u"view.plot-lineweights"});
+    QVERIFY(plotLineweightPreview != nullptr);
+    QVERIFY(plotLineweightPreview->isCheckable());
+    plotLineweightPreview->trigger();
+    QVERIFY(plotLineweightPreview->isChecked());
     QVERIFY(!window.menuBar()->actions().isEmpty());
     QVERIFY(window.centralWidget() == window.drawingWorkspace());
     QVERIFY(window.drawingWorkspace()->isVisible());
     QVERIFY(window.findChildren<QToolBar*>().isEmpty());
     QVERIFY(window.findChildren<QStatusBar*>().isEmpty());
 
-    for(const auto* panel : window.panels()) {
+    for (const auto* panel : window.panels()) {
         QVERIFY(!panel->isVisible());
         QVERIFY(!panel->isPinned());
     }
@@ -314,10 +1055,7 @@ void ShellTests::panelsShowPinFloatAndHide() {
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QSettings settings{
-        directory.filePath(QStringLiteral("settings.ini")),
-        QSettings::IniFormat
-    };
+    QSettings settings{directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
     ThemeSettings themeSettings{settings};
     ThemeController controller{*qApp, themeSettings};
     StudioMainWindow window{controller, settings};
@@ -325,8 +1063,7 @@ void ShellTests::panelsShowPinFloatAndHide() {
     window.show();
     QCoreApplication::processEvents();
 
-    QAction* inspectorAction =
-        window.commandAction(QStringView{u"view.inspector"});
+    QAction* inspectorAction = window.commandAction(QStringView{u"view.inspector"});
     auto* inspectorPanel = window.panel(QStringView{u"panel.inspector"});
     QVERIFY(inspectorAction != nullptr);
     QVERIFY(inspectorPanel != nullptr);
@@ -338,9 +1075,7 @@ void ShellTests::panelsShowPinFloatAndHide() {
 
     inspectorPanel->setPinned(true);
     QVERIFY(inspectorPanel->isPinned());
-    QVERIFY(
-        !inspectorPanel->features().testFlag(QDockWidget::DockWidgetClosable)
-    );
+    QVERIFY(!inspectorPanel->features().testFlag(QDockWidget::DockWidgetClosable));
 
     inspectorPanel->setFloating(true);
     QCoreApplication::processEvents();
@@ -352,9 +1087,7 @@ void ShellTests::panelsShowPinFloatAndHide() {
     QVERIFY(inspectorAction->isChecked());
 
     inspectorPanel->setPinned(false);
-    QVERIFY(
-        inspectorPanel->features().testFlag(QDockWidget::DockWidgetClosable)
-    );
+    QVERIFY(inspectorPanel->features().testFlag(QDockWidget::DockWidgetClosable));
     inspectorAction->trigger();
     QCoreApplication::processEvents();
     QVERIFY(!inspectorPanel->isVisible());
@@ -368,10 +1101,7 @@ void ShellTests::workspaceStateRoundTripsAndRejectsCorruption() {
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QSettings settings{
-        directory.filePath(QStringLiteral("settings.ini")),
-        QSettings::IniFormat
-    };
+    QSettings settings{directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
     ThemeSettings themeSettings{settings};
     ThemeController controller{*qApp, themeSettings};
 
@@ -392,10 +1122,8 @@ void ShellTests::workspaceStateRoundTripsAndRejectsCorruption() {
         StudioMainWindow restored{controller, settings};
         restored.show();
         QCoreApplication::processEvents();
-        QCOMPARE(
-            static_cast<int>(restored.restoreStatus()),
-            static_cast<int>(WorkspaceRestoreStatus::Restored)
-        );
+        QCOMPARE(static_cast<int>(restored.restoreStatus()),
+                 static_cast<int>(WorkspaceRestoreStatus::Restored));
         auto* inspector = restored.panel(QStringView{u"panel.inspector"});
         QVERIFY(inspector != nullptr);
         QVERIFY(inspector->isVisible());
@@ -403,22 +1131,14 @@ void ShellTests::workspaceStateRoundTripsAndRejectsCorruption() {
         QVERIFY(!restored.shouldStartMaximized());
     }
 
-    settings.setValue(
-        QStringLiteral("workspace/geometry"),
-        QByteArray{"invalid geometry"}
-    );
-    settings.setValue(
-        QStringLiteral("workspace/mainWindowState"),
-        QByteArray{"invalid state"}
-    );
+    settings.setValue(QStringLiteral("workspace/geometry"), QByteArray{"invalid geometry"});
+    settings.setValue(QStringLiteral("workspace/mainWindowState"), QByteArray{"invalid state"});
     settings.sync();
 
     StudioMainWindow recovered{controller, settings};
-    QCOMPARE(
-        static_cast<int>(recovered.restoreStatus()),
-        static_cast<int>(WorkspaceRestoreStatus::InvalidState)
-    );
-    for(const auto* panel : recovered.panels()) {
+    QCOMPARE(static_cast<int>(recovered.restoreStatus()),
+             static_cast<int>(WorkspaceRestoreStatus::InvalidState));
+    for (const auto* panel : recovered.panels()) {
         QVERIFY(!panel->isVisible());
         QVERIFY(!panel->isPinned());
     }
@@ -433,10 +1153,7 @@ void ShellTests::lightAndDarkCanvasFixturesRenderDifferently() {
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QSettings settings{
-        directory.filePath(QStringLiteral("settings.ini")),
-        QSettings::IniFormat
-    };
+    QSettings settings{directory.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
     ThemeSettings themeSettings{settings};
     ThemeController controller{*qApp, themeSettings};
     StudioMainWindow window{controller, settings};
@@ -448,18 +1165,12 @@ void ShellTests::lightAndDarkCanvasFixturesRenderDifferently() {
     controller.setRequestedMode(ThemeMode::Light);
     QCoreApplication::processEvents();
     QImage lightImage = renderWidget(*window.drawingWorkspace());
-    QCOMPARE(
-        lightImage.pixelColor(QPoint{13, 13}),
-        controller.tokens().canvas
-    );
+    QCOMPARE(lightImage.pixelColor(QPoint{13, 13}), controller.tokens().canvas);
 
     controller.setRequestedMode(ThemeMode::Dark);
     QCoreApplication::processEvents();
     QImage darkImage = renderWidget(*window.drawingWorkspace());
-    QCOMPARE(
-        darkImage.pixelColor(QPoint{13, 13}),
-        controller.tokens().canvas
-    );
+    QCOMPARE(darkImage.pixelColor(QPoint{13, 13}), controller.tokens().canvas);
 
     QVERIFY(lightImage != darkImage);
 }

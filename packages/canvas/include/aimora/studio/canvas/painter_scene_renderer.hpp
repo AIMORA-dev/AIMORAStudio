@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QImage>
 #include <QPainter>
+#include <QSet>
 #include <QSize>
 
 namespace aimora::studio::canvas {
@@ -27,6 +28,7 @@ struct RenderPalette final {
 enum class PainterRenderPass : std::uint8_t {
     Complete,
     TextAndDiagnostics,
+    NonSolidTextAndDiagnostics,
 };
 
 struct RenderStatistics final {
@@ -39,19 +41,21 @@ struct RenderStatistics final {
 
 class PainterSceneRenderer final {
   public:
-    [[nodiscard]] RenderStatistics
-    render(QPainter& painter,
-           const RetainedScene& scene,
-           const ViewportState& viewport,
-           const QSizeF& viewportPixels,
-           const RenderPalette& palette,
-           PainterRenderPass pass = PainterRenderPass::Complete) const;
+    [[nodiscard]] RenderStatistics render(QPainter& painter,
+                                          const RetainedScene& scene,
+                                          const ViewportState& viewport,
+                                          const QSizeF& viewportPixels,
+                                          const RenderPalette& palette,
+                                          PainterRenderPass pass = PainterRenderPass::Complete,
+                                          const QSet<SceneItemId>& hiddenDrawingOwners = {}) const;
 
-    [[nodiscard]] QImage renderReferenceImage(const RetainedScene& scene,
-                                              const ViewportState& viewport,
-                                              const QSize& pixelSize,
-                                              const RenderPalette& palette,
-                                              qreal devicePixelRatio = 1.0) const;
+    [[nodiscard]] QImage
+    renderReferenceImage(const RetainedScene& scene,
+                         const ViewportState& viewport,
+                         const QSize& pixelSize,
+                         const RenderPalette& palette,
+                         qreal devicePixelRatio = 1.0,
+                         const QSet<SceneItemId>& hiddenDrawingOwners = {}) const;
 };
 
 } // namespace aimora::studio::canvas

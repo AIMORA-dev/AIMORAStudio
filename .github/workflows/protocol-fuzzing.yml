@@ -1,0 +1,42 @@
+name: Protocol boundary fuzzing
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packages/protocol/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'tools/check-protocol-fuzzing.jl'
+      - '.github/workflows/protocol-fuzzing.yml'
+permissions:
+  contents: read
+jobs:
+  protocol-fuzzing:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      JULIA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      ASAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - name: Install locked native Qt SDK
+        run: julia --startup-file=no tools/install-native-qt.jl
+      - name: Configure instrumented protocol owner
+        run: julia --startup-file=no tools/native-dev.jl -- cmake -S . -B build/protocol-fuzzing -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=OFF -DAIMORA_WARNINGS_AS_ERRORS=ON -DAIMORA_ENABLE_SANITIZERS=ON -DAIMORA_ENABLE_PROTOCOL_FUZZING=ON
+      - name: Build coverage-guided parser target
+        run: julia --startup-file=no tools/native-dev.jl -- cmake --build build/protocol-fuzzing --target aimora_protocol_fuzzer --parallel 2
+      - name: Execute bounded sanitizer fuzz campaign
+        run: julia --startup-file=no tools/native-dev.jl -- julia --startup-file=no tools/check-protocol-fuzzing.jl build/protocol-fuzzing/packages/protocol/aimora_protocol_fuzzer
+      - name: Preserve crash reproducers
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-fuzz-reproducers
+          path: build/protocol-fuzzing/packages/protocol/fuzz-artifacts/
+          if-no-files-found: ignore

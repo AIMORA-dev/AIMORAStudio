@@ -57,10 +57,8 @@ namespace generated = aimora::studio::protocol::generated;
     };
 }
 
-[[nodiscard]] QJsonObject failure(QString requestId,
-                                  QString code,
-                                  QString message,
-                                  QJsonObject details = {}) {
+[[nodiscard]] QJsonObject
+failure(QString requestId, QString code, QString message, QJsonObject details = {}) {
     return {
         {QStringLiteral("protocol_version"), protocolVersion()},
         {QStringLiteral("request_id"), std::move(requestId)},
@@ -147,7 +145,8 @@ class MockConnection final : public QObject {
 
         if (method == QStringLiteral("project.open")) {
             drawingOpen_ = true;
-            writeControl(success(requestId,
+            writeControl(success(
+                requestId,
                 {{QStringLiteral("project_id"), QStringLiteral("project.drafting")},
                  {QStringLiteral("display_name"), QStringLiteral("Drafting fixture")},
                  {QStringLiteral("revision"), QString::number(drawingRevision_)},
@@ -157,38 +156,52 @@ class MockConnection final : public QObject {
                  {QStringLiteral("can_save"), true},
                  {QStringLiteral("edit_operations"), QJsonArray{QStringLiteral("draw.line")}},
                  {QStringLiteral("drawing_scene"), drawingScene()}}));
-        } else if (method == QStringLiteral("semantic.commit") || method == QStringLiteral("project.save")) {
-            if (!drawingOpen_ || parameters.value(QStringLiteral("project_id")).toString() != QStringLiteral("project.drafting")) {
-                writeControl(failure(requestId, QStringLiteral("RESOURCE_NOT_FOUND"), QStringLiteral("Drawing is not open.")));
+        } else if (method == QStringLiteral("semantic.commit") ||
+                   method == QStringLiteral("project.save")) {
+            if (!drawingOpen_ || parameters.value(QStringLiteral("project_id")).toString() !=
+                                     QStringLiteral("project.drafting")) {
+                writeControl(failure(requestId,
+                                     QStringLiteral("RESOURCE_NOT_FOUND"),
+                                     QStringLiteral("Drawing is not open.")));
                 return;
             }
-            if (parameters.value(QStringLiteral("base_revision")).toString() != QString::number(drawingRevision_)) {
-                writeControl(failure(requestId, QStringLiteral("REVISION_CONFLICT"), QStringLiteral("Drawing revision conflict.")));
+            if (parameters.value(QStringLiteral("base_revision")).toString() !=
+                QString::number(drawingRevision_)) {
+                writeControl(failure(requestId,
+                                     QStringLiteral("REVISION_CONFLICT"),
+                                     QStringLiteral("Drawing revision conflict.")));
                 return;
             }
             if (method == QStringLiteral("project.save")) {
                 savedDrawingRevision_ = drawingRevision_;
-                writeControl(success(requestId,
-                    {{QStringLiteral("project_id"), QStringLiteral("project.drafting")},
-                     {QStringLiteral("revision"), QString::number(drawingRevision_)},
-                     {QStringLiteral("saved"), true}, {QStringLiteral("modified"), false}}));
+                writeControl(
+                    success(requestId,
+                            {{QStringLiteral("project_id"), QStringLiteral("project.drafting")},
+                             {QStringLiteral("revision"), QString::number(drawingRevision_)},
+                             {QStringLiteral("saved"), true},
+                             {QStringLiteral("modified"), false}}));
                 return;
             }
             const QJsonArray points = parameters.value(QStringLiteral("points")).toArray();
-            if (parameters.value(QStringLiteral("operation")).toString() != QStringLiteral("draw.line") ||
+            if (parameters.value(QStringLiteral("operation")).toString() !=
+                    QStringLiteral("draw.line") ||
                 points.size() != 2 || points[0] == points[1]) {
-                writeControl(failure(requestId, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Fixture accepts only a two-point line.")));
+                writeControl(failure(requestId,
+                                     QStringLiteral("INVALID_REQUEST"),
+                                     QStringLiteral("Fixture accepts only a two-point line.")));
                 return;
             }
             ++drawingRevision_;
-            drawingItems_.append(QJsonObject{
-                {QStringLiteral("item_id"), QString::number(drawingRevision_)},
-                {QStringLiteral("owner_id"), QStringLiteral("drawing.line.%1").arg(drawingRevision_)},
-                {QStringLiteral("kind"), QStringLiteral("line")}, {QStringLiteral("points"), points}});
+            drawingItems_.append(
+                QJsonObject{{QStringLiteral("item_id"), QString::number(drawingRevision_)},
+                            {QStringLiteral("owner_id"),
+                             QStringLiteral("drawing.line.%1").arg(drawingRevision_)},
+                            {QStringLiteral("kind"), QStringLiteral("line")},
+                            {QStringLiteral("points"), points}});
             writeControl(success(requestId,
-                {{QStringLiteral("status"), QStringLiteral("accepted")},
-                 {QStringLiteral("revision"), QString::number(drawingRevision_)},
-                 {QStringLiteral("drawing_scene"), drawingScene()}}));
+                                 {{QStringLiteral("status"), QStringLiteral("accepted")},
+                                  {QStringLiteral("revision"), QString::number(drawingRevision_)},
+                                  {QStringLiteral("drawing_scene"), drawingScene()}}));
         } else if (method == QStringLiteral("service.capabilities")) {
             writeControl(success(requestId,
                                  {
@@ -258,36 +271,36 @@ class MockConnection final : public QObject {
         } else if (method == QStringLiteral("inspector.commit")) {
             if (parameters.value(QStringLiteral("base_revision")).toString() !=
                 QString::number(inspectionRevision_)) {
-                writeControl(failure(
-                    requestId,
-                    QStringLiteral("REVISION_CONFLICT"),
-                    QStringLiteral("Inspector revision conflict."),
-                    {{QStringLiteral("status"), QStringLiteral("conflict")},
-                     {QStringLiteral("revision"), QString::number(inspectionRevision_)},
-                     {QStringLiteral("issues"), QJsonArray{}}}));
+                writeControl(
+                    failure(requestId,
+                            QStringLiteral("REVISION_CONFLICT"),
+                            QStringLiteral("Inspector revision conflict."),
+                            {{QStringLiteral("status"), QStringLiteral("conflict")},
+                             {QStringLiteral("revision"), QString::number(inspectionRevision_)},
+                             {QStringLiteral("issues"), QJsonArray{}}}));
             } else {
                 ++inspectionRevision_;
-                writeControl(success(
-                    requestId,
-                    {{QStringLiteral("status"), QStringLiteral("accepted")},
-                     {QStringLiteral("base_revision"),
-                      parameters.value(QStringLiteral("base_revision"))},
-                     {QStringLiteral("revision"), QString::number(inspectionRevision_)},
-                     {QStringLiteral("issues"), QJsonArray{}},
-                     {QStringLiteral("affected_model_paths"),
-                      QJsonArray{QStringLiteral("asset.breaker.1")}},
-                     {QStringLiteral("affected_view_ids"),
-                      QJsonArray{QStringLiteral("view.sld.1")}},
-                     {QStringLiteral("invalidated_result_ids"), QJsonArray{}}}));
+                writeControl(
+                    success(requestId,
+                            {{QStringLiteral("status"), QStringLiteral("accepted")},
+                             {QStringLiteral("base_revision"),
+                              parameters.value(QStringLiteral("base_revision"))},
+                             {QStringLiteral("revision"), QString::number(inspectionRevision_)},
+                             {QStringLiteral("issues"), QJsonArray{}},
+                             {QStringLiteral("affected_model_paths"),
+                              QJsonArray{QStringLiteral("asset.breaker.1")}},
+                             {QStringLiteral("affected_view_ids"),
+                              QJsonArray{QStringLiteral("view.sld.1")}},
+                             {QStringLiteral("invalidated_result_ids"), QJsonArray{}}}));
             }
         } else if (method == QStringLiteral("inspector.undo") ||
                    method == QStringLiteral("inspector.redo")) {
             ++inspectionRevision_;
-            writeControl(success(
-                requestId,
-                {{QStringLiteral("status"), QStringLiteral("accepted")},
-                 {QStringLiteral("revision"), QString::number(inspectionRevision_)},
-                 {QStringLiteral("issues"), QJsonArray{}}}));
+            writeControl(
+                success(requestId,
+                        {{QStringLiteral("status"), QStringLiteral("accepted")},
+                         {QStringLiteral("revision"), QString::number(inspectionRevision_)},
+                         {QStringLiteral("issues"), QJsonArray{}}}));
         } else if (method == QStringLiteral("worker.start")) {
             workerRunning_ = true;
             writeControl(success(requestId,

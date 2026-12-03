@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "aimora/studio/shell/compact_window_chrome.hpp"
+#include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QCoreApplication>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QKeySequence>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPair>
 #include <QSignalBlocker>
+#include <aimora/studio/shell/drawing_layer_dialog.hpp>
 
 namespace aimora::studio::shell {
 
-
 void StudioMainWindow::createMenus() {
+    auto* interfaceSettings = new QSettings{this};
+    auto* chrome = new CompactWindowChrome{*this, *interfaceSettings};
     const QList<QPair<QString, QString>> menuDefinitions{
         {QStringLiteral("file"), tr("&File")},
         {QStringLiteral("edit"), tr("&Edit")},
@@ -28,38 +34,44 @@ void StudioMainWindow::createMenus() {
         {QStringLiteral("help"), tr("&Help")},
     };
 
-    for(const auto& [id, title] : menuDefinitions) {
+    for (const auto& [id, title] : menuDefinitions) {
         QMenu* created = menuBar()->addMenu(title);
         created->setObjectName(QStringLiteral("menu.") + id);
         menus_.insert(id, created);
     }
 
     QAction* newProject = registerAction(
-        QStringLiteral("file.new"),
-        tr("New Project"),
-        QStringLiteral("File"),
-        QKeySequence::New
-    );
+        QStringLiteral("file.new"), tr("New Project"), QStringLiteral("File"), QKeySequence::New);
     newProject->setEnabled(false);
-    newProject->setStatusTip(
-        tr("Canonical project creation is introduced by the project/service packets.")
-    );
+    newProject->setStatusTip(tr("Create a canonical drawing project through the Julia service."));
+    connect(newProject, &QAction::triggered, this, [this]() {
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("New Drawing Project"), {}, tr("AIMORA Projects (*.aimora.yaml)"));
+        if (!path.isEmpty()) {
+            static_cast<void>(createDrawingProject(path, QFileInfo{path}.completeBaseName()));
+        }
+    });
     menu(QStringView{u"file"})->addAction(newProject);
 
-    QAction* openProject = registerAction(
-        QStringLiteral("file.open"),
-        tr("Open Project"),
-        QStringLiteral("File"),
-        QKeySequence::Open
-    );
+    QAction* openProject = registerAction(QStringLiteral("file.open"),
+                                          tr("Open Project"),
+                                          QStringLiteral("File"),
+                                          QKeySequence::Open);
     openProject->setEnabled(false);
-    openProject->setStatusTip(
-        tr("Project sessions become available after the Julia service packet.")
-    );
+    openProject->setStatusTip(tr("Open a canonical drawing project through the Julia service."));
+    connect(openProject, &QAction::triggered, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Open Drawing Project"), {}, tr("AIMORA Projects (*.aimora.yaml)"));
+        if (!path.isEmpty()) {
+            static_cast<void>(openDrawingProject(path));
+        }
+    });
     menu(QStringView{u"file"})->addAction(openProject);
 
-    QAction* saveProject = registerAction(QStringLiteral("file.save"), tr("Save Project"),
-        QStringLiteral("File"), QKeySequence::Save);
+    QAction* saveProject = registerAction(QStringLiteral("file.save"),
+                                          tr("Save Project"),
+                                          QStringLiteral("File"),
+                                          QKeySequence::Save);
     saveProject->setEnabled(false);
     saveProject->setStatusTip(tr("Save the current canonical drawing through the Julia service."));
     connect(saveProject, &QAction::triggered, this, [this]() {
@@ -69,22 +81,12 @@ void StudioMainWindow::createMenus() {
 
     menu(QStringView{u"file"})->addSeparator();
     QAction* quitAction = registerAction(
-        QStringLiteral("file.quit"),
-        tr("Quit"),
-        QStringLiteral("File"),
-        QKeySequence::Quit
-    );
-    connect(quitAction, &QAction::triggered, this, []() {
-        QCoreApplication::quit();
-    });
+        QStringLiteral("file.quit"), tr("Quit"), QStringLiteral("File"), QKeySequence::Quit);
+    connect(quitAction, &QAction::triggered, this, []() { QCoreApplication::quit(); });
     menu(QStringView{u"file"})->addAction(quitAction);
 
     QAction* undoAction = registerAction(
-        QStringLiteral("edit.undo"),
-        tr("Undo"),
-        QStringLiteral("Edit"),
-        QKeySequence::Undo
-    );
+        QStringLiteral("edit.undo"), tr("Undo"), QStringLiteral("Edit"), QKeySequence::Undo);
     undoAction->setEnabled(false);
     undoAction->setStatusTip(tr("Undo the last retained canonical drawing transaction."));
     connect(undoAction, &QAction::triggered, drawingWorkspace_, [this]() {
@@ -93,11 +95,7 @@ void StudioMainWindow::createMenus() {
     menu(QStringView{u"edit"})->addAction(undoAction);
 
     QAction* redoAction = registerAction(
-        QStringLiteral("edit.redo"),
-        tr("Redo"),
-        QStringLiteral("Edit"),
-        QKeySequence::Redo
-    );
+        QStringLiteral("edit.redo"), tr("Redo"), QStringLiteral("Edit"), QKeySequence::Redo);
     redoAction->setEnabled(false);
     redoAction->setStatusTip(tr("Redo the last undone canonical drawing transaction."));
     connect(redoAction, &QAction::triggered, drawingWorkspace_, [this]() {
@@ -105,16 +103,55 @@ void StudioMainWindow::createMenus() {
     });
     menu(QStringView{u"edit"})->addAction(redoAction);
 
-    QAction* selectAllAction = registerAction(
-        QStringLiteral("edit.select-all"), tr("Select All Drawing Objects (Ctrl+A)"),
-        QStringLiteral("Edit"));
-    selectAllAction->setStatusTip(tr("Select all displayed drawing objects; Ctrl+A in text fields selects text instead."));
+    QAction* selectAllAction = registerAction(QStringLiteral("edit.select-all"),
+                                              tr("Select All Drawing Objects (Ctrl+A)"),
+                                              QStringLiteral("Edit"));
+    selectAllAction->setStatusTip(
+        tr("Select all displayed drawing objects; Ctrl+A in text fields selects text instead."));
     connect(selectAllAction, &QAction::triggered, drawingWorkspace_, [this]() {
         static_cast<void>(drawingWorkspace_->selectAllDrawingItems());
     });
     menu(QStringView{u"edit"})->addAction(selectAllAction);
 
     QMenu* themeMenu = menu(QStringView{u"view"})->addMenu(tr("Theme"));
+    setInterfaceScale(
+        *qApp,
+        *interfaceSettings,
+        interfaceSettings->value(QStringLiteral("interface/scalePercent"), 100).toInt());
+    QMenu* scaleMenu = menu(QStringView{u"view"})->addMenu(tr("Interface Scale"));
+    scaleMenu->setObjectName(QStringLiteral("menu.view.interface-scale"));
+    QMenu* controlsMenu = menu(QStringView{u"view"})->addMenu(tr("Window Controls"));
+    for (const QString& side : {QStringLiteral("left"), QStringLiteral("right")}) {
+        QAction* placement = controlsMenu->addAction(
+            side == QStringLiteral("left") ? tr("Place on Left") : tr("Place on Right"));
+        connect(
+            placement, &QAction::triggered, chrome, [chrome, side]() { chrome->applySide(side); });
+    }
+    const auto addScaleAction = [this, scaleMenu, interfaceSettings](const QString& id,
+                                                                     const QString& label,
+                                                                     const QString& shortcut,
+                                                                     int delta) {
+        QAction* action = registerAction(id, label, QStringLiteral("View"), QKeySequence{shortcut});
+        action->setStatusTip(
+            tr("Resize interface text without changing drawing geometry or zoom."));
+        scaleMenu->addAction(action);
+        connect(action, &QAction::triggered, this, [interfaceSettings, delta]() {
+            const int current = qApp->property("aimoraInterfaceScale").toInt();
+            setInterfaceScale(*qApp, *interfaceSettings, delta == 0 ? 100 : current + delta);
+        });
+    };
+    addScaleAction(QStringLiteral("view.interface-larger"),
+                   tr("Larger Interface"),
+                   QStringLiteral("Ctrl+Alt++"),
+                   5);
+    addScaleAction(QStringLiteral("view.interface-smaller"),
+                   tr("Smaller Interface"),
+                   QStringLiteral("Ctrl+Alt+-"),
+                   -5);
+    addScaleAction(QStringLiteral("view.interface-reset"),
+                   tr("Reset Interface Scale"),
+                   QStringLiteral("Ctrl+Alt+0"),
+                   0);
     themeMenu->setObjectName(QStringLiteral("menu.view.theme"));
     themeActionGroup_ = new QActionGroup{this};
     themeActionGroup_->setExclusive(true);
@@ -124,7 +161,7 @@ void StudioMainWindow::createMenus() {
         {themes::ThemeMode::Light, tr("Light")},
         {themes::ThemeMode::Dark, tr("Dark")},
     };
-    for(const auto& [mode, label] : themeDefinitions) {
+    for (const auto& [mode, label] : themeDefinitions) {
         const QString id = QStringLiteral("view.theme.%1").arg(themes::toString(mode));
         QAction* themeAction = registerAction(id, label, QStringLiteral("View"));
         themeAction->setCheckable(true);
@@ -137,35 +174,27 @@ void StudioMainWindow::createMenus() {
     }
 
     menu(QStringView{u"view"})->addSeparator();
-    QAction* resetWorkspaceAction = registerAction(
-        QStringLiteral("view.reset-workspace"),
-        tr("Reset Workspace"),
-        QStringLiteral("View"),
-        QKeySequence{QStringLiteral("Ctrl+Shift+0")}
-    );
-    connect(
-        resetWorkspaceAction,
-        &QAction::triggered,
-        this,
-        &StudioMainWindow::resetWorkspace
-    );
+    QAction* resetWorkspaceAction = registerAction(QStringLiteral("view.reset-workspace"),
+                                                   tr("Reset Workspace"),
+                                                   QStringLiteral("View"),
+                                                   QKeySequence{QStringLiteral("Ctrl+Shift+0")});
+    connect(resetWorkspaceAction, &QAction::triggered, this, &StudioMainWindow::resetWorkspace);
     menu(QStringView{u"view"})->addAction(resetWorkspaceAction);
 
     QAction* zoomExtentsAction = registerAction(
         QStringLiteral("view.zoom-extents"), tr("Zoom Extents (Z, E)"), QStringLiteral("View"));
-    zoomExtentsAction->setStatusTip(tr("Fit drawing geometry and annotations without changing the project."));
+    zoomExtentsAction->setStatusTip(
+        tr("Fit drawing geometry and annotations without changing the project."));
     connect(zoomExtentsAction, &QAction::triggered, drawingWorkspace_, [this]() {
         static_cast<void>(drawingWorkspace_->zoomToExtents());
     });
     menu(QStringView{u"view"})->addAction(zoomExtentsAction);
 
     menu(QStringView{u"view"})->addSeparator();
-    QAction* gridSnapAction = registerAction(
-        QStringLiteral("view.grid-snap"),
-        tr("Grid Snap"),
-        QStringLiteral("View"),
-        QKeySequence{QStringLiteral("F9")}
-    );
+    QAction* gridSnapAction = registerAction(QStringLiteral("view.grid-snap"),
+                                             tr("Grid Snap"),
+                                             QStringLiteral("View"),
+                                             QKeySequence{QStringLiteral("F9")});
     gridSnapAction->setCheckable(true);
     gridSnapAction->setChecked(drawingWorkspace_->gridSnapEnabled());
     connect(gridSnapAction, &QAction::toggled, drawingWorkspace_, [this](bool enabled) {
@@ -173,39 +202,122 @@ void StudioMainWindow::createMenus() {
     });
     menu(QStringView{u"view"})->addAction(gridSnapAction);
 
-    QAction* gridDisplayAction = registerAction(
-        QStringLiteral("view.grid-display"), tr("Display Grid"), QStringLiteral("View"),
-        QKeySequence{QStringLiteral("F7")});
+    QAction* gridDisplayAction = registerAction(QStringLiteral("view.grid-display"),
+                                                tr("Display Grid"),
+                                                QStringLiteral("View"),
+                                                QKeySequence{QStringLiteral("F7")});
     gridDisplayAction->setCheckable(true);
     gridDisplayAction->setAutoRepeat(false);
     gridDisplayAction->setChecked(drawingWorkspace_->gridVisible());
-    gridDisplayAction->setStatusTip(tr("Show or hide the drawing grid without changing grid snapping."));
+    gridDisplayAction->setStatusTip(
+        tr("Show or hide the drawing grid without changing grid snapping."));
     connect(gridDisplayAction, &QAction::toggled, drawingWorkspace_, [this](bool visible) {
         drawingWorkspace_->setGridVisible(visible);
     });
     menu(QStringView{u"view"})->addAction(gridDisplayAction);
 
-    QAction* objectSnapAction = registerAction(
-        QStringLiteral("view.object-snap"),
-        tr("Object Snap"),
-        QStringLiteral("View"),
-        QKeySequence{QStringLiteral("F3")}
-    );
+    QAction* objectSnapAction = registerAction(QStringLiteral("view.object-snap"),
+                                               tr("Object Snap"),
+                                               QStringLiteral("View"),
+                                               QKeySequence{QStringLiteral("F3")});
     objectSnapAction->setCheckable(true);
     objectSnapAction->setAutoRepeat(false);
     objectSnapAction->setChecked(drawingWorkspace_->objectSnapEnabled());
-    objectSnapAction->setStatusTip(tr("Toggle object snapping without changing engineering connectivity."));
+    objectSnapAction->setStatusTip(
+        tr("Toggle object snapping without changing engineering connectivity."));
     connect(objectSnapAction, &QAction::toggled, drawingWorkspace_, [this](bool enabled) {
         drawingWorkspace_->setObjectSnapEnabled(enabled);
     });
     menu(QStringView{u"view"})->addAction(objectSnapAction);
 
-    QAction* orthoAction = registerAction(
-        QStringLiteral("view.ortho"),
-        tr("Ortho Constraint"),
-        QStringLiteral("View"),
-        QKeySequence{QStringLiteral("F8")}
-    );
+    QAction* plotLineweightPreview = registerAction(QStringLiteral("view.plot-lineweights"),
+                                                    tr("Plot Lineweight Preview"),
+                                                    QStringLiteral("View"));
+    plotLineweightPreview->setCheckable(true);
+    connect(plotLineweightPreview, &QAction::toggled, this, [this](const bool enabled) {
+        setPlotLineweightPreview(enabled);
+    });
+    menu(QStringView{u"view"})->addAction(plotLineweightPreview);
+
+    auto* segmentSnapMenu = menu(QStringView{u"view"})->addMenu(tr("Segment Snap Mode"));
+    QAction* automaticSegmentSnap = registerAction(QStringLiteral("view.segment-snap-off"),
+                                                   tr("Standard Object Snaps"),
+                                                   QStringLiteral("View"));
+    QAction* nearestSegmentSnap = registerAction(QStringLiteral("view.segment-snap-nearest"),
+                                                 tr("Nearest Point on Segment or Circular Curve"),
+                                                 QStringLiteral("View"));
+    QAction* perpendicularSegmentSnap =
+        registerAction(QStringLiteral("view.segment-snap-perpendicular"),
+                       tr("Perpendicular to Straight Segment"),
+                       QStringLiteral("View"));
+    QAction* tangentCurveSnap = registerAction(QStringLiteral("view.segment-snap-tangent"),
+                                               tr("Tangent to Circle, Circular Arc, or Ellipse"),
+                                               QStringLiteral("View"));
+    QAction* extensionSnap = registerAction(QStringLiteral("view.segment-snap-extension"),
+                                            tr("Straight-Line Extension"),
+                                            QStringLiteral("View"));
+    const auto syncSegmentSnaps = [this,
+                                   automaticSegmentSnap,
+                                   nearestSegmentSnap,
+                                   perpendicularSegmentSnap,
+                                   tangentCurveSnap,
+                                   extensionSnap] {
+        const auto kind = drawingWorkspace_->segmentSnapKind();
+        automaticSegmentSnap->setChecked(kind == commands::SnapKind::None);
+        nearestSegmentSnap->setChecked(kind == commands::SnapKind::Nearest);
+        perpendicularSegmentSnap->setChecked(kind == commands::SnapKind::Perpendicular);
+        tangentCurveSnap->setChecked(kind == commands::SnapKind::Tangent);
+        extensionSnap->setChecked(kind == commands::SnapKind::Extension);
+    };
+    for (auto* action : {automaticSegmentSnap,
+                         nearestSegmentSnap,
+                         perpendicularSegmentSnap,
+                         tangentCurveSnap,
+                         extensionSnap}) {
+        action->setCheckable(true);
+        action->setAutoRepeat(false);
+        segmentSnapMenu->addAction(action);
+    }
+    nearestSegmentSnap->setStatusTip(
+        tr("Snap to exact straight segments, circles, circular arcs, and ellipses. F3 toggles "
+           "object snapping."));
+    perpendicularSegmentSnap->setStatusTip(
+        tr("After choosing a command base point, snap its perpendicular foot within a straight "
+           "segment. Curves and extensions are excluded."));
+    tangentCurveSnap->setStatusTip(
+        tr("After choosing a command base point outside a circle, circular arc, or ellipse, "
+           "snap to the nearest valid analytic tangent point."));
+    extensionSnap->setStatusTip(
+        tr("Snap just beyond either endpoint of an exact straight line or path edge; "
+           "curves and distant extensions are excluded."));
+    connect(automaticSegmentSnap, &QAction::triggered, drawingWorkspace_, [this, syncSegmentSnaps] {
+        drawingWorkspace_->setSegmentSnapKind(commands::SnapKind::None);
+        syncSegmentSnaps();
+    });
+    connect(nearestSegmentSnap, &QAction::triggered, drawingWorkspace_, [this, syncSegmentSnaps] {
+        drawingWorkspace_->setSegmentSnapKind(commands::SnapKind::Nearest);
+        syncSegmentSnaps();
+    });
+    connect(
+        perpendicularSegmentSnap, &QAction::triggered, drawingWorkspace_, [this, syncSegmentSnaps] {
+            drawingWorkspace_->setSegmentSnapKind(commands::SnapKind::Perpendicular);
+            syncSegmentSnaps();
+        });
+    connect(tangentCurveSnap, &QAction::triggered, drawingWorkspace_, [this, syncSegmentSnaps] {
+        drawingWorkspace_->setSegmentSnapKind(commands::SnapKind::Tangent);
+        syncSegmentSnaps();
+    });
+    connect(extensionSnap, &QAction::triggered, drawingWorkspace_, [this, syncSegmentSnaps] {
+        drawingWorkspace_->setSegmentSnapKind(commands::SnapKind::Extension);
+        syncSegmentSnaps();
+    });
+    connect(segmentSnapMenu, &QMenu::aboutToShow, drawingWorkspace_, syncSegmentSnaps);
+    syncSegmentSnaps();
+
+    QAction* orthoAction = registerAction(QStringLiteral("view.ortho"),
+                                          tr("Ortho Constraint"),
+                                          QStringLiteral("View"),
+                                          QKeySequence{QStringLiteral("F8")});
     orthoAction->setCheckable(true);
     connect(orthoAction, &QAction::toggled, drawingWorkspace_, [this, orthoAction](bool enabled) {
         drawingWorkspace_->setOrthoEnabled(enabled);
@@ -219,12 +331,10 @@ void StudioMainWindow::createMenus() {
     });
     menu(QStringView{u"view"})->addAction(orthoAction);
 
-    QAction* polarAction = registerAction(
-        QStringLiteral("view.polar"),
-        tr("Polar Constraint"),
-        QStringLiteral("View"),
-        QKeySequence{QStringLiteral("F10")}
-    );
+    QAction* polarAction = registerAction(QStringLiteral("view.polar"),
+                                          tr("Polar Constraint"),
+                                          QStringLiteral("View"),
+                                          QKeySequence{QStringLiteral("F10")});
     polarAction->setCheckable(true);
     connect(polarAction, &QAction::toggled, drawingWorkspace_, [this, polarAction](bool enabled) {
         drawingWorkspace_->setPolarEnabled(enabled);
@@ -238,11 +348,14 @@ void StudioMainWindow::createMenus() {
     });
     menu(QStringView{u"view"})->addAction(polarAction);
 
-    const auto addDrawingAction = [this](const QString& id, const QString& label,
-                                         const QString& category, const QString& menuId) {
+    const auto addDrawingAction = [this](const QString& id,
+                                         const QString& label,
+                                         const QString& category,
+                                         const QString& menuId) {
         QAction* action = registerAction(id, label, category);
         action->setEnabled(false);
-        action->setStatusTip(tr("Enter coordinates or pick points; Enter completes and Esc cancels."));
+        action->setStatusTip(
+            tr("Enter coordinates or pick points; Enter completes and Esc cancels."));
         menu(QStringView{menuId})->addAction(action);
         connect(action, &QAction::triggered, drawingWorkspace_, [this, id]() {
             if (drawingWorkspace_->executeCommandText(QStringView{id})) {
@@ -250,86 +363,483 @@ void StudioMainWindow::createMenus() {
             }
         });
     };
-    addDrawingAction(QStringLiteral("draw.line"), tr("Line (L)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    addDrawingAction(QStringLiteral("draw.polyline"), tr("Polyline (PL)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    commandAction(QStringView{u"draw.polyline"})->setStatusTip(
-        tr("Pick vertices or enter coordinates. U undoes a vertex; C closes; Enter finishes; Esc cancels."));
-    addDrawingAction(QStringLiteral("draw.rectangle"), tr("Rectangle (REC)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    addDrawingAction(QStringLiteral("draw.text"), tr("Text (T)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    addDrawingAction(QStringLiteral("draw.circle"), tr("Circle (C)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    addDrawingAction(QStringLiteral("draw.arc"), tr("Arc (A)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    addDrawingAction(QStringLiteral("draw.ellipse"), tr("Ellipse (EL)"), QStringLiteral("Draw"), QStringLiteral("draw"));
-    commandAction(QStringView{u"draw.ellipse"})->setStatusTip(
-        tr("Pick or enter opposite bounding corners for an axis-aligned ellipse; Enter finishes; Esc cancels."));
-    commandAction(QStringView{u"draw.arc"})->setStatusTip(
-        tr("Pick or enter start, through, and end points. U undoes a point; Enter finishes; Esc cancels."));
-    commandAction(QStringView{u"draw.circle"})->setStatusTip(
-        tr("Pick or enter the center, then enter a positive radius to finish, or pick a circumference point and press Enter."));
-    addDrawingAction(QStringLiteral("modify.move"), tr("Move (M)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.join_lines"), tr("Join Drafting Lines (J)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.join_lines"})->setStatusTip(
-        tr("Select exactly connected drafting lines and press Enter to make one polyline. Gaps, branches, duplicate segments and incompatible styles are rejected; no electrical connectivity is inferred."));
-    addDrawingAction(QStringLiteral("modify.explode_paths"), tr("Explode Drafting Paths (X)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.explode_paths"})->setStatusTip(
-        tr("Select polylines or rectangles and press Enter to create independent lines. Blocks and electrical objects are not supported; Undo restores the original paths."));
-    addDrawingAction(QStringLiteral("modify.text"), tr("Edit Text (ED)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.text"})->setStatusTip(
-        tr("Select drafting labels and press Enter to replace their text. Positions and identities stay unchanged; engineering-bound labels cannot be edited here."));
-    addDrawingAction(QStringLiteral("modify.align_anchor_x"), tr("Align Anchors X (AX)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.align_anchor_y"), tr("Align Anchors Y (AY)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.distribute_anchor_x"), tr("Distribute Anchors X (DX)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.distribute_anchor_y"), tr("Distribute Anchors Y (DY)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    for (const QString& id : {QStringLiteral("modify.align_anchor_x"), QStringLiteral("modify.align_anchor_y")}) {
-        commandAction(QStringView{id})->setStatusTip(tr("Select at least two drafting objects; pick a target coordinate and press Enter. Aligns first defining points or text anchors, not bounding edges."));
+    addDrawingAction(QStringLiteral("draw.polyline"),
+                     tr("Connected Line / Path (PL)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    commandAction(QStringView{u"draw.polyline"})
+        ->setStatusTip(
+            tr("Pick connected vertices; Enter finishes one editable object. Drag its "
+               "body to move the whole path; drag a grip to reshape it. U undoes a "
+               "vertex; C closes; Esc cancels. This is drafting, not an electrical wire."));
+    addDrawingAction(QStringLiteral("draw.line"),
+                     tr("Independent Line Segment (L)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    commandAction(QStringView{u"draw.line"})
+        ->setStatusTip(
+            tr("AutoCAD-compatible LINE creates independent segments. Use Connected "
+               "Line / Path (PL) for one object, or J to join existing drafting lines."));
+    addDrawingAction(QStringLiteral("clipboard.copy"),
+                     tr("Copy with Base Point (COPYCLIP)"),
+                     QStringLiteral("Edit"),
+                     QStringLiteral("edit"));
+    addDrawingAction(QStringLiteral("clipboard.cut"),
+                     tr("Cut with Base Point (CUTCLIP)"),
+                     QStringLiteral("Edit"),
+                     QStringLiteral("edit"));
+    addDrawingAction(QStringLiteral("clipboard.paste"),
+                     tr("Paste at Point (PASTECLIP)"),
+                     QStringLiteral("Edit"),
+                     QStringLiteral("edit"));
+    const QList<QPair<QString, QKeySequence::StandardKey>> clipboardShortcuts{
+        {QStringLiteral("clipboard.copy"), QKeySequence::Copy},
+        {QStringLiteral("clipboard.cut"), QKeySequence::Cut},
+        {QStringLiteral("clipboard.paste"), QKeySequence::Paste},
+    };
+    for (const auto& [id, shortcut] : clipboardShortcuts) {
+        QAction* action = commandAction(QStringView{id});
+        action->setShortcut(QKeySequence{shortcut});
+        action->setShortcutContext(Qt::WidgetShortcut);
+        action->setAutoRepeat(false);
+        removeAction(action);
+        drawingWorkspace_->interactionSurface()->addAction(action);
+        action->setStatusTip(
+            tr("Copy/Cut: select drafting objects, specify a base point, then Enter. Paste: "
+               "specify an insertion point, then Enter. Electrical bindings are not copied."));
     }
-    for (const QString& id : {QStringLiteral("modify.distribute_anchor_x"), QStringLiteral("modify.distribute_anchor_y")}) {
-        commandAction(QStringView{id})->setStatusTip(tr("Select at least three drafting objects and press Enter. Spaces anchors equally between fixed extremes; non-decimal spacing is rejected without rounding."));
+    addDrawingAction(QStringLiteral("draw.rectangle"),
+                     tr("Rectangle (REC)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.text"),
+                     tr("Text (T)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.circle"),
+                     tr("Circle (C)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(
+        QStringLiteral("draw.arc"), tr("Arc (A)"), QStringLiteral("Draw"), QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.ellipse"),
+                     tr("Ellipse (EL)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.dimension"),
+                     tr("Aligned Dimension (DIM/DLI)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.radius_dimension"),
+                     tr("Radius Dimension (DRA)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.diameter_dimension"),
+                     tr("Diameter Dimension (DDIA)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.angle_dimension"),
+                     tr("Angular Dimension (DAN)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.hatch"),
+                     tr("Hatch (H/BHATCH)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.table"),
+                     tr("Table (TB/TABLE)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("draw.leader"),
+                     tr("Leader (LE)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    commandAction(QStringView{u"draw.ellipse"})
+        ->setStatusTip(tr("Pick or enter opposite bounding corners for an axis-aligned ellipse; "
+                          "Enter finishes; Esc cancels."));
+    commandAction(QStringView{u"draw.arc"})
+        ->setStatusTip(tr("Pick or enter start, through, and end points. U undoes a point; Enter "
+                          "finishes; Esc cancels."));
+    commandAction(QStringView{u"draw.dimension"})
+        ->setStatusTip(tr("Pick two extension origins, then an offset point. Julia stores the "
+                          "associative exact dimension; Enter finishes; Esc cancels."));
+    commandAction(QStringView{u"draw.radius_dimension"})
+        ->setStatusTip(tr("Pick a center and circumference point; Julia stores an exact radius "
+                          "dimension."));
+    commandAction(QStringView{u"draw.diameter_dimension"})
+        ->setStatusTip(tr("Pick a center and circumference point; Julia stores an exact diameter "
+                          "dimension."));
+    commandAction(QStringView{u"draw.angle_dimension"})
+        ->setStatusTip(tr("Pick a vertex and two ray points; Julia stores an exact associative "
+                          "angular dimension."));
+    commandAction(QStringView{u"draw.hatch"})
+        ->setStatusTip(tr("Pick a closed polygon boundary; Julia stores the exact boundary and "
+                          "renders bounded deterministic crosshatching."));
+    commandAction(QStringView{u"draw.table"})
+        ->setStatusTip(tr("Pick an insertion point, enter tab-separated rows and cell dimensions; "
+                          "Julia stores editable cell labels and grouped grid geometry."));
+    commandAction(QStringView{u"draw.leader"})
+        ->setStatusTip(tr("Pick two or more points; the final segment receives a deterministic "
+                          "arrowhead. Enter finishes; Esc cancels."));
+    commandAction(QStringView{u"draw.circle"})
+        ->setStatusTip(tr("Pick or enter the center, then enter a positive radius to finish, or "
+                          "pick a circumference point and press Enter."));
+    addDrawingAction(QStringLiteral("modify.move"),
+                     tr("Move (M)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.rotate"),
+                     tr("Rotate by Angle (RO)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.create"),
+                     tr("Create Geometry Block (B)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.insert"),
+                     tr("Insert Geometry Block (I)"),
+                     QStringLiteral("Draw"),
+                     QStringLiteral("draw"));
+    addDrawingAction(QStringLiteral("measure.distance"),
+                     tr("Measure Distance (DI)"),
+                     QStringLiteral("Tools"),
+                     QStringLiteral("tools"));
+    addDrawingAction(QStringLiteral("measure.area"),
+                     tr("Measure Polygon Area (AREA)"),
+                     QStringLiteral("Tools"),
+                     QStringLiteral("tools"));
+    commandAction(QStringView{u"measure.distance"})
+        ->setStatusTip(tr("Specify two points and press Enter. Julia reports distance and exact "
+                          "displacement without editing the drawing."));
+    commandAction(QStringView{u"measure.area"})
+        ->setStatusTip(tr("Specify a simple polygon in boundary order and press Enter. Julia "
+                          "reports exact area; self-intersecting boundaries are rejected."));
+    addDrawingAction(QStringLiteral("block.explode"),
+                     tr("Explode Geometry Block (BX)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.rename"),
+                     tr("Rename Geometry Block (BRENAME)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.delete"),
+                     tr("Remove Unused Block (BPURGE)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.rebase"),
+                     tr("Change Block Base Point (BBASE)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.add"),
+                     tr("Add Selected Objects to Block (BADD)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("block.remove"),
+                     tr("Detach Selected Block Member (BREMOVE)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("group.create"),
+                     tr("Group Selected Objects (GROUP)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("group.rename"),
+                     tr("Rename Group (GRENAME)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("group.ungroup"),
+                     tr("Ungroup Objects (UNGROUP)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("selection_set.create"),
+                     tr("Save Selection Set (SSAVE)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("selection_set.delete"),
+                     tr("Delete Selection Set (SDEL)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("selection_set.rename"),
+                     tr("Rename Selection Set (SRENAME)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("selection_set.apply"),
+                     tr("Apply Selection Set (SSET)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"block.add"})
+        ->setStatusTip(tr("Select geometry or unbound text, specify its source base point, then "
+                          "choose a shared block. Objects move into the definition and every "
+                          "instance updates. Undo restores independent objects."));
+    commandAction(QStringView{u"block.remove"})
+        ->setStatusTip(
+            tr("Select a displayed member of a reusable block and press Enter, then "
+               "choose its block. The member detaches at the selected instance; other "
+               "instances keep the remaining shared definition. Undo restores sharing."));
+    commandAction(QStringView{u"group.create"})
+        ->setStatusTip(tr("Select direct drafting objects in one view and press Enter to create a "
+                          "named non-electrical group. Grouping never changes topology."));
+    commandAction(QStringView{u"group.rename"})
+        ->setStatusTip(
+            tr("Press Enter to rename a group without changing its members or topology."));
+    commandAction(QStringView{u"group.ungroup"})
+        ->setStatusTip(tr("Press Enter and choose a named group to remove its grouping without "
+                          "deleting the member objects."));
+    commandAction(QStringView{u"selection_set.create"})
+        ->setStatusTip(tr("Save the current direct drafting selection under a reusable name."));
+    commandAction(QStringView{u"selection_set.delete"})
+        ->setStatusTip(tr("Remove a saved selection set; its member objects remain unchanged."));
+    commandAction(QStringView{u"selection_set.rename"})
+        ->setStatusTip(tr("Rename a saved selection set without changing its members."));
+    commandAction(QStringView{u"selection_set.apply"})
+        ->setStatusTip(tr("Recall a saved selection set into the current drawing selection."));
+    commandAction(QStringView{u"block.rebase"})
+        ->setStatusTip(
+            tr("Enter a new base point in definition coordinates, then choose a block. Existing "
+               "direct and nested instances stay fixed; Undo restores the old base."));
+    commandAction(QStringView{u"block.rename"})
+        ->setStatusTip(tr("Press Enter to rename a shared block definition without changing its "
+                          "instances or geometry."));
+    commandAction(QStringView{u"block.delete"})
+        ->setStatusTip(tr("Press Enter to choose an unused definition to remove. Referenced blocks "
+                          "cannot be removed; Undo restores the definition and members."));
+    commandAction(QStringView{u"block.create"})
+        ->setStatusTip(tr("Select geometry, specify a base point, press Enter and name the "
+                          "reusable block. Undo restores the independent members."));
+    commandAction(QStringView{u"block.insert"})
+        ->setStatusTip(
+            tr("Specify an insertion point, press Enter and choose a block from this document."));
+    commandAction(QStringView{u"block.explode"})
+        ->setStatusTip(tr("Select block instances and press Enter to make their geometry "
+                          "independent. Reusable definitions remain available."));
+    addDrawingAction(QStringLiteral("layer.create"),
+                     tr("New Layer (LAYERNEW)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    QAction* currentLayer = registerAction(
+        QStringLiteral("layer.current"), tr("Current Drawing Layer..."), QStringLiteral("Modify"));
+    currentLayer->setEnabled(false);
+    currentLayer->setStatusTip(
+        tr("Choose a visible layer for new drawing objects. Existing objects are unchanged; the "
+           "choice resets when opening a project."));
+    menu(QStringView{u"modify"})->addAction(currentLayer);
+    connect(currentLayer, &QAction::triggered, this, [this]() {
+        QJsonArray visibleLayers;
+        for (const auto& value : drawingLayers_) {
+            if (value.toObject().value(QStringLiteral("visible")).toBool()) {
+                visibleLayers.append(value);
+            }
+        }
+        const auto selection = promptDrawingLayerEdit(this,
+                                                      QStringView{u"layer.current"},
+                                                      visibleLayers,
+                                                      QStringView{currentDrawingLayerId_});
+        if (selection.has_value()) {
+            currentDrawingLayerId_ = selection->value(QStringLiteral("layer_id")).toString();
+        }
+    });
+    addDrawingAction(QStringLiteral("layer.update"),
+                     tr("Edit Layers (LA)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("layer.delete"),
+                     tr("Delete Empty Layer (LDEL)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"layer.delete"})
+        ->setStatusTip(tr("Press Enter to choose an empty layer to delete. The current layer "
+                          "cannot be deleted; Undo restores a deleted layer."));
+    addDrawingAction(QStringLiteral("modify.layer"),
+                     tr("Assign Layer (CHL)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.appearance"),
+                     tr("Appearance and Typography (CHPROP)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.link"),
+                     tr("Edit External Link (LINK)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.unlink"),
+                     tr("Remove External Link (UNLINK)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.link"})
+        ->setStatusTip(tr("Select one independent drafting object and press Enter to attach "
+                          "or edit its HTTPS reference. Links are never opened automatically."));
+    commandAction(QStringView{u"modify.unlink"})
+        ->setStatusTip(tr("Select one linked drafting object and press Enter to remove its "
+                          "external reference. Undo restores the link."));
+    addDrawingAction(QStringLiteral("cross_reference.update"),
+                     tr("Associative Annotation (XREF)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("cross_reference.detach"),
+                     tr("Detach Annotation Association"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.break_at_point"),
+                     tr("Split Line at Point (BREAKATPOINT)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.trim"),
+                     tr("Trim Line (TRIM)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.trim"})
+        ->setStatusTip(tr("Select two independent lines. Enter their exact intersection, then "
+                          "a point on the part to keep; press Enter. "
+                          "The other line is unchanged."));
+    addDrawingAction(QStringLiteral("modify.extend"),
+                     tr("Extend Line to Boundary (EXTEND)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.extend"})
+        ->setStatusTip(tr("Select two independent lines. Enter an exact point on the boundary "
+                          "beyond the source line, then a point inside the source; press Enter."));
+    addDrawingAction(QStringLiteral("modify.offset_through"),
+                     tr("Offset Line Through Point (OFFSET)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.offset_through"})
+        ->setStatusTip(tr("Select one independent line and enter an off-line point. A parallel "
+                          "line of equal length is created through that point."));
+    addDrawingAction(QStringLiteral("modify.reverse_path"),
+                     tr("Reverse Path Direction (REVERSE)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.reverse_path"})
+        ->setStatusTip(tr("Select drafting lines, polylines, or unbound routes and press Enter to "
+                          "reverse their direction. Electrical connectivity is unchanged."));
+    commandAction(QStringView{u"modify.break_at_point"})
+        ->setStatusTip(
+            tr("Select drafting lines, enter or snap one exact interior point, and press Enter. "
+               "Undo restores the original lines; electrical connections are unchanged."));
+    commandAction(QStringView{u"modify.appearance"})
+        ->setStatusTip(tr("Select drafting objects and press Enter to edit stroke properties, or "
+                          "select unbound labels to edit font family, size, bold, and italic. "
+                          "Unspecified properties are preserved."));
+    commandAction(QStringView{u"layer.create"})
+        ->setStatusTip(tr("Press Enter to create a named drawing layer."));
+    commandAction(QStringView{u"layer.update"})
+        ->setStatusTip(tr("Press Enter to rename a layer or change its visibility and printing "
+                          "flags. Undo restores the previous settings."));
+    commandAction(QStringView{u"modify.layer"})
+        ->setStatusTip(tr("Select drafting objects and press Enter to choose their layer. Hidden "
+                          "layers hide assigned objects without deleting them."));
+    addDrawingAction(QStringLiteral("modify.join_lines"),
+                     tr("Join Drafting Lines (J)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.join_lines"})
+        ->setStatusTip(tr("Select exactly connected drafting lines and press Enter to make one "
+                          "polyline. Gaps, branches, duplicate segments and incompatible styles "
+                          "are rejected; no electrical connectivity is inferred."));
+    addDrawingAction(QStringLiteral("modify.explode_paths"),
+                     tr("Explode Drafting Paths (X)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.explode_paths"})
+        ->setStatusTip(
+            tr("Select polylines or rectangles and press Enter to create independent lines. Blocks "
+               "and electrical objects are not supported; Undo restores the original paths."));
+    addDrawingAction(QStringLiteral("modify.text"),
+                     tr("Edit Text (ED)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.text"})
+        ->setStatusTip(
+            tr("Select drafting labels and press Enter to replace their text. Positions and "
+               "identities stay unchanged; engineering-bound labels cannot be edited here."));
+    addDrawingAction(QStringLiteral("modify.align_anchor_x"),
+                     tr("Align Anchors X (AX)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.align_anchor_y"),
+                     tr("Align Anchors Y (AY)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.distribute_anchor_x"),
+                     tr("Distribute Anchors X (DX)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.distribute_anchor_y"),
+                     tr("Distribute Anchors Y (DY)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    for (const QString& id :
+         {QStringLiteral("modify.align_anchor_x"), QStringLiteral("modify.align_anchor_y")}) {
+        commandAction(QStringView{id})
+            ->setStatusTip(
+                tr("Select at least two drafting objects; pick a target coordinate and press "
+                   "Enter. Aligns first defining points or text anchors, not bounding edges."));
     }
-    addDrawingAction(QStringLiteral("modify.rotate_quarter"), tr("Rotate 90 Degrees (R90)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.rotate_quarter"})->setStatusTip(
-        tr("Select drafting objects, then pick or enter the rotation pivot. Enter applies a positive 90-degree turn; text stays upright."));
-    addDrawingAction(QStringLiteral("modify.mirror_horizontal"), tr("Mirror Horizontal (MIH)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.mirror_vertical"), tr("Mirror Vertical (MIV)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.mirror_horizontal"})->setStatusTip(
-        tr("Select drafting objects, then pick or enter a point on the horizontal mirror line. Enter applies; text stays upright."));
-    commandAction(QStringView{u"modify.mirror_vertical"})->setStatusTip(
-        tr("Select drafting objects, then pick or enter a point on the vertical mirror line. Enter applies; text stays upright."));
-    addDrawingAction(QStringLiteral("modify.copy"), tr("Copy (CO)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    addDrawingAction(QStringLiteral("modify.scale"), tr("Scale Geometry (SC)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    commandAction(QStringView{u"modify.scale"})->setStatusTip(
-        tr("Select drafting geometry, pick a pivot, then type a positive scale factor; blank Enter opens the factor dialog."));
-    addDrawingAction(QStringLiteral("modify.erase"), tr("Erase (E)"), QStringLiteral("Modify"), QStringLiteral("modify"));
-    QAction* equipmentLibraryAction = registerAction(
-        QStringLiteral("electrical.equipment-library"),
-        tr("Equipment Library"),
-        QStringLiteral("Electrical"),
-        QKeySequence{QStringLiteral("Ctrl+Shift+L")}
-    );
+    for (const QString& id : {QStringLiteral("modify.distribute_anchor_x"),
+                              QStringLiteral("modify.distribute_anchor_y")}) {
+        commandAction(QStringView{id})
+            ->setStatusTip(
+                tr("Select at least three drafting objects and press Enter. Spaces anchors equally "
+                   "between fixed extremes; non-decimal spacing is rejected without rounding."));
+    }
+    addDrawingAction(QStringLiteral("modify.rotate_quarter"),
+                     tr("Rotate 90 Degrees (R90)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.rotate_quarter"})
+        ->setStatusTip(tr("Select drafting objects, then pick or enter the rotation pivot. Enter "
+                          "applies a positive 90-degree turn; text stays upright."));
+    addDrawingAction(QStringLiteral("modify.mirror_horizontal"),
+                     tr("Mirror Horizontal (MIH)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.mirror_vertical"),
+                     tr("Mirror Vertical (MIV)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.mirror_horizontal"})
+        ->setStatusTip(tr("Select drafting objects, then pick or enter a point on the horizontal "
+                          "mirror line. Enter applies; text stays upright."));
+    commandAction(QStringView{u"modify.mirror_vertical"})
+        ->setStatusTip(tr("Select drafting objects, then pick or enter a point on the vertical "
+                          "mirror line. Enter applies; text stays upright."));
+    addDrawingAction(QStringLiteral("modify.copy"),
+                     tr("Copy (CO)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    addDrawingAction(QStringLiteral("modify.scale"),
+                     tr("Scale Geometry (SC)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    commandAction(QStringView{u"modify.scale"})
+        ->setStatusTip(tr("Select drafting geometry, pick a pivot, then type a positive scale "
+                          "factor; blank Enter opens the factor dialog."));
+    addDrawingAction(QStringLiteral("modify.erase"),
+                     tr("Erase (E)"),
+                     QStringLiteral("Modify"),
+                     QStringLiteral("modify"));
+    QAction* equipmentLibraryAction = registerAction(QStringLiteral("electrical.equipment-library"),
+                                                     tr("Equipment Library"),
+                                                     QStringLiteral("Electrical"),
+                                                     QKeySequence{QStringLiteral("Ctrl+Shift+L")});
     equipmentLibraryAction->setCheckable(true);
     menu(QStringView{u"electrical"})->addAction(equipmentLibraryAction);
     addUnavailableAction(
         *menu(QStringView{u"studies"}),
-        tr("Only accepted studies appear after the Julia service and study UI packets.")
-    );
-    addUnavailableAction(
-        *menu(QStringView{u"results"}),
-        tr("Results and overlays are introduced by the study-results packet.")
-    );
+        tr("Only accepted studies appear after the Julia service and study UI packets."));
+    addUnavailableAction(*menu(QStringView{u"results"}),
+                         tr("Results and overlays are introduced by the study-results packet."));
     addUnavailableAction(
         *menu(QStringView{u"output"}),
-        tr("Native printing, vector PDF, and DXF are introduced by publication packets.")
-    );
-    QAction* aliasesAction = registerAction(QStringLiteral("tools.command-aliases"),
-        tr("Command Aliases..."), QStringLiteral("Tools"));
+        tr("Native printing, vector PDF, and DXF are introduced by publication packets."));
+    QAction* aliasesAction = registerAction(
+        QStringLiteral("tools.command-aliases"), tr("Command Aliases..."), QStringLiteral("Tools"));
     connect(aliasesAction, &QAction::triggered, this, &StudioMainWindow::showCommandAliases);
     menu(QStringView{u"tools"})->addAction(aliasesAction);
 
-    QAction* aboutAction = registerAction(
-        QStringLiteral("help.about"),
-        tr("About AIMORAStudio"),
-        QStringLiteral("Help"),
-        QKeySequence::HelpContents
-    );
+    QAction* aboutAction = registerAction(QStringLiteral("help.about"),
+                                          tr("About AIMORAStudio"),
+                                          QStringLiteral("Help"),
+                                          QKeySequence::HelpContents);
     connect(aboutAction, &QAction::triggered, this, &StudioMainWindow::showAboutDialog);
     menu(QStringView{u"help"})->addAction(aboutAction);
 }

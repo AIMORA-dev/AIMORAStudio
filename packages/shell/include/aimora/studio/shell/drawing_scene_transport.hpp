@@ -2,6 +2,7 @@
 #pragma once
 
 #include "aimora/studio/canvas/retained_scene.hpp"
+
 #include <QHash>
 #include <QJsonObject>
 #include <QStringList>
@@ -11,11 +12,13 @@ namespace aimora::studio::shell {
 struct DrawingSceneDecodeResult final {
     std::shared_ptr<const canvas::RetainedScene> scene;
     QHash<quint64, QString> ownerIds;
+    QHash<quint64, QString> memberIds;
     QStringList unsupportedOwnerIds;
     QString error;
 };
 
 [[nodiscard]] DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
-                                                          const QColor& foreground);
+                                                          const QColor& foreground,
+                                                          bool plotLineweightPreview = false);
 
 } // namespace aimora::studio::shell

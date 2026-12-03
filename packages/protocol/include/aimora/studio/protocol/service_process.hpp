@@ -16,6 +16,8 @@ class QTimer;
 
 namespace aimora::studio::protocol {
 
+// The analyzer loses default member initializers through std::optional.
+// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
 struct ServiceLaunchConfiguration final {
     QString program;
     QStringList programArguments;

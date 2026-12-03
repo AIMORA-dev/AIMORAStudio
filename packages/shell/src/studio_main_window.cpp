@@ -2,26 +2,35 @@
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
 #include "aimora/studio/protocol/service_client.hpp"
-#include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/shell/command_line_history.hpp"
-
-#include <QKeyEvent>
+#include "aimora/studio/shell/drafting_text_prompt.hpp"
+#include "aimora/studio/shell/drawing_appearance_dialog.hpp"
+#include "aimora/studio/shell/drawing_layer_dialog.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/studio_shell.hpp"
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QFont>
-#include <QJsonArray>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
+#include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QStatusBar>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace aimora::studio::shell {
@@ -46,18 +55,22 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
     configureWindow();
     createMenus();
     createPanels();
-    static_cast<void>(drawingWorkspace_->setCustomCommandAliases(workspaceSettings_.customCommandAliases()));
+    static_cast<void>(
+        drawingWorkspace_->setCustomCommandAliases(workspaceSettings_.customCommandAliases()));
     refreshDrawingAliasLabels();
     drawingWorkspace_->setCommandInputHandler([this](const QString& text) {
-        if (StudioDockWidget* commandDock = panel(QStringView{u"panel.command-line"}); commandDock != nullptr) {
+        if (StudioDockWidget* commandDock = panel(QStringView{u"panel.command-line"});
+            commandDock != nullptr) {
             commandDock->show();
             commandDock->raise();
         }
         commandLine_->setText(text);
         commandLine_->setFocus(Qt::ShortcutFocusReason);
     });
-    QAction* cancelAction = registerAction(QStringLiteral("edit.cancel"), tr("Cancel Command"),
-                                           QStringLiteral("Edit"), QKeySequence{Qt::Key_Escape});
+    QAction* cancelAction = registerAction(QStringLiteral("edit.cancel"),
+                                           tr("Cancel Command"),
+                                           QStringLiteral("Edit"),
+                                           QKeySequence{Qt::Key_Escape});
     connect(cancelAction, &QAction::triggered, this, [this]() {
         static_cast<void>(drawingWorkspace_->executeCommandText(QStringView{u"cancel"}));
         commandLine_->clear();
@@ -75,6 +88,20 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
             if (selectedIds.isEmpty()) {
                 schemaInspector_->clearInspection();
                 return;
+            }
+            if (quickEdit && selectedIds.size() == 1) {
+                const auto scene = drawingWorkspace_->sceneSurface()->scene();
+                if (scene != nullptr) {
+                    for (const auto& text : scene->texts()) {
+                        if (text.id == selectedIds.first()) {
+                            if (drawingWorkspace_->executeCommandText(u"ed")) {
+                                static_cast<void>(
+                                    drawingWorkspace_->executeCommandText(QStringView{}));
+                            }
+                            return;
+                        }
+                    }
+                }
             }
             if (!inspectionIdentityResolver_) {
                 return;
@@ -130,10 +157,35 @@ void StudioMainWindow::bindInspectionService(protocol::ServiceClient* client) {
 }
 
 void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
+    for (const auto& entry :
+         {qMakePair(QStringLiteral("file.new"), QStringLiteral("project.create")),
+          qMakePair(QStringLiteral("file.open"), QStringLiteral("project.reference"))}) {
+        if (QAction* action = commandAction(QStringView{entry.first}); action != nullptr) {
+            if (projectClient_ != nullptr) {
+                disconnect(projectClient_, nullptr, action, nullptr);
+            }
+            action->setEnabled(client != nullptr && client->isReady() &&
+                               client->capabilities().contains(entry.second));
+            if (client != nullptr) {
+                connect(client,
+                        &protocol::ServiceClient::stateChanged,
+                        action,
+                        [this, client, action, capability = entry.second](
+                            protocol::ServiceClient::State) {
+                            action->setEnabled(projectClient_ == client && client->isReady() &&
+                                               client->capabilities().contains(capability));
+                        });
+            }
+        }
+    }
     disconnect(projectResponseConnection_);
     disconnect(projectStateConnection_);
     disconnect(projectDestroyedConnection_);
-    projectClient_ = client;
+    if (client == nullptr) {
+        projectClient_ = nullptr;
+    } else {
+        projectClient_ = client;
+    }
     pendingProjectOpen_.clear();
     pendingProjectSave_.clear();
     if (QAction* save = commandAction(QStringView{u"file.save"}); save != nullptr) {
@@ -143,28 +195,40 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
         bindSemanticEditService(nullptr, {}, {});
         return;
     }
-    projectStateConnection_ = connect(client, &protocol::ServiceClient::stateChanged, this,
-        [this](protocol::ServiceClient::State state) {
-            if (state == protocol::ServiceClient::State::Failed ||
-                state == protocol::ServiceClient::State::Disconnected ||
-                state == protocol::ServiceClient::State::Closing) {
-                handleProjectServiceUnavailable();
-            }
-        });
-    projectDestroyedConnection_ = connect(client, &QObject::destroyed, this,
-        [this]() { handleProjectServiceUnavailable(); });
+    projectStateConnection_ =
+        connect(client,
+                &protocol::ServiceClient::stateChanged,
+                this,
+                [this](protocol::ServiceClient::State state) {
+                    if (state == protocol::ServiceClient::State::Failed ||
+                        state == protocol::ServiceClient::State::Disconnected ||
+                        state == protocol::ServiceClient::State::Closing) {
+                        handleProjectServiceUnavailable();
+                    }
+                });
+    projectDestroyedConnection_ =
+        connect(client, &QObject::destroyed, this, [this]() { handleProjectServiceUnavailable(); });
     projectResponseConnection_ = connect(
-        client, &protocol::ServiceClient::responseReceived, this,
-        [this, client](const QString& requestId, bool ok, const QJsonObject& result,
-                       const QString&, const QString& errorMessage) {
+        client,
+        &protocol::ServiceClient::responseReceived,
+        this,
+        [this, client](const QString& requestId,
+                       bool ok,
+                       const QJsonObject& result,
+                       const QString&,
+                       const QString& errorMessage) {
             if (!pendingProjectSave_.isEmpty() && requestId == pendingProjectSave_) {
                 pendingProjectSave_.clear();
                 if (ok && result.value(QStringLiteral("saved")).toBool() &&
                     result.value(QStringLiteral("revision")).toString() == semanticRevision_) {
                     setWindowModified(false);
                 } else {
-                    QMessageBox::warning(this, tr("Save Project"), errorMessage.isEmpty() ?
-                        tr("The service did not confirm saving the current revision.") : errorMessage);
+                    QMessageBox::warning(
+                        this,
+                        tr("Save Project"),
+                        errorMessage.isEmpty()
+                            ? tr("The service did not confirm saving the current revision.")
+                            : errorMessage);
                 }
                 return;
             }
@@ -180,7 +244,9 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             const QString revision = result.value(QStringLiteral("revision")).toString();
             if (projectId.isEmpty() || revision.isEmpty() ||
                 result.value(QStringLiteral("drawing_view_id")).toString().isEmpty()) {
-                QMessageBox::warning(this, tr("Open Project"), tr("The service returned an incomplete drawing session."));
+                QMessageBox::warning(this,
+                                     tr("Open Project"),
+                                     tr("The service returned an incomplete drawing session."));
                 return;
             }
             if (!applyDrawingScene(result.value(QStringLiteral("drawing_scene")).toObject())) {
@@ -188,31 +254,80 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             }
             bindInspectionService(client);
             bindSemanticEditService(client, projectId, revision);
+            drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
+            setProperty("aimoraDrawingBlocks",
+                        result.value(QStringLiteral("drawing_blocks")).toArray().toVariantList());
+            setProperty("aimoraDrawingLinks",
+                        result.value(QStringLiteral("drawing_links")).toArray().toVariantList());
+            setProperty("aimoraDrawingGroups",
+                        result.value(QStringLiteral("drawing_groups")).toArray().toVariantList());
+            setProperty(
+                "aimoraDrawingSelectionSets",
+                result.value(QStringLiteral("drawing_selection_sets")).toArray().toVariantList());
+            commandAction(QStringView{u"layer.current"})->setEnabled(!drawingLayers_.isEmpty());
             const QJsonArray operations = result.value(QStringLiteral("edit_operations")).toArray();
             for (const QString& id : {QStringLiteral("edit.undo"), QStringLiteral("edit.redo")}) {
                 if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
-                    const QString availability = id == QStringLiteral("edit.undo") ?
-                        QStringLiteral("can_undo") : QStringLiteral("can_redo");
-                    action->setEnabled(operations.contains(id) && result.value(availability).toBool());
+                    const QString availability = id == QStringLiteral("edit.undo")
+                                                     ? QStringLiteral("can_undo")
+                                                     : QStringLiteral("can_redo");
+                    action->setEnabled(operations.contains(id) &&
+                                       result.value(availability).toBool());
                 }
             }
-            for (const QString& id : {QStringLiteral("draw.line"), QStringLiteral("draw.polyline"),
+            for (const QString& id : {QStringLiteral("draw.line"),
+                                      QStringLiteral("draw.polyline"),
+                                      QStringLiteral("clipboard.copy"),
+                                      QStringLiteral("clipboard.cut"),
+                                      QStringLiteral("clipboard.paste"),
+                                      QStringLiteral("block.create"),
+                                      QStringLiteral("block.insert"),
+                                      QStringLiteral("block.explode"),
+                                      QStringLiteral("block.rename"),
+                                      QStringLiteral("block.delete"),
+                                      QStringLiteral("block.rebase"),
+                                      QStringLiteral("block.add"),
+                                      QStringLiteral("measure.distance"),
+                                      QStringLiteral("measure.area"),
                                       QStringLiteral("draw.rectangle"),
                                       QStringLiteral("draw.text"),
                                       QStringLiteral("draw.circle"),
                                       QStringLiteral("draw.arc"),
                                       QStringLiteral("draw.ellipse"),
+                                      QStringLiteral("draw.dimension"),
+                                      QStringLiteral("draw.radius_dimension"),
+                                      QStringLiteral("draw.diameter_dimension"),
+                                      QStringLiteral("draw.angle_dimension"),
+                                      QStringLiteral("draw.hatch"),
+                                      QStringLiteral("draw.table"),
+                                      QStringLiteral("draw.leader"),
                                       QStringLiteral("modify.mirror_horizontal"),
                                       QStringLiteral("modify.mirror_vertical"),
+                                      QStringLiteral("modify.rotate"),
                                       QStringLiteral("modify.rotate_quarter"),
                                       QStringLiteral("modify.text"),
                                       QStringLiteral("modify.explode_paths"),
                                       QStringLiteral("modify.join_lines"),
-                                      QStringLiteral("modify.align_anchor_x"), QStringLiteral("modify.align_anchor_y"),
-                                      QStringLiteral("modify.distribute_anchor_x"), QStringLiteral("modify.distribute_anchor_y"),
+                                      QStringLiteral("layer.create"),
+                                      QStringLiteral("layer.update"),
+                                      QStringLiteral("layer.delete"),
+                                      QStringLiteral("modify.layer"),
+                                      QStringLiteral("modify.appearance"),
+                                      QStringLiteral("modify.link"),
+                                      QStringLiteral("modify.unlink"),
+                                      QStringLiteral("modify.break_at_point"),
+                                      QStringLiteral("modify.trim"),
+                                      QStringLiteral("modify.extend"),
+                                      QStringLiteral("modify.offset_through"),
+                                      QStringLiteral("modify.reverse_path"),
+                                      QStringLiteral("modify.align_anchor_x"),
+                                      QStringLiteral("modify.align_anchor_y"),
+                                      QStringLiteral("modify.distribute_anchor_x"),
+                                      QStringLiteral("modify.distribute_anchor_y"),
                                       QStringLiteral("modify.copy"),
                                       QStringLiteral("modify.scale"),
-                                      QStringLiteral("modify.move"), QStringLiteral("modify.erase")}) {
+                                      QStringLiteral("modify.move"),
+                                      QStringLiteral("modify.erase")}) {
                 if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
                     action->setEnabled(operations.contains(id));
                 }
@@ -220,10 +335,11 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             setWindowModified(result.value(QStringLiteral("modified")).toBool());
             if (QAction* save = commandAction(QStringView{u"file.save"}); save != nullptr) {
                 save->setEnabled(result.value(QStringLiteral("can_save")).toBool() &&
-                    client->capabilities().contains(QStringLiteral("project.save")));
+                                 client->capabilities().contains(QStringLiteral("project.save")));
             }
-            setWindowTitle(tr("%1[*] - %2").arg(result.value(QStringLiteral("display_name")).toString(),
-                                            core::ApplicationInfo::productName()));
+            setWindowTitle(tr("%1[*] - %2")
+                               .arg(result.value(QStringLiteral("display_name")).toString(),
+                                    core::ApplicationInfo::productName()));
         });
 }
 
@@ -235,7 +351,8 @@ void StudioMainWindow::handleProjectServiceUnavailable() {
     bindInspectionService(nullptr);
     bindProjectService(nullptr);
     if (interrupted && commandLine_ != nullptr) {
-        const QString explanation = tr("Service connection lost. The pending operation's outcome is unknown; the last displayed scene is retained.");
+        const QString explanation = tr("Service connection lost. The pending operation's outcome "
+                                       "is unknown; the last displayed scene is retained.");
         commandLine_->setProperty("aimoraInputRejected", true);
         commandLine_->setPlaceholderText(explanation);
         commandLine_->setAccessibleDescription(explanation);
@@ -249,12 +366,14 @@ void StudioMainWindow::handleProjectServiceUnavailable() {
 
 bool StudioMainWindow::openDrawingProject(const QString& path) {
     if (isWindowModified()) {
-        QMessageBox::warning(this, tr("Unsaved Drawing"), tr("Save the current drawing before opening another project."));
+        QMessageBox::warning(this,
+                             tr("Unsaved Drawing"),
+                             tr("Save the current drawing before opening another project."));
         return false;
     }
-    if (projectClient_ == nullptr || !projectClient_->isReady() ||
-        !pendingProjectOpen_.isEmpty() || !pendingProjectSave_.isEmpty() ||
-        !pendingSemanticRequests_.isEmpty() || path.trimmed().isEmpty()) {
+    if (projectClient_ == nullptr || !projectClient_->isReady() || !pendingProjectOpen_.isEmpty() ||
+        !pendingProjectSave_.isEmpty() || !pendingSemanticRequests_.isEmpty() ||
+        path.trimmed().isEmpty()) {
         return false;
     }
     pendingProjectOpen_ = projectClient_->sendRequest(
@@ -270,24 +389,29 @@ bool StudioMainWindow::saveDrawingProject() {
         !projectClient_->capabilities().contains(QStringLiteral("project.save"))) {
         return false;
     }
-    pendingProjectSave_ = projectClient_->sendRequest(protocol::generated::Method::ProjectSave,
-        {{QStringLiteral("project_id"), semanticProjectId_},
-         {QStringLiteral("base_revision"), semanticRevision_}});
+    pendingProjectSave_ =
+        projectClient_->sendRequest(protocol::generated::Method::ProjectSave,
+                                    {{QStringLiteral("project_id"), semanticProjectId_},
+                                     {QStringLiteral("base_revision"), semanticRevision_}});
     return !pendingProjectSave_.isEmpty();
 }
 
 bool StudioMainWindow::createDrawingProject(const QString& path, const QString& name) {
     if (isWindowModified()) {
-        QMessageBox::warning(this, tr("Unsaved Drawing"), tr("Save the current drawing before creating another project."));
+        QMessageBox::warning(this,
+                             tr("Unsaved Drawing"),
+                             tr("Save the current drawing before creating another project."));
         return false;
     }
     if (projectClient_ == nullptr || !projectClient_->isReady() ||
         !projectClient_->capabilities().contains(QStringLiteral("project.create")) ||
         !pendingProjectOpen_.isEmpty() || !pendingProjectSave_.isEmpty() ||
-        !pendingSemanticRequests_.isEmpty() || path.trimmed().isEmpty() || name.trimmed().isEmpty()) {
+        !pendingSemanticRequests_.isEmpty() || path.trimmed().isEmpty() ||
+        name.trimmed().isEmpty()) {
         return false;
     }
-    pendingProjectOpen_ = projectClient_->sendRequest(protocol::generated::Method::ProjectCreate,
+    pendingProjectOpen_ = projectClient_->sendRequest(
+        protocol::generated::Method::ProjectCreate,
         {{QStringLiteral("path"), path}, {QStringLiteral("name"), name}});
     return !pendingProjectOpen_.isEmpty();
 }
@@ -302,24 +426,52 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     semanticProjectId_ = std::move(projectId);
     semanticRevision_ = std::move(baseRevision);
     pendingSemanticRequests_.clear();
-    for (const QString& id : {QStringLiteral("draw.line"), QStringLiteral("draw.polyline"),
+    drawingLayers_ = {};
+    currentDrawingLayerId_.clear();
+    commandAction(QStringView{u"layer.current"})->setEnabled(false);
+    for (const QString& id : {QStringLiteral("draw.line"),
+                              QStringLiteral("draw.polyline"),
                               QStringLiteral("draw.rectangle"),
                               QStringLiteral("draw.text"),
                               QStringLiteral("draw.circle"),
                               QStringLiteral("draw.arc"),
                               QStringLiteral("draw.ellipse"),
+                              QStringLiteral("draw.dimension"),
+                              QStringLiteral("draw.radius_dimension"),
+                              QStringLiteral("draw.diameter_dimension"),
+                              QStringLiteral("draw.angle_dimension"),
+                              QStringLiteral("draw.hatch"),
+                              QStringLiteral("draw.table"),
+                              QStringLiteral("draw.leader"),
                               QStringLiteral("modify.mirror_horizontal"),
                               QStringLiteral("modify.mirror_vertical"),
+                              QStringLiteral("modify.rotate"),
                               QStringLiteral("modify.rotate_quarter"),
                               QStringLiteral("modify.text"),
                               QStringLiteral("modify.explode_paths"),
                               QStringLiteral("modify.join_lines"),
-                              QStringLiteral("modify.align_anchor_x"), QStringLiteral("modify.align_anchor_y"),
-                              QStringLiteral("modify.distribute_anchor_x"), QStringLiteral("modify.distribute_anchor_y"),
-                              QStringLiteral("edit.undo"), QStringLiteral("edit.redo"),
+                              QStringLiteral("layer.create"),
+                              QStringLiteral("layer.update"),
+                              QStringLiteral("layer.delete"),
+                              QStringLiteral("modify.layer"),
+                              QStringLiteral("modify.appearance"),
+                              QStringLiteral("modify.link"),
+                              QStringLiteral("modify.unlink"),
+                              QStringLiteral("modify.break_at_point"),
+                              QStringLiteral("modify.trim"),
+                              QStringLiteral("modify.extend"),
+                              QStringLiteral("modify.offset_through"),
+                              QStringLiteral("modify.reverse_path"),
+                              QStringLiteral("modify.align_anchor_x"),
+                              QStringLiteral("modify.align_anchor_y"),
+                              QStringLiteral("modify.distribute_anchor_x"),
+                              QStringLiteral("modify.distribute_anchor_y"),
+                              QStringLiteral("edit.undo"),
+                              QStringLiteral("edit.redo"),
                               QStringLiteral("modify.copy"),
                               QStringLiteral("modify.scale"),
-                              QStringLiteral("modify.move"), QStringLiteral("modify.erase")}) {
+                              QStringLiteral("modify.move"),
+                              QStringLiteral("modify.erase")}) {
         if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
             action->setEnabled(false);
         }
@@ -350,31 +502,87 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
             if (!pendingSemanticRequests_.remove(requestId)) {
                 return;
             }
-            const bool accepted = ok &&
-                result.value(QStringLiteral("status")).toString() == QStringLiteral("accepted");
+            const bool accepted = ok && result.value(QStringLiteral("status")).toString() ==
+                                            QStringLiteral("accepted");
             drawingWorkspace_->resolveCanonicalEdit(accepted);
             if (accepted) {
-                for (const QString& id : {QStringLiteral("edit.undo"), QStringLiteral("edit.redo")}) {
+                if (result.contains(QStringLiteral("drawing_blocks"))) {
+                    setProperty(
+                        "aimoraDrawingBlocks",
+                        result.value(QStringLiteral("drawing_blocks")).toArray().toVariantList());
+                }
+                if (result.contains(QStringLiteral("drawing_links"))) {
+                    setProperty(
+                        "aimoraDrawingLinks",
+                        result.value(QStringLiteral("drawing_links")).toArray().toVariantList());
+                }
+                if (result.contains(QStringLiteral("drawing_groups"))) {
+                    setProperty(
+                        "aimoraDrawingGroups",
+                        result.value(QStringLiteral("drawing_groups")).toArray().toVariantList());
+                }
+                if (result.contains(QStringLiteral("drawing_selection_sets"))) {
+                    setProperty("aimoraDrawingSelectionSets",
+                                result.value(QStringLiteral("drawing_selection_sets"))
+                                    .toArray()
+                                    .toVariantList());
+                }
+                if (result.contains(QStringLiteral("clipboard_json"))) {
+                    const QJsonValue payload = result.value(QStringLiteral("clipboard_json"));
+                    const QByteArray bytes = payload.toString().toUtf8();
+                    if (payload.isString() && !bytes.isEmpty() && bytes.size() <= 1'048'576) {
+                        auto mime = std::make_unique<QMimeData>();
+                        mime->setData(QStringLiteral("application/vnd.aimora.drafting+json"),
+                                      bytes);
+                        QApplication::clipboard()->setMimeData(mime.release());
+                    } else {
+                        QMessageBox::warning(
+                            this,
+                            tr("Drawing Clipboard"),
+                            tr("The returned clipboard data is invalid. The system clipboard was "
+                               "not changed. Undo restores a cut."));
+                    }
+                }
+                for (const QString& id :
+                     {QStringLiteral("edit.undo"), QStringLiteral("edit.redo")}) {
                     if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
-                        action->setEnabled(result.value(id == QStringLiteral("edit.undo") ?
-                            QStringLiteral("can_undo") : QStringLiteral("can_redo")).toBool());
+                        action->setEnabled(result
+                                               .value(id == QStringLiteral("edit.undo")
+                                                          ? QStringLiteral("can_undo")
+                                                          : QStringLiteral("can_redo"))
+                                               .toBool());
                     }
                 }
                 if (commandLine_ != nullptr) {
                     commandLine_->setProperty("aimoraInputRejected", false);
                     commandLine_->setPlaceholderText(tr("Command or coordinates"));
+                    commandLine_->setAccessibleDescription(
+                        tr("Enter a drafting command or coordinate input."));
                 }
                 const QString revision = result.value(QStringLiteral("revision")).toString();
                 if (!revision.isEmpty()) {
                     semanticRevision_ = revision;
                     setWindowModified(result.value(QStringLiteral("modified")).toBool(true));
+                    if (result.contains(QStringLiteral("drawing_layers"))) {
+                        drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
+                    }
                 }
                 if (result.contains(QStringLiteral("drawing_scene"))) {
-                    static_cast<void>(applyDrawingScene(result.value(QStringLiteral("drawing_scene")).toObject()));
+                    static_cast<void>(applyDrawingScene(
+                        result.value(QStringLiteral("drawing_scene")).toObject()));
+                }
+                if (result.value(QStringLiteral("measurement_text")).isString()) {
+                    const QString measurement =
+                        result.value(QStringLiteral("measurement_text")).toString();
+                    if (measurement.size() <= 16384) {
+                        QMessageBox::information(this, tr("Drawing Measurement"), measurement);
+                    }
                 }
             } else if (commandLine_ != nullptr) {
-                const QString explanation = errorMessage.isEmpty() ?
-                    tr("The edit was rejected. The gesture is retained; correct it or press Esc to cancel.") : errorMessage;
+                const QString explanation = errorMessage.isEmpty()
+                                                ? tr("The edit was rejected. The gesture is "
+                                                     "retained; correct it or press Esc to cancel.")
+                                                : errorMessage;
                 commandLine_->setProperty("aimoraInputRejected", true);
                 commandLine_->setPlaceholderText(explanation);
                 commandLine_->setAccessibleDescription(explanation);
@@ -393,24 +601,98 @@ QString StudioMainWindow::semanticRevision() const {
 }
 
 bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
-    auto decoded = decodeDrawingScene(payload, themeController_.tokens().textPrimary);
+    auto decoded =
+        decodeDrawingScene(payload, themeController_.tokens().textPrimary, plotLineweightPreview_);
     if (!decoded.scene) {
         QMessageBox::warning(this, tr("Drawing Display"), decoded.error);
         return false;
     }
     drawingWorkspace_->setScene(std::move(decoded.scene));
+    activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setSemanticItemIds(std::move(decoded.ownerIds));
-    if (!decoded.unsupportedOwnerIds.isEmpty()) {
-        QMessageBox::warning(this, tr("Drawing Display"),
-            tr("%1 drawing objects are not yet supported by this display path.")
-                .arg(decoded.unsupportedOwnerIds.size()));
+    drawingWorkspace_->setSemanticMemberIds(std::move(decoded.memberIds));
+    const QString previousDisplayWarning = property("aimoraDrawingDisplayWarning").toString();
+    QStringList unsupportedOwners;
+    for (const auto& owner : decoded.unsupportedOwnerIds) {
+        unsupportedOwners.append(owner);
+    }
+    setProperty("aimoraUnsupportedDrawingOwners", unsupportedOwners);
+    if (!unsupportedOwners.isEmpty()) {
+        statusBar()->showMessage(tr("Limited drawing display: %1 unsupported objects (%2). "
+                                    "Canonical objects are preserved.")
+                                     .arg(unsupportedOwners.size())
+                                     .arg(unsupportedOwners.mid(0, 8).join(QStringLiteral(", "))));
+    }
+    if (!unsupportedOwners.isEmpty()) {
+        setProperty("aimoraDrawingDisplayWarning", statusBar()->currentMessage());
+    } else {
+        setProperty("aimoraDrawingDisplayWarning", QString{});
+        if (!previousDisplayWarning.isEmpty() &&
+            statusBar()->currentMessage() == previousDisplayWarning) {
+            statusBar()->clearMessage();
+        }
     }
     return true;
 }
 
+void StudioMainWindow::setPlotLineweightPreview(const bool enabled) {
+    if (plotLineweightPreview_ == enabled) {
+        return;
+    }
+    plotLineweightPreview_ = enabled;
+    if (activeDrawingScenePayload_.isEmpty()) {
+        return;
+    }
+    auto decoded = decodeDrawingScene(
+        activeDrawingScenePayload_, themeController_.tokens().textPrimary, plotLineweightPreview_);
+    if (!decoded.scene) {
+        plotLineweightPreview_ = !enabled;
+        if (auto* previewAction = findChild<QAction*>(QStringLiteral("view.plot-lineweights"));
+            previewAction != nullptr) {
+            const bool signalsWereBlocked = previewAction->blockSignals(true);
+            previewAction->setChecked(plotLineweightPreview_);
+            previewAction->blockSignals(signalsWereBlocked);
+        }
+        return;
+    }
+    drawingWorkspace_->setPresentationScene(std::move(decoded.scene));
+}
+
 bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest& request) {
-    if (!pendingProjectOpen_.isEmpty() || !pendingProjectSave_.isEmpty() || !pendingSemanticRequests_.isEmpty() ||
-        semanticEditClient_ == nullptr || !semanticEditClient_->isReady() ||
+    if (request.commandId == QStringLiteral("selection_set.apply")) {
+        QStringList names;
+        const auto sets =
+            QJsonArray::fromVariantList(property("aimoraDrawingSelectionSets").toList());
+        for (const auto& value : sets) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty() || drawingWorkspace_ == nullptr) {
+            QMessageBox::information(
+                this, tr("Apply Selection Set"), tr("This view has no saved selection sets."));
+            return false;
+        }
+        bool accepted = false;
+        const QString name = QInputDialog::getItem(
+            this, tr("Apply Selection Set"), tr("Selection set:"), names, 0, false, &accepted);
+        if (!accepted) {
+            return false;
+        }
+        for (const auto& value : sets) {
+            const QJsonObject row = value.toObject();
+            if (row.value(QStringLiteral("name")).toString() != name) {
+                continue;
+            }
+            QStringList memberIds;
+            for (const auto& member : row.value(QStringLiteral("member_ids")).toArray()) {
+                memberIds.append(member.toString());
+            }
+            return drawingWorkspace_->replaceSelectionForSemanticIds(memberIds);
+        }
+        return false;
+    }
+    if (!pendingProjectOpen_.isEmpty() || !pendingProjectSave_.isEmpty() ||
+        !pendingSemanticRequests_.isEmpty() || semanticEditClient_ == nullptr ||
+        !semanticEditClient_->isReady() ||
         !semanticEditClient_->capabilities().contains(QStringLiteral("semantic.transaction")) ||
         semanticProjectId_.trimmed().isEmpty() || semanticRevision_.trimmed().isEmpty() ||
         (request.semanticIds.isEmpty() && request.commandId != QStringLiteral("layout.initial") &&
@@ -421,8 +703,31 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
          request.commandId != QStringLiteral("draw.circle") &&
          request.commandId != QStringLiteral("draw.arc") &&
          request.commandId != QStringLiteral("draw.ellipse") &&
+         request.commandId != QStringLiteral("draw.dimension") &&
+         request.commandId != QStringLiteral("draw.radius_dimension") &&
+         request.commandId != QStringLiteral("draw.diameter_dimension") &&
+         request.commandId != QStringLiteral("draw.angle_dimension") &&
+         request.commandId != QStringLiteral("draw.hatch") &&
+         request.commandId != QStringLiteral("draw.table") &&
+         request.commandId != QStringLiteral("draw.leader") &&
          request.commandId != QStringLiteral("edit.undo") &&
          request.commandId != QStringLiteral("edit.redo") &&
+         request.commandId != QStringLiteral("layer.create") &&
+         request.commandId != QStringLiteral("layer.update") &&
+         request.commandId != QStringLiteral("layer.delete") &&
+         request.commandId != QStringLiteral("clipboard.paste") &&
+         request.commandId != QStringLiteral("block.insert") &&
+         request.commandId != QStringLiteral("block.rename") &&
+         request.commandId != QStringLiteral("block.delete") &&
+         request.commandId != QStringLiteral("block.rebase") &&
+         request.commandId != QStringLiteral("block.remove") &&
+         request.commandId != QStringLiteral("group.ungroup") &&
+         request.commandId != QStringLiteral("group.rename") &&
+         request.commandId != QStringLiteral("selection_set.delete") &&
+         request.commandId != QStringLiteral("selection_set.rename") &&
+         request.commandId != QStringLiteral("selection_set.apply") &&
+         request.commandId != QStringLiteral("measure.distance") &&
+         request.commandId != QStringLiteral("measure.area") &&
          request.commandId != QStringLiteral("draw.text"))) {
         return false;
     }
@@ -431,6 +736,25 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         operation = QStringLiteral("conductor.connect");
     }
     static const QSet<QString> supportedOperations{
+        QStringLiteral("measure.distance"),
+        QStringLiteral("measure.area"),
+        QStringLiteral("block.create"),
+        QStringLiteral("block.insert"),
+        QStringLiteral("block.explode"),
+        QStringLiteral("block.rename"),
+        QStringLiteral("block.delete"),
+        QStringLiteral("block.rebase"),
+        QStringLiteral("block.add"),
+        QStringLiteral("block.remove"),
+        QStringLiteral("group.create"),
+        QStringLiteral("group.rename"),
+        QStringLiteral("group.ungroup"),
+        QStringLiteral("selection_set.create"),
+        QStringLiteral("selection_set.delete"),
+        QStringLiteral("selection_set.rename"),
+        QStringLiteral("clipboard.copy"),
+        QStringLiteral("clipboard.cut"),
+        QStringLiteral("clipboard.paste"),
         QStringLiteral("equipment.place"),
         QStringLiteral("conductor.connect"),
         QStringLiteral("junction.update"),
@@ -450,15 +774,38 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("draw.circle"),
         QStringLiteral("draw.arc"),
         QStringLiteral("draw.ellipse"),
+        QStringLiteral("draw.dimension"),
+        QStringLiteral("draw.radius_dimension"),
+        QStringLiteral("draw.diameter_dimension"),
+        QStringLiteral("draw.angle_dimension"),
+        QStringLiteral("draw.hatch"),
+        QStringLiteral("draw.table"),
+        QStringLiteral("draw.leader"),
         QStringLiteral("modify.mirror_horizontal"),
         QStringLiteral("modify.mirror_vertical"),
+        QStringLiteral("modify.rotate"),
         QStringLiteral("modify.rotate_quarter"),
         QStringLiteral("modify.text"),
         QStringLiteral("modify.explode_paths"),
         QStringLiteral("modify.join_lines"),
-        QStringLiteral("modify.align_anchor_x"), QStringLiteral("modify.align_anchor_y"),
-        QStringLiteral("modify.distribute_anchor_x"), QStringLiteral("modify.distribute_anchor_y"),
-        QStringLiteral("edit.undo"), QStringLiteral("edit.redo"),
+        QStringLiteral("layer.create"),
+        QStringLiteral("layer.update"),
+        QStringLiteral("layer.delete"),
+        QStringLiteral("modify.layer"),
+        QStringLiteral("modify.appearance"),
+        QStringLiteral("modify.link"),
+        QStringLiteral("modify.unlink"),
+        QStringLiteral("modify.break_at_point"),
+        QStringLiteral("modify.trim"),
+        QStringLiteral("modify.extend"),
+        QStringLiteral("modify.offset_through"),
+        QStringLiteral("modify.reverse_path"),
+        QStringLiteral("modify.align_anchor_x"),
+        QStringLiteral("modify.align_anchor_y"),
+        QStringLiteral("modify.distribute_anchor_x"),
+        QStringLiteral("modify.distribute_anchor_y"),
+        QStringLiteral("edit.undo"),
+        QStringLiteral("edit.redo"),
         QStringLiteral("modify.move"),
         QStringLiteral("modify.copy"),
         QStringLiteral("modify.scale"),
@@ -476,31 +823,443 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         points.append(QJsonArray{point.x(), point.y()});
     }
     QJsonObject attributes = request.attributes;
-    if (operation == QStringLiteral("modify.scale") && !attributes.contains(QStringLiteral("factor"))) {
+    if (operation == QStringLiteral("modify.link") ||
+        operation == QStringLiteral("modify.unlink")) {
+        if (semanticIds.size() != 1) {
+            return false;
+        }
+        if (operation == QStringLiteral("modify.link") &&
+            !attributes.contains(QStringLiteral("target"))) {
+            QString currentTarget;
+            const auto links = QJsonArray::fromVariantList(property("aimoraDrawingLinks").toList());
+            for (const auto& value : links) {
+                const QJsonObject link = value.toObject();
+                if (link.value(QStringLiteral("owner_id")) == semanticIds.first()) {
+                    currentTarget = link.value(QStringLiteral("target")).toString();
+                    break;
+                }
+            }
+            const QRegularExpression validTarget{
+                QStringLiteral("^https://[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]"
+                               "(?::[0-9]{1,5})?(?:[/#?][^\\s\\p{Cc}]*)?$")};
+            QString proposed = currentTarget;
+            for (;;) {
+                bool accepted = false;
+                proposed = QInputDialog::getText(this,
+                                                 tr("External Drawing Link"),
+                                                 tr("HTTPS target:"),
+                                                 QLineEdit::Normal,
+                                                 proposed,
+                                                 &accepted);
+                if (!accepted) {
+                    return false;
+                }
+                if (proposed.toUtf8().size() <= 2048 && validTarget.match(proposed).hasMatch()) {
+                    break;
+                }
+                statusBar()->showMessage(tr("Enter a valid HTTPS target without credentials."));
+            }
+            attributes.insert(QStringLiteral("target"), proposed);
+        }
+    }
+    if (operation == QStringLiteral("block.rename") ||
+        operation == QStringLiteral("block.delete") ||
+        operation == QStringLiteral("block.rebase") ||
+        operation == QStringLiteral("block.remove")) {
+        QStringList names;
+        const auto blocks = QJsonArray::fromVariantList(property("aimoraDrawingBlocks").toList());
+        for (const auto& value : blocks) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty()) {
+            QMessageBox::information(
+                this, tr("Manage Geometry Blocks"), tr("This document has no block definitions."));
+            return false;
+        }
         bool accepted = false;
-        const QString factor = QInputDialog::getText(this, tr("Scale Drafting Geometry"),
-            tr("Positive scale factor (geometry only; text and blocks are not supported):"),
-            QLineEdit::Normal, QStringLiteral("1"), &accepted);
+        const QString name = QInputDialog::getItem(
+            this,
+            tr("Manage Geometry Blocks"),
+            operation == QStringLiteral("block.delete")
+                ? tr("Unused block to remove (Undo restores it):")
+            : operation == QStringLiteral("block.remove")
+                ? tr("Block whose selected member will be detached:")
+            : operation == QStringLiteral("block.rebase")
+                ? tr("Block whose insertion base will change (existing geometry stays fixed):")
+                : tr("Block to rename:"),
+            names,
+            0,
+            false,
+            &accepted);
+        if (!accepted) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("block_name"), name);
+        if (operation == QStringLiteral("block.rename")) {
+            const QString replacement = QInputDialog::getText(this,
+                                                              tr("Rename Geometry Block"),
+                                                              tr("New unique name:"),
+                                                              QLineEdit::Normal,
+                                                              name,
+                                                              &accepted);
+            if (!accepted || replacement.trimmed().isEmpty()) {
+                return false;
+            }
+            attributes.insert(QStringLiteral("new_name"), replacement.trimmed());
+        }
+    }
+    if (operation == QStringLiteral("group.ungroup")) {
+        QStringList names;
+        const auto groups = QJsonArray::fromVariantList(property("aimoraDrawingGroups").toList());
+        for (const auto& value : groups) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty()) {
+            QMessageBox::information(this, tr("Ungroup Objects"), tr("This view has no groups."));
+            return false;
+        }
+        bool accepted = false;
+        const QString name = QInputDialog::getItem(
+            this, tr("Ungroup Objects"), tr("Group to remove:"), names, 0, false, &accepted);
+        if (!accepted) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("group_name"), name);
+    }
+    if (operation == QStringLiteral("group.rename")) {
+        QStringList names;
+        const auto groups = QJsonArray::fromVariantList(property("aimoraDrawingGroups").toList());
+        for (const auto& value : groups) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty()) {
+            QMessageBox::information(this, tr("Rename Group"), tr("This view has no groups."));
+            return false;
+        }
+        bool accepted = false;
+        const QString name = QInputDialog::getItem(
+            this, tr("Rename Group"), tr("Group:"), names, 0, false, &accepted);
+        if (!accepted) {
+            return false;
+        }
+        const QString replacement = QInputDialog::getText(this,
+                                                          tr("Rename Group"),
+                                                          tr("New unique group name:"),
+                                                          QLineEdit::Normal,
+                                                          name,
+                                                          &accepted);
+        if (!accepted || replacement.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("group_name"), name);
+        attributes.insert(QStringLiteral("new_name"), replacement.trimmed());
+    }
+    if (operation == QStringLiteral("group.create")) {
+        bool accepted = false;
+        const QString name = QInputDialog::getText(this,
+                                                   tr("Group Drafting Objects"),
+                                                   tr("Unique group name:"),
+                                                   QLineEdit::Normal,
+                                                   {},
+                                                   &accepted);
+        if (!accepted || name.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("group_name"), name.trimmed());
+    }
+    if (operation == QStringLiteral("selection_set.create")) {
+        bool accepted = false;
+        const QString name = QInputDialog::getText(this,
+                                                   tr("Save Selection Set"),
+                                                   tr("Unique selection-set name:"),
+                                                   QLineEdit::Normal,
+                                                   {},
+                                                   &accepted);
+        if (!accepted || name.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("selection_set_name"), name.trimmed());
+    }
+    if (operation == QStringLiteral("selection_set.delete")) {
+        QStringList names;
+        const auto sets =
+            QJsonArray::fromVariantList(property("aimoraDrawingSelectionSets").toList());
+        for (const auto& value : sets) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty()) {
+            QMessageBox::information(
+                this, tr("Delete Selection Set"), tr("This view has no saved selection sets."));
+            return false;
+        }
+        bool accepted = false;
+        const QString name = QInputDialog::getItem(this,
+                                                   tr("Delete Selection Set"),
+                                                   tr("Selection set to remove:"),
+                                                   names,
+                                                   0,
+                                                   false,
+                                                   &accepted);
+        if (!accepted) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("selection_set_name"), name);
+    }
+    if (operation == QStringLiteral("selection_set.rename")) {
+        QStringList names;
+        const auto sets =
+            QJsonArray::fromVariantList(property("aimoraDrawingSelectionSets").toList());
+        for (const auto& value : sets) {
+            names.append(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        if (names.isEmpty()) {
+            QMessageBox::information(
+                this, tr("Rename Selection Set"), tr("This view has no saved selection sets."));
+            return false;
+        }
+        bool accepted = false;
+        const QString name = QInputDialog::getItem(
+            this, tr("Rename Selection Set"), tr("Selection set:"), names, 0, false, &accepted);
+        if (!accepted) {
+            return false;
+        }
+        const QString replacement = QInputDialog::getText(this,
+                                                          tr("Rename Selection Set"),
+                                                          tr("New unique selection-set name:"),
+                                                          QLineEdit::Normal,
+                                                          name,
+                                                          &accepted);
+        if (!accepted || replacement.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("selection_set_name"), name);
+        attributes.insert(QStringLiteral("new_name"), replacement.trimmed());
+    }
+    if (operation == QStringLiteral("block.create") ||
+        operation == QStringLiteral("block.insert") || operation == QStringLiteral("block.add")) {
+        bool accepted = false;
+        QString name;
+        if (operation == QStringLiteral("block.create")) {
+            name = QInputDialog::getText(this,
+                                         tr("Create Geometry Block"),
+                                         tr("Unique block name (geometry and unbound labels become "
+                                            "reusable; electrical objects are not supported):"),
+                                         QLineEdit::Normal,
+                                         {},
+                                         &accepted);
+        } else {
+            QStringList names;
+            const auto blocks =
+                QJsonArray::fromVariantList(property("aimoraDrawingBlocks").toList());
+            for (const auto& value : blocks) {
+                names.append(value.toObject().value(QStringLiteral("name")).toString());
+            }
+            if (names.isEmpty()) {
+                QMessageBox::information(this,
+                                         tr("Insert Geometry Block"),
+                                         tr("Create a block in this document first."));
+                return false;
+            }
+            name = QInputDialog::getItem(this,
+                                         operation == QStringLiteral("block.add")
+                                             ? tr("Add Selected Objects to Block")
+                                             : tr("Insert Geometry Block"),
+                                         operation == QStringLiteral("block.add")
+                                             ? tr("Shared block to update (all instances change):")
+                                             : tr("Block:"),
+                                         names,
+                                         0,
+                                         false,
+                                         &accepted);
+        }
+        if (!accepted || name.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("block_name"), name.trimmed());
+    }
+    if (operation == QStringLiteral("clipboard.paste")) {
+        const QMimeData* mime = QApplication::clipboard()->mimeData();
+        const QString format = QStringLiteral("application/vnd.aimora.drafting+json");
+        if (mime == nullptr || !mime->hasFormat(format)) {
+            QMessageBox::information(this,
+                                     tr("Drawing Clipboard"),
+                                     tr("Copy drafting objects in AIMORA before pasting."));
+            return false;
+        }
+        const QByteArray bytes = mime->data(format);
+        const QString text = QString::fromUtf8(bytes);
+        if (bytes.isEmpty() || bytes.size() > 1'048'576 || text.toUtf8() != bytes) {
+            QMessageBox::warning(this,
+                                 tr("Drawing Clipboard"),
+                                 tr("The clipboard is oversized or is not valid UTF-8."));
+            return false;
+        }
+        attributes.insert(QStringLiteral("clipboard_json"), text);
+    }
+    if (operation == QStringLiteral("modify.appearance")) {
+        if (semanticIds.isEmpty()) {
+            return false;
+        }
+        if (attributes.isEmpty()) {
+            const auto appearance = promptDrawingAppearance(this);
+            if (!appearance.has_value()) {
+                return false;
+            }
+            attributes = *appearance;
+        }
+    }
+    if (operation.startsWith(QStringLiteral("draw.")) && !currentDrawingLayerId_.isEmpty()) {
+        bool available = false;
+        for (const auto& value : drawingLayers_) {
+            const QJsonObject layer = value.toObject();
+            if (layer.value(QStringLiteral("id")).toString() == currentDrawingLayerId_ &&
+                layer.value(QStringLiteral("visible")).toBool()) {
+                available = true;
+                break;
+            }
+        }
+        if (available) {
+            attributes.insert(QStringLiteral("layer_id"), currentDrawingLayerId_);
+        } else {
+            currentDrawingLayerId_.clear();
+        }
+    }
+    if (operation == QStringLiteral("layer.create") ||
+        operation == QStringLiteral("layer.update") ||
+        operation == QStringLiteral("layer.delete") ||
+        operation == QStringLiteral("modify.layer")) {
+        if (operation == QStringLiteral("modify.layer") && semanticIds.isEmpty()) {
+            return false;
+        }
+        const auto layerEdit = promptDrawingLayerEdit(this, QStringView{operation}, drawingLayers_);
+        if (!layerEdit.has_value()) {
+            return false;
+        }
+        attributes = *layerEdit;
+    }
+    if (operation == QStringLiteral("modify.scale") &&
+        !attributes.contains(QStringLiteral("factor"))) {
+        bool accepted = false;
+        const QString factor = QInputDialog::getText(
+            this,
+            tr("Scale Drafting Objects"),
+            tr("Positive scale factor (text anchors and font sizes scale together):"),
+            QLineEdit::Normal,
+            QStringLiteral("1"),
+            &accepted);
         if (!accepted || factor.trimmed().isEmpty()) {
             return false;
         }
         attributes.insert(QStringLiteral("factor"), factor.trimmed());
     }
-    if ((operation == QStringLiteral("draw.text") || operation == QStringLiteral("modify.text")) &&
+    if (operation == QStringLiteral("draw.table") && !attributes.contains(QStringLiteral("rows"))) {
+        bool accepted = false;
+        const QString contents = QInputDialog::getMultiLineText(
+            this,
+            tr("Drafting Table"),
+            tr("Enter one row per line and separate cells with tabs:"),
+            {},
+            &accepted);
+        if (!accepted || contents.trimmed().isEmpty()) {
+            return false;
+        }
+        QJsonArray rows;
+        for (QString line : contents.split(QLatin1Char('\n'), Qt::KeepEmptyParts)) {
+            if (line.endsWith(QLatin1Char('\r'))) {
+                line.chop(1);
+            }
+            QJsonArray row;
+            for (const QString& cell : line.split(QLatin1Char('\t'), Qt::KeepEmptyParts)) {
+                row.append(cell);
+            }
+            rows.append(row);
+        }
+        QString cellWidth = QInputDialog::getText(this,
+                                                  tr("Drafting Table"),
+                                                  tr("Cell width in drawing units:"),
+                                                  QLineEdit::Normal,
+                                                  QStringLiteral("10"),
+                                                  &accepted);
+        if (!accepted || cellWidth.trimmed().isEmpty()) {
+            return false;
+        }
+        QString cellHeight = QInputDialog::getText(this,
+                                                   tr("Drafting Table"),
+                                                   tr("Cell height in drawing units:"),
+                                                   QLineEdit::Normal,
+                                                   QStringLiteral("5"),
+                                                   &accepted);
+        if (!accepted || cellHeight.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("rows"), rows);
+        attributes.insert(QStringLiteral("cell_width"), cellWidth.trimmed());
+        attributes.insert(QStringLiteral("cell_height"), cellHeight.trimmed());
+    }
+    const bool associative = operation == QStringLiteral("cross_reference.update");
+    if (associative && semanticIds.size() != 1) {
+        return false;
+    }
+    if ((operation == QStringLiteral("draw.text") || operation == QStringLiteral("draw.leader") ||
+         operation == QStringLiteral("modify.text") || associative) &&
         !attributes.contains(QStringLiteral("text"))) {
         const bool replacement = operation == QStringLiteral("modify.text");
         if (replacement && semanticIds.isEmpty()) {
             return false;
         }
         bool accepted = false;
-        const QString text = QInputDialog::getText(this,
-            replacement ? tr("Edit Drafting Text") : tr("Text Annotation"),
-            replacement ? tr("Replacement text for all selected drafting labels:") : tr("Text:"),
-                                                  QLineEdit::Normal, {}, &accepted);
+        QString initialText;
+        if (replacement && request.selectedItemIds.size() == 1) {
+            const auto scene = drawingWorkspace_->sceneSurface()->scene();
+            if (scene != nullptr) {
+                for (const auto& label : scene->texts()) {
+                    if (label.id == request.selectedItemIds.first()) {
+                        initialText = label.text;
+                        break;
+                    }
+                }
+            }
+        }
+        QString text;
+        if (operation == QStringLiteral("draw.text") || replacement) {
+            const auto input = aimora::studio::shell::promptDraftingText(
+                this, replacement ? tr("Edit Drafting Text") : tr("Text Annotation"), initialText);
+            accepted = input.has_value();
+            text = input.value_or(QString{});
+        } else {
+            text = QInputDialog::getText(
+                this,
+                replacement                                  ? tr("Edit Drafting Text")
+                : associative                                ? tr("Associative Annotation")
+                : operation == QStringLiteral("draw.leader") ? tr("Leader Annotation")
+                                                             : tr("Text Annotation"),
+                replacement   ? tr("Replacement text for all selected drafting labels:")
+                : associative ? tr("Visible text for the selected semantic owner:")
+                : operation == QStringLiteral("draw.leader") ? tr("Leader note:")
+                                                             : tr("Text:"),
+                QLineEdit::Normal,
+                {},
+                &accepted);
+        }
         if (!accepted || text.trimmed().isEmpty()) {
             return false;
         }
         attributes.insert(QStringLiteral("text"), text);
+    }
+    if (operation == QStringLiteral("cross_reference.update") &&
+        !attributes.contains(QStringLiteral("bound_field"))) {
+        bool accepted = false;
+        const QString field =
+            QInputDialog::getText(this,
+                                  tr("Associate Annotation"),
+                                  tr("Semantic field to bind (for example, name):"),
+                                  QLineEdit::Normal,
+                                  QStringLiteral("name"),
+                                  &accepted);
+        if (!accepted || field.trimmed().isEmpty()) {
+            return false;
+        }
+        attributes.insert(QStringLiteral("bound_field"), field.trimmed());
     }
     QJsonArray presentationItemIds;
     for (const quint64 itemId : request.selectedItemIds) {
@@ -512,7 +1271,10 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
     const QJsonObject parameters{
         {QStringLiteral("project_id"), semanticProjectId_},
         {QStringLiteral("base_revision"), semanticRevision_},
-        {QStringLiteral("transaction_id"), QStringLiteral("studio-%1").arg(request.serial)},
+        {QStringLiteral("transaction_id"),
+         request.serial == 0 ? QStringLiteral("studio-panel-%1")
+                                   .arg(QUuid::createUuid().toString(QUuid::WithoutBraces))
+                             : QStringLiteral("studio-%1").arg(request.serial)},
         {QStringLiteral("operation"), operation},
         {QStringLiteral("semantic_ids"), semanticIds},
         {QStringLiteral("points"), points},
@@ -586,9 +1348,13 @@ void StudioMainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
-    if (isWindowModified() && QMessageBox::warning(this, tr("Unsaved Drawing"),
+    if (isWindowModified() &&
+        QMessageBox::warning(
+            this,
+            tr("Unsaved Drawing"),
             tr("The drawing has unsaved changes. Cancel to save it, or discard the changes."),
-            QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard) {
+            QMessageBox::Discard | QMessageBox::Cancel,
+            QMessageBox::Cancel) != QMessageBox::Discard) {
         event->ignore();
         return;
     }
@@ -633,6 +1399,14 @@ void StudioMainWindow::restorePanelPins() {
 
 void StudioMainWindow::updateTheme() {
     drawingWorkspace_->setThemeTokens(themeController_.tokens());
+    if (!activeDrawingScenePayload_.isEmpty()) {
+        auto decoded = decodeDrawingScene(activeDrawingScenePayload_,
+                                          themeController_.tokens().textPrimary,
+                                          plotLineweightPreview_);
+        if (decoded.scene) {
+            drawingWorkspace_->setPresentationScene(std::move(decoded.scene));
+        }
+    }
     update();
 }
 
@@ -652,9 +1426,9 @@ void StudioMainWindow::showAboutDialog() {
         tr("<b>%1 %2</b>")
             .arg(core::ApplicationInfo::productName(), core::ApplicationInfo::version()));
     dialog.setInformativeText(
-        tr("Native C++20 and Qt 6 desktop shell with an out-of-process Julia "
-           "engineering service. GUI030 provides the clean shell and themes; "
-           "engineering behavior remains in later dependency-ordered packets."));
+        tr("Native C++20 and Qt 6 drafting workspace connected to an out-of-process Julia "
+           "engineering service. Project data, drawing edits, history, and persistence "
+           "are owned by Julia. Capability availability depends on the connected project."));
     dialog.setStandardButtons(QMessageBox::Close);
     dialog.exec();
 }
@@ -733,10 +1507,8 @@ class DrawingCommandLineEdit final : public QLineEdit {
   protected:
     void keyPressEvent(QKeyEvent* event) override {
         const auto modifiers = event->modifiers();
-        if (event->key() == Qt::Key_Space &&
-            !modifiers.testFlag(Qt::ControlModifier) &&
-            !modifiers.testFlag(Qt::AltModifier) &&
-            !modifiers.testFlag(Qt::MetaModifier)) {
+        if (event->key() == Qt::Key_Space && !modifiers.testFlag(Qt::ControlModifier) &&
+            !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier)) {
             event->accept();
             if (!event->isAutoRepeat()) {
                 Q_EMIT returnPressed();

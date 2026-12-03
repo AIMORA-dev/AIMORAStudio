@@ -8,6 +8,6 @@ function(aimora_enable_static_analysis target)
     set_property(
         TARGET ${target}
         PROPERTY CXX_CLANG_TIDY
-            "${AIMORA_CLANG_TIDY_EXECUTABLE};--config-file=${PROJECT_SOURCE_DIR}/.clang-tidy"
+            "${AIMORA_CLANG_TIDY_EXECUTABLE};--config-file=${PROJECT_SOURCE_DIR}/.clang-tidy;--extra-arg=-Wno-unknown-warning-option"
     )
 endfunction()

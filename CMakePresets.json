@@ -20,9 +20,7 @@
       "name": "dev",
       "displayName": "Developer Debug",
       "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
       "name": "release",
@@ -50,51 +48,51 @@
         "AIMORA_WARNINGS_AS_ERRORS": "ON",
         "AIMORA_ENABLE_SANITIZERS": "ON"
       }
+    },
+    {
+      "name": "native",
+      "displayName": "Native Studio development build",
+      "description": "Build AIMORA Studio with the host-native compiler and pinned Qt kit.",
+      "inherits": "release",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "$env{AIMORA_QT_ROOT}"
+      }
     }
   ],
   "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "quality", "configurePreset": "quality" },
+    { "name": "sanitizers", "configurePreset": "sanitizers" },
     {
-      "name": "dev",
-      "configurePreset": "dev"
-    },
-    {
-      "name": "release",
-      "configurePreset": "release"
-    },
-    {
-      "name": "quality",
-      "configurePreset": "quality"
-    },
-    {
-      "name": "sanitizers",
-      "configurePreset": "sanitizers"
+      "name": "native",
+      "configurePreset": "native"
     }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
     },
     {
       "name": "release",
       "configurePreset": "release",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
     },
     {
       "name": "quality",
       "configurePreset": "quality",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
     },
     {
       "name": "sanitizers",
       "configurePreset": "sanitizers",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "native",
+      "configurePreset": "native",
       "output": {
         "outputOnFailure": true
       }

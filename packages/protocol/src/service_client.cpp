@@ -4,6 +4,7 @@
 #include "aimora/studio/protocol/service_message.hpp"
 
 #include <QJsonArray>
+#include <QDebug>
 #include <QLocalSocket>
 #include <QUuid>
 #include <utility>
@@ -172,7 +173,7 @@ QString ServiceClient::sendRequestInternal(generated::Method method,
     if (frame.isEmpty()) {
         return {};
     }
-    pendingRequests_.insert(requestId, method);
+    pendingRequests_.insert(requestId, PendingRequest{method, std::chrono::steady_clock::now()});
     writeBytes(frame);
     return requestId;
 }
@@ -232,7 +233,15 @@ void ServiceClient::processControlFrame(const ServiceFrame& frame) {
              QStringLiteral("The service returned an unknown request ID."));
         return;
     }
-    const generated::Method method = pending.value();
+    const generated::Method method = pending->method;
+    if (qEnvironmentVariableIntValue("AIMORA_TRACE_LATENCY") == 1) {
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - pending->sentAt);
+        qInfo("Service round trip: method=%u elapsed_ms=%.3f ok=%s",
+              static_cast<unsigned int>(method),
+              elapsed.count(),
+              response->ok ? "true" : "false");
+    }
     pendingRequests_.erase(pending);
 
     if (response->requestId == helloRequestId_) {

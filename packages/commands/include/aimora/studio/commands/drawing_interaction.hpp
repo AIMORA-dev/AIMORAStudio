@@ -14,6 +14,7 @@
 #include <QStringView>
 #include <QVector>
 #include <QtTypes>
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -50,8 +51,8 @@ struct PrecisionViewport final {
     [[nodiscard]] bool
     zoomAt(const QPointF& pixel, const QSizeF& pixelExtent, qreal wheelSteps) noexcept;
     void panBy(const QPointF& pixelDelta) noexcept;
-    [[nodiscard]] bool fitBounds(const QRectF& bounds, const QSizeF& pixelExtent,
-                                 qreal paddingPixels = 24.0) noexcept;
+    [[nodiscard]] bool
+    fitBounds(const QRectF& bounds, const QSizeF& pixelExtent, qreal paddingPixels = 24.0) noexcept;
 };
 
 enum class SnapKind : std::uint8_t {
@@ -63,7 +64,42 @@ enum class SnapKind : std::uint8_t {
     Intersection,
     Endpoint,
     ElectricalPort,
+    Nearest,
+    Perpendicular,
+    Tangent,
+    Extension,
 };
+
+[[nodiscard]] std::optional<QPointF>
+projectSegmentSnap(const QLineF& segment, const QPointF& reference, SnapKind kind) noexcept;
+
+[[nodiscard]] std::optional<QPointF> projectLineExtensionSnap(const QLineF& segment,
+                                                              const QPointF& cursor,
+                                                              qreal maximumExtension) noexcept;
+
+[[nodiscard]] std::optional<QPointF> projectCircularNearestSnap(const QPointF& center,
+                                                                qreal radius,
+                                                                qreal startDegrees,
+                                                                qreal sweepDegrees,
+                                                                const QPointF& cursor) noexcept;
+
+[[nodiscard]] std::optional<QPointF> projectCircularTangentSnap(const QPointF& center,
+                                                                qreal radius,
+                                                                qreal startDegrees,
+                                                                qreal sweepDegrees,
+                                                                const QPointF& anchor,
+                                                                const QPointF& cursor) noexcept;
+
+[[nodiscard]] std::optional<QPointF> projectEllipticNearestSnap(const QPointF& center,
+                                                                qreal radiusX,
+                                                                qreal radiusY,
+                                                                const QPointF& cursor) noexcept;
+
+[[nodiscard]] std::optional<QPointF> projectEllipticTangentSnap(const QPointF& center,
+                                                                qreal radiusX,
+                                                                qreal radiusY,
+                                                                const QPointF& anchor,
+                                                                const QPointF& cursor) noexcept;
 
 struct SnapCandidate final {
     quint64 itemId{0};
@@ -87,6 +123,7 @@ struct SnapSettings final {
     qreal gridSpacing{10.0};
     qreal tolerancePixels{10.0};
     qreal polarIncrementDegrees{15.0};
+    SnapKind segmentKind{SnapKind::None};
 
     [[nodiscard]] bool isValid() const noexcept;
 };
@@ -121,6 +158,7 @@ enum class SelectionOperation : std::uint8_t {
 struct SelectionRecord final {
     quint64 itemId{0};
     QRectF bounds;
+    QVector<QPointF> gripPoints{};
 };
 
 enum class EditHandleKind : std::uint8_t {
@@ -146,6 +184,9 @@ class SelectionModel final {
 
     [[nodiscard]] bool contains(quint64 itemId) const;
     [[nodiscard]] QVector<quint64> selectedIds() const;
+    [[nodiscard]] const QSet<quint64>& selectedIdSet() const noexcept {
+        return selectedIds_;
+    }
     [[nodiscard]] QVector<EditHandle> handles(const QVector<SelectionRecord>& records) const;
     [[nodiscard]] qsizetype size() const noexcept;
 
@@ -179,11 +220,54 @@ enum class CommandStartResult : std::uint8_t {
 class DrawingCommandSession final {
   public:
     DrawingCommandSession();
+    [[nodiscard]] bool selectLineEndpoint(int index,
+                                          std::optional<QPointF> fixedPoint = std::nullopt) {
+        if (activeCommandId_ != QStringLiteral("modify.move") || (index != 1 && index != 2) ||
+            attributes_.contains(QStringLiteral("arc_point_index")) ||
+            attributes_.contains(QStringLiteral("ellipse_axis_index")) ||
+            attributes_.contains(QStringLiteral("path_vertex_index")) ||
+            attributes_.contains(QStringLiteral("path_segment_move_index")) ||
+            attributes_.contains(QStringLiteral("path_segment_index"))) {
+            return false;
+        }
+        attributes_.insert(QStringLiteral("endpoint_index"), QString::number(index));
+        lineEndpointFixedPoint_ = fixedPoint;
+        return true;
+    }
     [[nodiscard]] bool setCustomAliases(const QHash<QString, QString>& aliases);
+    [[nodiscard]] bool selectArcPoint(int index, const std::array<QPointF, 3>& points) {
+        if (activeCommandId_ != QStringLiteral("modify.move") || index < 1 || index > 3 ||
+            attributes_.contains(QStringLiteral("endpoint_index")) ||
+            attributes_.contains(QStringLiteral("ellipse_axis_index")) ||
+            attributes_.contains(QStringLiteral("path_vertex_index")) ||
+            attributes_.contains(QStringLiteral("path_segment_move_index")) ||
+            attributes_.contains(QStringLiteral("path_segment_index"))) {
+            return false;
+        }
+        attributes_.insert(QStringLiteral("arc_point_index"), QString::number(index));
+        arcPointPreview_ = ArcPointPreview{points, index};
+        return true;
+    }
     [[nodiscard]] QHash<QString, QString> commandAliases() const;
+    [[nodiscard]] bool selectEllipseAxis(int index, const std::array<QPointF, 3>& points);
+    [[nodiscard]] bool selectPathVertex(int index, const QVector<QPointF>& points);
+    [[nodiscard]] bool selectPathInsertion(int segmentIndex, const QVector<QPointF>& points);
+    [[nodiscard]] bool selectPathSegment(int segmentIndex, const QVector<QPointF>& points);
 
     [[nodiscard]] CommandStartResult begin(QStringView commandOrAlias);
     [[nodiscard]] bool acceptPoint(const QPointF& point, QString semanticId = {});
+    [[nodiscard]] bool isPointGripEdit() const noexcept {
+        return activeCommandId_ == QStringLiteral("modify.move") &&
+               (attributes_.contains(QStringLiteral("endpoint_index")) ||
+                attributes_.contains(QStringLiteral("arc_point_index")) ||
+                attributes_.contains(QStringLiteral("ellipse_axis_index")) ||
+                attributes_.contains(QStringLiteral("path_vertex_index")) ||
+                attributes_.contains(QStringLiteral("path_segment_index")) ||
+                attributes_.contains(QStringLiteral("path_segment_move_index")));
+    }
+    [[nodiscard]] bool acceptGripDestination(const QPointF& point, QString semanticId = {});
+    [[nodiscard]] bool prepareGripDestinationRetry();
+    [[nodiscard]] bool prepareRejectedDestinationRetry();
     [[nodiscard]] bool acceptCoordinateInput(QStringView input, const QPointF& anchor);
     [[nodiscard]] bool undoPolylineVertex();
     [[nodiscard]] bool closePolyline();
@@ -191,6 +275,7 @@ class DrawingCommandSession final {
     [[nodiscard]] bool closePath();
     [[nodiscard]] bool acceptCircleRadius(QStringView input);
     [[nodiscard]] bool acceptScaleFactor(QStringView input);
+    [[nodiscard]] bool acceptRotationAngle(QStringView input);
     void updatePointer(const QPointF& point);
     [[nodiscard]] std::optional<CanonicalEditRequest>
     complete(const QVector<quint64>& selectedItemIds);
@@ -200,6 +285,7 @@ class DrawingCommandSession final {
     [[nodiscard]] QString activeCommandId() const;
     [[nodiscard]] std::optional<QPointF> anchor() const;
     [[nodiscard]] CommandPreview preview() const;
+    [[nodiscard]] std::optional<QPointF> translationPreview() const;
     [[nodiscard]] quint64 completedEditCount() const noexcept;
 
   private:
@@ -212,6 +298,23 @@ class DrawingCommandSession final {
     QVector<QPointF> points_;
     QStringList pointSemanticIds_;
     QJsonObject attributes_;
+    std::optional<QPointF> lineEndpointFixedPoint_;
+    struct ArcPointPreview final {
+        std::array<QPointF, 3> points;
+        int index;
+    };
+    std::optional<ArcPointPreview> arcPointPreview_;
+    struct EllipseAxisPreview final {
+        std::array<QPointF, 3> points;
+        int index;
+    };
+    std::optional<EllipseAxisPreview> ellipseAxisPreview_;
+    struct PathGripPreview final {
+        QVector<QPointF> points;
+        int index;
+        bool moveSegment{false};
+    };
+    std::optional<PathGripPreview> pathGripPreview_;
     QJsonArray coordinateInputs_;
     std::optional<QPointF> pointerPoint_;
     quint64 nextSerial_{1};

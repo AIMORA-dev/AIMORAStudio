@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/protocol/service_process.hpp"
 
-#include <QDir>
 #include <QCoreApplication>
+#include <QDir>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
-
 #include <cstdio>
 
 using aimora::studio::protocol::ServiceLaunchConfiguration;
@@ -23,7 +22,8 @@ class ServiceLaunchTests final : public QObject {
         QVERIFY(root.isValid());
         ServiceLaunchConfiguration configuration;
         configuration.program = QCoreApplication::applicationFilePath();
-        configuration.programArguments = QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
         configuration.allowedRoots = QStringList{root.path()};
         configuration.startupTimeoutMs = 5000;
         configuration.maximumAutomaticRestarts = 1;
@@ -44,8 +44,9 @@ class ServiceLaunchTests final : public QObject {
         QCOMPARE(failures.count(), 0);
         QVERIFY(process.endpoint().isEmpty());
         qsizetype starts = 0;
-        for(const QList<QVariant>& change : states) {
-            if(qvariant_cast<ServiceProcess::State>(change.at(0)) == ServiceProcess::State::Starting) {
+        for (const QList<QVariant>& change : states) {
+            if (qvariant_cast<ServiceProcess::State>(change.at(0)) ==
+                ServiceProcess::State::Starting) {
                 ++starts;
             }
         }
@@ -65,7 +66,7 @@ class ServiceLaunchTests final : public QObject {
         ServiceLaunchConfiguration configuration;
         configuration.program = QCoreApplication::applicationFilePath();
         configuration.programArguments = QStringList{QStringLiteral("--oversized-startup-output")};
-        if(terminated) {
+        if (terminated) {
             configuration.programArguments.append(QStringLiteral("--terminate-output-line"));
         }
         configuration.allowedRoots = QStringList{root.path()};
@@ -130,17 +131,17 @@ class ServiceLaunchTests final : public QObject {
 
 int main(int argc, char* argv[]) {
     QCoreApplication application{argc, argv};
-    if(application.arguments().contains(QStringLiteral("--exit-service-without-ready"))) {
+    if (application.arguments().contains(QStringLiteral("--exit-service-without-ready"))) {
         return 0;
     }
-    if(application.arguments().contains(QStringLiteral("--oversized-startup-output"))) {
+    if (application.arguments().contains(QStringLiteral("--oversized-startup-output"))) {
         QByteArray output(65537, 'x');
-        if(application.arguments().contains(QStringLiteral("--terminate-output-line"))) {
+        if (application.arguments().contains(QStringLiteral("--terminate-output-line"))) {
             output.append('\n');
         }
         const auto outputSize = static_cast<std::size_t>(output.size());
-        if(std::fwrite(output.constData(), 1, outputSize, stdout) != outputSize
-            || std::fflush(stdout) != 0) {
+        if (std::fwrite(output.constData(), 1, outputSize, stdout) != outputSize ||
+            std::fflush(stdout) != 0) {
             return 1;
         }
         return application.exec();

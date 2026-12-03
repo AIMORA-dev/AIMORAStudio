@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/renderer/scene_surface.hpp"
 
+#include "aimora/studio/canvas/stroke_join.hpp"
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QGuiApplication>
@@ -115,6 +117,39 @@ void appendLine(std::vector<Vertex>& vertices,
     appendTriangle(vertices, end + normal, start - normal, end - normal, pixelSize, color);
 }
 
+void appendSegmentJoin(std::vector<Vertex>& vertices,
+                       const SegmentBuffer& buffer,
+                       qsizetype index,
+                       const canvas::SceneStyle& style,
+                       const ViewportState& viewport,
+                       const QSize& pixelSize,
+                       const QTransform& transform = {}) {
+    const auto previous = canvas::precedingStrokeSegment(buffer, index);
+    if (!previous.has_value()) {
+        return;
+    }
+    const auto join = canvas::strokeJoin(transform.map(buffer.starts[*previous]),
+                                         transform.map(buffer.starts[index]),
+                                         transform.map(buffer.ends[index]),
+                                         std::max(style.strokeWidth, 1.0 / viewport.zoom));
+    if (join.has_value()) {
+        appendTriangle(vertices,
+                       sceneToPixel((*join)[0], viewport, pixelSize),
+                       sceneToPixel((*join)[1], viewport, pixelSize),
+                       sceneToPixel((*join)[2], viewport, pixelSize),
+                       pixelSize,
+                       style.stroke);
+        if ((*join)[1] != (*join)[3]) {
+            appendTriangle(vertices,
+                           sceneToPixel((*join)[0], viewport, pixelSize),
+                           sceneToPixel((*join)[2], viewport, pixelSize),
+                           sceneToPixel((*join)[3], viewport, pixelSize),
+                           pixelSize,
+                           style.stroke);
+        }
+    }
+}
+
 void appendRectOutline(std::vector<Vertex>& vertices,
                        const QRectF& bounds,
                        const qreal width,
@@ -137,18 +172,24 @@ void appendBuffer(std::vector<Vertex>& vertices,
                   const QTransform& transform = {}) {
     for (qsizetype index = 0; index < buffer.size(); ++index) {
         const auto& style = scene.styles()[buffer.styleIndices[index]];
+        if (style.penStyle != Qt::SolidLine) {
+            continue;
+        }
         const QPointF start =
             transform.isIdentity() ? buffer.starts[index] : transform.map(buffer.starts[index]);
         const QPointF end =
             transform.isIdentity() ? buffer.ends[index] : transform.map(buffer.ends[index]);
         appendLine(vertices, start, end, style.strokeWidth, style.stroke, viewport, pixelSize);
+        appendSegmentJoin(vertices, buffer, index, style, viewport, pixelSize, transform);
     }
 }
 
-[[nodiscard]] std::vector<Vertex> buildVertices(const RetainedScene& scene,
-                                                const ViewportState& viewport,
-                                                const QSize& pixelSize,
-                                                const RenderPalette& palette) {
+[[nodiscard]] std::vector<Vertex>
+buildVertices(const RetainedScene& scene,
+              const ViewportState& viewport,
+              const QSize& pixelSize,
+              const RenderPalette& palette,
+              const QSet<canvas::SceneItemId>& hiddenDrawingOwners) {
     std::vector<Vertex> vertices;
     if (!scene.isValid() || !viewport.isValid() || pixelSize.isEmpty()) {
         return vertices;
@@ -200,8 +241,14 @@ void appendBuffer(std::vector<Vertex>& vertices,
     const auto candidates = scene.spatialIndex().query(visible);
     for (const auto& record : candidates) {
         if (record.kind == SceneItemKind::Segment) {
+            if (hiddenDrawingOwners.contains(record.id)) {
+                continue;
+            }
             const auto& buffer = scene.segments();
             const auto& style = scene.styles()[buffer.styleIndices[record.index]];
+            if (style.penStyle != Qt::SolidLine) {
+                continue;
+            }
             appendLine(vertices,
                        buffer.starts[record.index],
                        buffer.ends[record.index],
@@ -209,6 +256,7 @@ void appendBuffer(std::vector<Vertex>& vertices,
                        style.stroke,
                        viewport,
                        pixelSize);
+            appendSegmentJoin(vertices, buffer, record.index, style, viewport, pixelSize);
         } else if (record.kind == SceneItemKind::Symbol) {
             const auto& instance = scene.symbolInstances()[record.index];
             const auto& geometry = scene.symbolGeometries()[instance.geometryIndex];
@@ -231,8 +279,15 @@ class SurfaceBackend {
     virtual void setScene(std::shared_ptr<const RetainedScene> scene) = 0;
     virtual void setViewport(const ViewportState& viewport) = 0;
     virtual void setPalette(const RenderPalette& palette) = 0;
+    virtual void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) = 0;
     [[nodiscard]] virtual canvas::RenderStatistics lastRender() const noexcept = 0;
     [[nodiscard]] virtual qsizetype gpuVertexBytes() const noexcept = 0;
+    [[nodiscard]] virtual qsizetype softwareBackingBytes() const noexcept {
+        return 0;
+    }
+    [[nodiscard]] virtual quint64 softwareSceneRebuilds() const noexcept {
+        return 0;
+    }
 };
 
 class SoftwareSurface final : public QWidget, public SurfaceBackend {
@@ -250,14 +305,17 @@ class SoftwareSurface final : public QWidget, public SurfaceBackend {
             return;
         }
         scene_ = std::move(scene);
+        backingDirty_ = true;
         update();
     }
     void setViewport(const ViewportState& viewport) override {
         viewport_ = viewport;
+        backingDirty_ = true;
         update();
     }
     void setPalette(const RenderPalette& palette) override {
         palette_ = palette;
+        backingDirty_ = true;
         update();
     }
     canvas::RenderStatistics lastRender() const noexcept override {
@@ -266,26 +324,81 @@ class SoftwareSurface final : public QWidget, public SurfaceBackend {
     qsizetype gpuVertexBytes() const noexcept override {
         return 0;
     }
+    qsizetype softwareBackingBytes() const noexcept override {
+        return backingImage_.sizeInBytes();
+    }
+    void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) override {
+        hiddenDrawingOwners_ = owners;
+        backingDirty_ = true;
+        update();
+    }
+    quint64 softwareSceneRebuilds() const noexcept override {
+        return backingRebuilds_;
+    }
 
   protected:
     void paintEvent(QPaintEvent* event) override {
         Q_UNUSED(event)
         QPainter painter{this};
-        painter.fillRect(rect(), palette_.canvas);
-        lastRender_ = {};
-        if (scene_ != nullptr) {
-            lastRender_ = renderer_.render(painter, *scene_, viewport_, size(), palette_);
+        const qreal ratio = devicePixelRatioF();
+        const QSize physicalSize{static_cast<int>(std::ceil(width() * ratio)),
+                                 static_cast<int>(std::ceil(height() * ratio))};
+        constexpr qint64 maximumBackingBytes = 64 * 1024 * 1024;
+        const bool cacheAllowed =
+            !physicalSize.isEmpty() &&
+            static_cast<qint64>(physicalSize.width()) * physicalSize.height() <=
+                maximumBackingBytes / 4;
+        if (!cacheAllowed) {
+            backingImage_ = {};
+            backingDirty_ = true;
+            paintScene(painter);
+        } else {
+            if (backingImage_.size() != physicalSize || backingImage_.devicePixelRatio() != ratio) {
+                backingImage_ = QImage{physicalSize, QImage::Format_ARGB32_Premultiplied};
+                backingImage_.setDevicePixelRatio(ratio);
+                backingDirty_ = true;
+            }
+            if (backingImage_.isNull()) {
+                paintScene(painter);
+            } else {
+                if (backingDirty_) {
+                    QPainter backingPainter{&backingImage_};
+                    paintScene(backingPainter);
+                    backingDirty_ = false;
+                }
+                painter.drawImage(QPointF{}, backingImage_);
+            }
         }
         rendered_();
     }
 
   private:
+    void paintScene(QPainter& painter) {
+        painter.fillRect(rect(), palette_.canvas);
+        lastRender_ = {};
+        if (scene_ != nullptr) {
+            lastRender_ = renderer_.render(painter,
+                                           *scene_,
+                                           viewport_,
+                                           size(),
+                                           palette_,
+                                           PainterRenderPass::Complete,
+                                           hiddenDrawingOwners_);
+        }
+        ++backingRebuilds_;
+        setProperty("sceneBackingRebuildCount", QVariant::fromValue(backingRebuilds_));
+    }
+
+    QImage backingImage_;
+    bool backingDirty_{true};
+    quint64 backingRebuilds_{0};
     std::shared_ptr<const RetainedScene> scene_;
     ViewportState viewport_;
     RenderPalette palette_;
     canvas::PainterSceneRenderer renderer_;
     canvas::RenderStatistics lastRender_;
     std::function<void()> rendered_;
+    QSet<canvas::SceneItemId> hiddenDrawingOwners_;
 };
 
 class TextOverlay final : public QWidget {
@@ -296,39 +409,99 @@ class TextOverlay final : public QWidget {
         setAttribute(Qt::WA_TranslucentBackground);
     }
     void setScene(std::shared_ptr<const RetainedScene> scene) {
+        if (scene_ == scene) {
+            return;
+        }
         scene_ = std::move(scene);
+        backingDirty_ = true;
         update();
     }
     void setViewport(const ViewportState& viewport) {
         viewport_ = viewport;
+        backingDirty_ = true;
         update();
     }
     void setPalette(const RenderPalette& palette) {
         palette_ = palette;
+        backingDirty_ = true;
         update();
     }
     [[nodiscard]] canvas::RenderStatistics lastRender() const noexcept {
         return lastRender_;
     }
+    void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) {
+        hiddenDrawingOwners_ = owners;
+        backingDirty_ = true;
+        update();
+    }
+    [[nodiscard]] qsizetype backingBytes() const noexcept {
+        return backingImage_.sizeInBytes();
+    }
+    [[nodiscard]] quint64 sceneRebuilds() const noexcept {
+        return backingRebuilds_;
+    }
 
   protected:
     void paintEvent(QPaintEvent* event) override {
         Q_UNUSED(event)
-        lastRender_ = {};
-        if (scene_ == nullptr) {
+        QPainter painter{this};
+        const qreal ratio = devicePixelRatioF();
+        const QSize physicalSize{static_cast<int>(std::ceil(width() * ratio)),
+                                 static_cast<int>(std::ceil(height() * ratio))};
+        constexpr qint64 maximumBackingBytes = 64 * 1024 * 1024;
+        const bool cacheAllowed =
+            !physicalSize.isEmpty() &&
+            static_cast<qint64>(physicalSize.width()) * physicalSize.height() <=
+                maximumBackingBytes / 4;
+        if (!cacheAllowed) {
+            backingImage_ = {};
+            backingDirty_ = true;
+            paintScene(painter);
             return;
         }
-        QPainter painter{this};
-        lastRender_ = renderer_.render(
-            painter, *scene_, viewport_, size(), palette_, PainterRenderPass::TextAndDiagnostics);
+        if (backingImage_.size() != physicalSize || backingImage_.devicePixelRatio() != ratio) {
+            backingImage_ = QImage{physicalSize, QImage::Format_ARGB32_Premultiplied};
+            backingImage_.setDevicePixelRatio(ratio);
+            backingDirty_ = true;
+        }
+        if (backingImage_.isNull()) {
+            paintScene(painter);
+            return;
+        }
+        if (backingDirty_) {
+            backingImage_.fill(Qt::transparent);
+            QPainter backingPainter{&backingImage_};
+            paintScene(backingPainter);
+            backingDirty_ = false;
+        }
+        painter.drawImage(QPointF{}, backingImage_);
     }
 
   private:
+    void paintScene(QPainter& painter) {
+        lastRender_ = {};
+        if (scene_ != nullptr) {
+            lastRender_ = renderer_.render(painter,
+                                           *scene_,
+                                           viewport_,
+                                           size(),
+                                           palette_,
+                                           PainterRenderPass::NonSolidTextAndDiagnostics,
+                                           hiddenDrawingOwners_);
+        }
+        ++backingRebuilds_;
+        setProperty("textBackingRebuildCount", QVariant::fromValue(backingRebuilds_));
+    }
+
+    QImage backingImage_;
+    bool backingDirty_{true};
+    quint64 backingRebuilds_{0};
     std::shared_ptr<const RetainedScene> scene_;
     ViewportState viewport_;
     RenderPalette palette_;
     canvas::PainterSceneRenderer renderer_;
     canvas::RenderStatistics lastRender_;
+    QSet<canvas::SceneItemId> hiddenDrawingOwners_;
 };
 
 class RhiGeometryWidget final : public QRhiWidget {
@@ -360,6 +533,11 @@ class RhiGeometryWidget final : public QRhiWidget {
     }
     [[nodiscard]] qsizetype vertexBytes() const noexcept {
         return vertexBytes_;
+    }
+    void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) {
+        hiddenDrawingOwners_ = owners;
+        dirty_ = true;
+        update();
     }
 
   protected:
@@ -418,8 +596,10 @@ class RhiGeometryWidget final : public QRhiWidget {
         }
         QRhiResourceUpdateBatch* updates = nullptr;
         if (dirty_) {
-            vertices_ = scene_ == nullptr ? std::vector<Vertex>{}
-                                          : buildVertices(*scene_, viewport_, size(), palette_);
+            vertices_ =
+                scene_ == nullptr
+                    ? std::vector<Vertex>{}
+                    : buildVertices(*scene_, viewport_, size(), palette_, hiddenDrawingOwners_);
             vertexBytes_ = static_cast<qsizetype>(vertices_.size() * sizeof(Vertex));
             if (vertexBytes_ > maximumGpuVertexBytes) {
                 requestFailure();
@@ -452,7 +632,7 @@ class RhiGeometryWidget final : public QRhiWidget {
         commandBuffer->beginPass(renderTarget(), palette_.canvas, {1.0F, 0}, updates);
         if (vertexBytes_ > 0 && vertexBuffer_ != nullptr) {
             commandBuffer->setGraphicsPipeline(pipeline_.get());
-            const QSize outputSize = colorTexture()->pixelSize();
+            const QSize outputSize = renderTarget()->pixelSize();
             commandBuffer->setViewport(QRhiViewport{0.0F,
                                                     0.0F,
                                                     static_cast<float>(outputSize.width()),
@@ -498,6 +678,7 @@ class RhiGeometryWidget final : public QRhiWidget {
     ViewportState viewport_;
     RenderPalette palette_;
     QRhi* rhi_{nullptr};
+    QSet<canvas::SceneItemId> hiddenDrawingOwners_;
     std::unique_ptr<QRhiBuffer> vertexBuffer_;
     std::unique_ptr<QRhiShaderResourceBindings> bindings_;
     std::unique_ptr<QRhiGraphicsPipeline> pipeline_;
@@ -540,11 +721,21 @@ class RhiCompositeSurface final : public QWidget, public SurfaceBackend {
         geometry_->setPalette(palette);
         overlay_->setPalette(palette);
     }
+    void setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) override {
+        geometry_->setHiddenDrawingOwners(owners);
+        overlay_->setHiddenDrawingOwners(owners);
+    }
     canvas::RenderStatistics lastRender() const noexcept override {
         return overlay_->lastRender();
     }
     qsizetype gpuVertexBytes() const noexcept override {
         return geometry_->vertexBytes();
+    }
+    qsizetype softwareBackingBytes() const noexcept override {
+        return overlay_->backingBytes();
+    }
+    quint64 softwareSceneRebuilds() const noexcept override {
+        return overlay_->sceneRebuilds();
     }
 
   private:
@@ -585,6 +776,8 @@ class SceneSurface::Private final {
             ++statistics_.renderedFrames;
             statistics_.lastRender = backend_->lastRender();
             statistics_.gpuVertexBytes = backend_->gpuVertexBytes();
+            statistics_.softwareBackingBytes = backend_->softwareBackingBytes();
+            statistics_.softwareSceneRebuilds = backend_->softwareSceneRebuilds();
         };
         if (backendType_ == RendererBackend::AcceleratedRhi) {
             backend_ = std::make_unique<RhiCompositeSurface>(
@@ -608,6 +801,7 @@ class SceneSurface::Private final {
         backend_->setScene(scene_);
         backend_->setViewport(viewport_);
         backend_->setPalette(palette_);
+        backend_->setHiddenDrawingOwners(hiddenDrawingOwners_);
         ++statistics_.requestedFrames;
     }
 
@@ -618,6 +812,7 @@ class SceneSurface::Private final {
     ViewportState viewport_;
     RenderPalette palette_;
     SurfaceStatistics statistics_;
+    QSet<canvas::SceneItemId> hiddenDrawingOwners_;
 };
 
 SceneSurface::SceneSurface(const RendererBackend requestedBackend, QWidget* parent)
@@ -640,6 +835,15 @@ void SceneSurface::setScene(std::shared_ptr<const RetainedScene> scene) {
     private_->statistics_.cpuSceneBytes =
         private_->scene_ == nullptr ? 0 : private_->scene_->statistics().estimatedBytes;
     private_->backend_->setScene(private_->scene_);
+    ++private_->statistics_.requestedFrames;
+}
+
+void SceneSurface::setHiddenDrawingOwners(const QSet<canvas::SceneItemId>& owners) {
+    if (private_->hiddenDrawingOwners_ == owners) {
+        return;
+    }
+    private_->hiddenDrawingOwners_ = owners;
+    private_->backend_->setHiddenDrawingOwners(owners);
     ++private_->statistics_.requestedFrames;
 }
 
@@ -704,8 +908,12 @@ QImage SceneSurface::renderReferenceImage(const QSize& pixelSize,
     if (private_->scene_ == nullptr) {
         return {};
     }
-    return canvas::PainterSceneRenderer{}.renderReferenceImage(
-        *private_->scene_, private_->viewport_, pixelSize, private_->palette_, devicePixelRatio);
+    return canvas::PainterSceneRenderer{}.renderReferenceImage(*private_->scene_,
+                                                               private_->viewport_,
+                                                               pixelSize,
+                                                               private_->palette_,
+                                                               devicePixelRatio,
+                                                               private_->hiddenDrawingOwners_);
 }
 
 } // namespace aimora::studio::renderer

@@ -11,11 +11,11 @@
 
 #include <QDockWidget>
 #include <QHash>
+#include <QJsonArray>
 #include <QKeySequence>
 #include <QList>
 #include <QMainWindow>
 #include <QMetaObject>
-#include <QPointer>
 #include <QSet>
 #include <QSettings>
 #include <QStringList>
@@ -47,6 +47,24 @@ enum class WorkspaceRestoreStatus : std::uint8_t {
 };
 
 class DrawingWorkspace final : public QWidget {
+    bool objectDragActive_{false};
+    struct RadialGripDrag final {
+        QPointF center;
+        QSizeF radii;
+        bool circular{false};
+        int axis{0};
+        qreal factorX{1.0};
+        qreal factorY{1.0};
+    };
+    std::optional<RadialGripDrag> radialGripDrag_;
+    struct ParagraphResize final {
+        canvas::SceneText text;
+        qreal width{0};
+        bool submitted{false};
+        QPointF originPixel;
+    };
+    std::optional<ParagraphResize> paragraphResize_;
+
   public:
     using CanonicalEditHandler = std::function<bool(const commands::CanonicalEditRequest& request)>;
     using InspectionSelectionHandler =
@@ -55,11 +73,16 @@ class DrawingWorkspace final : public QWidget {
     explicit DrawingWorkspace(QWidget* parent = nullptr);
 
     void setScene(std::shared_ptr<const canvas::RetainedScene> scene);
+    void setPresentationScene(std::shared_ptr<const canvas::RetainedScene> scene);
     [[nodiscard]] renderer::SceneSurface* sceneSurface() const noexcept;
     void setThemeTokens(const themes::ThemeTokens& tokens);
     [[nodiscard]] const themes::ThemeTokens& themeTokens() const noexcept;
     void setElectricalPortSnaps(QVector<commands::SnapCandidate> ports);
     void setSemanticItemIds(QHash<quint64, QString> semanticItemIds);
+    void setSemanticMemberIds(QHash<quint64, QString> semanticMemberIds);
+    [[nodiscard]] bool replaceSelectionForSemanticIds(const QStringList& semanticIds,
+                                                      bool includeBlockMembers = false);
+    [[nodiscard]] bool beginSemanticCommand(QStringView command, QStringList semanticIds);
     void setCanonicalEditHandler(CanonicalEditHandler handler);
     void setCanonicalEditConfirmationRequired(bool required);
     void resolveCanonicalEdit(bool accepted);
@@ -74,6 +97,8 @@ class DrawingWorkspace final : public QWidget {
     void setGridSnapEnabled(bool enabled);
     void setGridVisible(bool visible);
     void setObjectSnapEnabled(bool enabled);
+    void setSegmentSnapKind(commands::SnapKind kind);
+    [[nodiscard]] commands::SnapKind segmentSnapKind() const noexcept;
     void setOrthoEnabled(bool enabled);
     void setPolarEnabled(bool enabled);
     [[nodiscard]] bool gridSnapEnabled() const noexcept;
@@ -85,6 +110,7 @@ class DrawingWorkspace final : public QWidget {
     [[nodiscard]] const commands::PrecisionViewport& precisionViewport() const noexcept;
     [[nodiscard]] QWidget* interactionSurface() const noexcept;
     [[nodiscard]] quint64 dispatchedCanonicalEditCount() const noexcept;
+    [[nodiscard]] bool requestPathVertexRemoval(canvas::SceneItemId itemId, int vertexIndex);
     [[nodiscard]] bool
     requestEquipmentPlacement(const QString& catalogId, bool assembly, const QPointF& scenePoint);
     [[nodiscard]] QSize sizeHint() const override;
@@ -94,6 +120,7 @@ class DrawingWorkspace final : public QWidget {
 
   private:
     void updatePointer(const QPointF& pixelPoint);
+    [[nodiscard]] bool showPathVertexMenu(const QPoint& pixelPoint);
     void applyViewport();
     void rememberZoomView(const commands::PrecisionViewport& previous);
     [[nodiscard]] bool zoomToDrawingBounds(bool selectedOnly);
@@ -112,6 +139,8 @@ class DrawingWorkspace final : public QWidget {
     commands::DrawingCommandSession commandSession_;
     QVector<commands::SnapCandidate> electricalPortSnaps_;
     QHash<quint64, QString> semanticItemIds_;
+    QHash<quint64, QString> semanticMemberIds_;
+    QStringList commandSemanticIds_;
     CanonicalEditHandler canonicalEditHandler_;
     InspectionSelectionHandler inspectionSelectionHandler_;
     std::function<void(const QString&)> commandInputHandler_;
@@ -237,6 +266,7 @@ class StudioMainWindow final : public QMainWindow {
     void addUnavailableAction(QMenu& target, const QString& explanation);
     [[nodiscard]] bool dispatchSemanticEdit(const commands::CanonicalEditRequest& request);
     [[nodiscard]] bool applyDrawingScene(const QJsonObject& payload);
+    void setPlotLineweightPreview(bool enabled);
 
     themes::ThemeController& themeController_;
     WorkspaceSettings workspaceSettings_;
@@ -246,6 +276,8 @@ class StudioMainWindow final : public QMainWindow {
     catalog::CatalogLibraryWidget* catalogLibrary_{nullptr};
     inspector::SchemaInspectorWidget* schemaInspector_{nullptr};
     QLineEdit* commandLine_{nullptr};
+    QJsonObject activeDrawingScenePayload_;
+    bool plotLineweightPreview_{false};
     QActionGroup* themeActionGroup_{nullptr};
     QHash<QString, QMenu*> menus_;
     QHash<QString, QAction*> actions_;
@@ -253,9 +285,11 @@ class StudioMainWindow final : public QMainWindow {
     QHash<QString, Qt::DockWidgetArea> defaultDockAreas_;
     protocol::ServiceClient* semanticEditClient_{nullptr};
     QString semanticProjectId_;
+    QJsonArray drawingLayers_;
+    QString currentDrawingLayerId_;
     QString semanticRevision_;
     QSet<QString> pendingSemanticRequests_;
-    QPointer<protocol::ServiceClient> projectClient_;
+    protocol::ServiceClient* projectClient_ = nullptr;
     QString pendingProjectOpen_;
     QString pendingProjectSave_;
     QMetaObject::Connection projectResponseConnection_;
