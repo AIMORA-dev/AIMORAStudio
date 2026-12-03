@@ -94,6 +94,13 @@ jobs:
         if: runner.os == 'Windows'
       - name: Verify install tree
         run: cmake --install build --config Release --prefix staging
+      - name: Verify installed Linux shell without SDK paths
+        if: runner.os == 'Linux'
+        run: >-
+          xvfb-run --auto-servernum
+          cmake
+          "-DAIMORA_INSTALLED_EXECUTABLE=${{ github.workspace }}/staging/bin/aimora-studio"
+          -P cmake/VerifyInstalledShell.cmake
       - name: Verify installed Windows shell without SDK paths
         if: runner.os == 'Windows'
         run: >-

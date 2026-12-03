@@ -45,6 +45,10 @@ void StudioMainWindow::createMenus() {
     newProject->setEnabled(false);
     newProject->setStatusTip(tr("Create a canonical drawing project through the Julia service."));
     connect(newProject, &QAction::triggered, this, [this]() {
+        if (projectFileActionHandler_) {
+            projectFileActionHandler_(true);
+            return;
+        }
         const QString path = QFileDialog::getSaveFileName(
             this, tr("New Drawing Project"), {}, tr("AIMORA Projects (*.aimora.yaml)"));
         if (!path.isEmpty()) {
@@ -60,6 +64,10 @@ void StudioMainWindow::createMenus() {
     openProject->setEnabled(false);
     openProject->setStatusTip(tr("Open a canonical drawing project through the Julia service."));
     connect(openProject, &QAction::triggered, this, [this]() {
+        if (projectFileActionHandler_) {
+            projectFileActionHandler_(false);
+            return;
+        }
         const QString path = QFileDialog::getOpenFileName(
             this, tr("Open Drawing Project"), {}, tr("AIMORA Projects (*.aimora.yaml)"));
         if (!path.isEmpty()) {

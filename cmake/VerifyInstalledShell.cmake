@@ -12,6 +12,7 @@ set(shell_environment
     --unset=QTDIR
     --unset=QT_DEBUG_PLUGINS
     --unset=QT_QPA_PLATFORM
+    --unset=LD_LIBRARY_PATH
 )
 if(WIN32)
     list(APPEND shell_environment

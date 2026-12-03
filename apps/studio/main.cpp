@@ -451,7 +451,7 @@ int main(int argc, char* argv[]) {
     }
     QString pendingProjectPath;
     bool pendingProjectCreation = false;
-    QString initialProjectPath = parser.positionalArguments().value(0);
+    const QString initialProjectPath = parser.positionalArguments().value(0);
     std::unique_ptr<aimora::studio::protocol::ServiceProcess> projectService;
     if (!parser.isSet(shellSmokeOption)) {
         aimora::studio::protocol::ServiceLaunchConfiguration configuration;
@@ -463,10 +463,7 @@ int main(int argc, char* argv[]) {
         }
         configuration.workerProgram = parser.value(workerProgramOption);
         configuration.workerArguments = parser.values(workerArgumentOption);
-        QAction* openAction = window.commandAction(QStringView{u"file.open"});
-        openAction->setEnabled(true);
-        openAction->setStatusTip(QObject::tr("Open a canonical AIMORA drawing project."));
-        const auto openOrCreateDrawing = [&, configuration](bool create) {
+        const auto openOrCreateDrawing = [&, configuration](bool create, QString path) {
             if (!pendingProjectPath.isEmpty()) {
                 return;
             }
@@ -478,21 +475,20 @@ int main(int argc, char* argv[]) {
                         "Save the current drawing before creating or opening another project."));
                 return;
             }
-            QString path =
-                create
-                    ? QFileDialog::getSaveFileName(&window,
-                                                   QObject::tr("New AIMORA Drawing"),
-                                                   {},
-                                                   QObject::tr("AIMORA projects (*.aimora.yaml)"),
-                                                   nullptr,
-                                                   QFileDialog::DontConfirmOverwrite)
-                : initialProjectPath.isEmpty()
-                    ? QFileDialog::getOpenFileName(
-                          &window,
-                          QObject::tr("Open AIMORA Project"),
-                          {},
-                          QObject::tr("AIMORA projects (*.aimora.yaml);;All files (*)"))
-                    : std::exchange(initialProjectPath, {});
+            if (path.isEmpty()) {
+                path = create ? QFileDialog::getSaveFileName(
+                                    &window,
+                                    QObject::tr("New AIMORA Drawing"),
+                                    {},
+                                    QObject::tr("AIMORA projects (*.aimora.yaml)"),
+                                    nullptr,
+                                    QFileDialog::DontConfirmOverwrite)
+                              : QFileDialog::getOpenFileName(
+                                    &window,
+                                    QObject::tr("Open AIMORA Project"),
+                                    {},
+                                    QObject::tr("AIMORA projects (*.aimora.yaml);;All files (*)"));
+            }
             if (path.isEmpty()) {
                 return;
             }
@@ -578,16 +574,13 @@ int main(int argc, char* argv[]) {
                 projectService->start();
             }
         };
-        QObject::connect(openAction, &QAction::triggered, &window, [openOrCreateDrawing]() {
-            openOrCreateDrawing(false);
-        });
-        QAction* newAction = window.commandAction(QStringView{u"file.new"});
-        newAction->setEnabled(true);
-        newAction->setStatusTip(
-            QObject::tr("Create an empty canonical drawing in a new .aimora.yaml file."));
-        QObject::connect(newAction, &QAction::triggered, &window, [openOrCreateDrawing]() {
-            openOrCreateDrawing(true);
-        });
+        window.setProjectFileActionHandler(
+            [openOrCreateDrawing](bool create) { openOrCreateDrawing(create, {}); });
+        if (!initialProjectPath.isEmpty()) {
+            QTimer::singleShot(0, &window, [openOrCreateDrawing, initialProjectPath]() {
+                openOrCreateDrawing(false, initialProjectPath);
+            });
+        }
     }
 
     if (parser.isSet(shellSmokeOption)) {
@@ -629,11 +622,6 @@ int main(int argc, char* argv[]) {
         window.showMaximized();
     } else {
         window.show();
-    }
-    if (!initialProjectPath.isEmpty()) {
-        QTimer::singleShot(0, &window, [&window]() {
-            window.commandAction(QStringView{u"file.open"})->trigger();
-        });
     }
     return application.exec();
 }

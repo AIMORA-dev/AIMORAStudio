@@ -225,6 +225,7 @@ class StudioMainWindow final : public QMainWindow {
     void saveWorkspace();
     void resetWorkspace();
     void bindInspectionService(protocol::ServiceClient* client);
+    void setProjectFileActionHandler(std::function<void(bool create)> handler);
     void bindProjectService(protocol::ServiceClient* client);
     [[nodiscard]] bool openDrawingProject(const QString& path);
     [[nodiscard]] bool createDrawingProject(const QString& path, const QString& name);
@@ -289,6 +290,7 @@ class StudioMainWindow final : public QMainWindow {
     QString currentDrawingLayerId_;
     QString semanticRevision_;
     QSet<QString> pendingSemanticRequests_;
+    std::function<void(bool create)> projectFileActionHandler_;
     protocol::ServiceClient* projectClient_ = nullptr;
     QString pendingProjectOpen_;
     QString pendingProjectSave_;

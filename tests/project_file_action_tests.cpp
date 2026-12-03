@@ -124,6 +124,18 @@ class ProjectFileActionTests final : public QObject {
             QCOMPARE(client.pendingRequestCount(), qsizetype{0});
             QVERIFY(!window.isWindowModified());
         }
+        {
+            ProjectDialogCancellation cancellation;
+            QList<bool> requestedOperations;
+            window.setProjectFileActionHandler(
+                [&requestedOperations](bool create) { requestedOperations.append(create); });
+            window.commandAction(QStringView{u"file.new"})->trigger();
+            window.commandAction(QStringView{u"file.open"})->trigger();
+            QCOMPARE(requestedOperations, (QList<bool>{true, false}));
+            QCOMPARE(cancellation.observedDialogs(), 0);
+            QCOMPARE(client.pendingRequestCount(), qsizetype{0});
+            window.setProjectFileActionHandler({});
+        }
         client.close();
         QTRY_VERIFY(!window.commandAction(QStringView{u"file.open"})->isEnabled());
         QVERIFY(!window.commandAction(QStringView{u"file.new"})->isEnabled());

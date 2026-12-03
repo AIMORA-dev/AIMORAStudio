@@ -156,6 +156,15 @@ void StudioMainWindow::bindInspectionService(protocol::ServiceClient* client) {
     schemaInspector_->bindServiceClient(client);
 }
 
+void StudioMainWindow::setProjectFileActionHandler(std::function<void(bool create)> handler) {
+    projectFileActionHandler_ = std::move(handler);
+    if (projectClient_ == nullptr) {
+        const bool canStartService = static_cast<bool>(projectFileActionHandler_);
+        commandAction(QStringView{u"file.new"})->setEnabled(canStartService);
+        commandAction(QStringView{u"file.open"})->setEnabled(canStartService);
+    }
+}
+
 void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
     for (const auto& entry :
          {qMakePair(QStringLiteral("file.new"), QStringLiteral("project.create")),
@@ -164,8 +173,10 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             if (projectClient_ != nullptr) {
                 disconnect(projectClient_, nullptr, action, nullptr);
             }
-            action->setEnabled(client != nullptr && client->isReady() &&
-                               client->capabilities().contains(entry.second));
+            const bool available = client == nullptr
+                                       ? static_cast<bool>(projectFileActionHandler_)
+                                       : client->isReady() && client->capabilities().contains(entry.second);
+            action->setEnabled(available);
             if (client != nullptr) {
                 connect(client,
                         &protocol::ServiceClient::stateChanged,
