@@ -1199,6 +1199,7 @@ bool DrawingCommandSession::prepareGripDestinationRetry() {
 
 bool DrawingCommandSession::prepareRejectedDestinationRetry() {
     if (isPointGripEdit()) {
+        pointerPoint_.reset();
         return prepareGripDestinationRetry();
     }
     const bool singleDestination = activeCommandId_ == QStringLiteral("modify.break_at_point") ||

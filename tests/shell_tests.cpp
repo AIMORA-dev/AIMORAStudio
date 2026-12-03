@@ -94,7 +94,7 @@ class ShellTests final : public QObject {
         QString error;
         QVERIFY2(preferences.load(local, error), qPrintable(error));
         local.setValue(QStringLiteral("appearance/theme"), QStringLiteral("light"));
-        local.setValue(QStringLiteral("interface/scalePercent"), 125);
+        local.setValue(QStringLiteral("interface/scalePercent"), QStringLiteral("125"));
         local.setValue(QStringLiteral("commands/aliases"),
                        QVariantMap{{QStringLiteral("P"), QStringLiteral("draw.polyline")}});
         local.setValue(QStringLiteral("service/program"), QStringLiteral("private-machine-path"));
@@ -103,6 +103,8 @@ class ShellTests final : public QObject {
         QVERIFY(file.open(QIODevice::ReadOnly));
         const auto bytes = file.readAll();
         QVERIFY(!bytes.contains("private-machine-path"));
+        QCOMPARE(QJsonDocument::fromJson(bytes).object().value(QStringLiteral("interface.scalePercent")),
+                 QJsonValue{125});
         QSettings other{root.filePath(QStringLiteral("other.ini")), QSettings::IniFormat};
         aimora::studio::shell::PortablePreferences relocated{path};
         QVERIFY2(relocated.load(other, error), qPrintable(error));
@@ -111,6 +113,29 @@ class ShellTests final : public QObject {
         QCOMPARE(other.value(QStringLiteral("interface/scalePercent")).toInt(), 125);
         QCOMPARE(other.value(QStringLiteral("commands/aliases")).toMap(),
                  local.value(QStringLiteral("commands/aliases")).toMap());
+    }
+
+    void portablePreferencesMigrateLegacyStringScale() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("settings.json"));
+        QFile file{path};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray legacy{R"({"interface.scalePercent":"100"})"};
+        QCOMPARE(file.write(legacy), qint64{legacy.size()});
+        file.close();
+
+        QSettings local{root.filePath(QStringLiteral("local.ini")), QSettings::IniFormat};
+        aimora::studio::shell::PortablePreferences preferences{path};
+        QString error;
+        QVERIFY2(preferences.load(local, error), qPrintable(error));
+        QCOMPARE(local.value(QStringLiteral("interface/scalePercent")).toInt(), 100);
+        QVERIFY2(preferences.save(local, error), qPrintable(error));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(file.readAll())
+                     .object()
+                     .value(QStringLiteral("interface.scalePercent")),
+                 QJsonValue{100});
     }
 
     void portablePreferencesRejectMalformedAndPreserveExternalEdits() {

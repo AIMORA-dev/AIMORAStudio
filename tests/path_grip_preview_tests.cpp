@@ -25,7 +25,11 @@ class PathGripPreviewTests final : public QObject {
         QVERIFY(
             !session.selectArcPoint(1, std::array<QPointF, 3>{{points[0], points[1], points[2]}}));
         QVERIFY(session.acceptGripDestination(QPointF{14, 4}));
-        QVERIFY(session.prepareGripDestinationRetry());
+        QVERIFY(session.prepareRejectedDestinationRetry());
+        QCOMPARE(session.preview().segments, (QVector<QLineF>{{points[0], points[1]},
+                                                              {points[1], points[2]}}));
+        session.updatePointer(QPointF{15, 5});
+        QCOMPARE(session.preview().segments[0].p2(), (QPointF{15, 5}));
         QVERIFY(session.acceptGripDestination(QPointF{15, 5}));
         QCOMPARE(session.preview().segments[0].p2(), (QPointF{15, 5}));
         session.cancel();

@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QString>
 #include <QStringList>
+#include <optional>
 #include <utility>
 
 namespace aimora::studio::shell {
@@ -41,14 +42,13 @@ class PortablePreferences final {
         values_ = document.object();
         const auto theme = values_.value(QStringLiteral("appearance.theme"));
         const auto scale = values_.value(QStringLiteral("interface.scalePercent"));
+        const auto scalePercent = parseScalePercent(scale);
         const auto aliases = values_.value(QStringLiteral("commands.aliases"));
         if ((!theme.isUndefined() &&
              (!theme.isString() || (theme.toString() != QStringLiteral("system") &&
                                     theme.toString() != QStringLiteral("light") &&
                                     theme.toString() != QStringLiteral("dark")))) ||
-            (!scale.isUndefined() &&
-             (!scale.isDouble() || scale.toDouble() < 75 || scale.toDouble() > 200 ||
-              scale.toDouble() != scale.toInt())) ||
+            (!scale.isUndefined() && !scalePercent.has_value()) ||
             (!aliases.isUndefined() && !aliases.isObject())) {
             error = QStringLiteral("Invalid theme, interface scale, or aliases in settings JSON.");
             return false;
@@ -59,6 +59,9 @@ class PortablePreferences final {
                 error = QStringLiteral("Command aliases must map strings to strings.");
                 return false;
             }
+        }
+        if (scalePercent.has_value()) {
+            values_.insert(QStringLiteral("interface.scalePercent"), *scalePercent);
         }
         for (const auto& key : keys()) {
             if (values_.contains(key)) {
@@ -90,7 +93,16 @@ class PortablePreferences final {
             QString localKey = key;
             localKey.replace(QLatin1Char('.'), QLatin1Char('/'));
             if (settings.contains(localKey)) {
-                values_.insert(key, QJsonValue::fromVariant(settings.value(localKey)));
+                auto value = QJsonValue::fromVariant(settings.value(localKey));
+                if (key == QStringLiteral("interface.scalePercent")) {
+                    const auto scalePercent = parseScalePercent(value);
+                    if (!scalePercent.has_value()) {
+                        error = QStringLiteral("Invalid interface scale in local settings.");
+                        return false;
+                    }
+                    value = QJsonValue{*scalePercent};
+                }
+                values_.insert(key, value);
             }
         }
         QSaveFile output{path_};
@@ -105,6 +117,22 @@ class PortablePreferences final {
     }
 
   private:
+    // Older Studio builds wrote the string representation returned by QSettings.
+    static std::optional<int> parseScalePercent(const QJsonValue& value) {
+        int percent = value.toInt();
+        if (value.isString()) {
+            const QString text = value.toString();
+            percent = text.toInt();
+            if (text != QString::number(percent)) {
+                return std::nullopt;
+            }
+        }
+        if (percent < 75 || percent > 200) {
+            return std::nullopt;
+        }
+        return percent;
+    }
+
     static QStringList keys() {
         return {QStringLiteral("appearance.theme"),
                 QStringLiteral("interface.scalePercent"),
