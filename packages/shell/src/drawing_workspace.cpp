@@ -1896,7 +1896,8 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                     if (mouseEvent->modifiers() == Qt::ShiftModifier) {
                         const QPointF cursor =
                             precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent);
-                        qreal bestDistance = snapSettings_.tolerancePixels / precisionViewport_.zoom;
+                        qreal bestDistance =
+                            snapSettings_.tolerancePixels / precisionViewport_.zoom;
                         qsizetype bestSegment = 0;
                         QPointF grabPoint;
                         for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
@@ -2049,8 +2050,10 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                     commandSemanticIds_.clear();
                     if (editRejectionHandler_) {
                         editRejectionHandler_(grip.circular
-                            ? tr("A circle requires a positive radius. Drag the grip away from the center.")
-                            : tr("An ellipse requires positive radii. Drag the grip away from the center."));
+                            ? tr("A circle requires a positive radius. "
+                                 "Drag the grip away from the center.")
+                            : tr("An ellipse requires positive radii. "
+                                 "Drag the grip away from the center."));
                     }
                 }
                 radialGripDrag_.reset();
@@ -2097,7 +2100,8 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         }
         const auto* mouseEvent = static_cast<QMouseEvent*>(event);
         if (mouseEvent->button() == Qt::LeftButton && mouseEvent->modifiers() == Qt::NoModifier &&
-            canonicalEditHandler_ && !submittedCommand_.has_value() && !editableTextIds_.isEmpty()) {
+            canonicalEditHandler_ && !submittedCommand_.has_value() &&
+            !editableTextIds_.isEmpty()) {
             const auto hits =
                 sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
             if (!hits.isEmpty() && editableTextIds_.contains(hits.front()) &&

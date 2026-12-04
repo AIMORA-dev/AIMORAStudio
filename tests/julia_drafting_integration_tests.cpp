@@ -953,7 +953,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 error->reject();
             } else if (auto* scale =
                            qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-                       scale != nullptr && scale->windowTitle() == QStringLiteral("Scale Drafting Objects")) {
+                       scale != nullptr &&
+                           scale->windowTitle() == QStringLiteral("Scale Drafting Objects")) {
                 errors.append(QStringLiteral("Ellipse grip already supplied both scale factors."));
                 scale->reject();
             }
@@ -1015,7 +1016,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTest::mousePress(ellipseSurface, Qt::LeftButton, Qt::NoModifier, grip);
         QTest::mouseMove(ellipseSurface, destination);
         QTest::mouseRelease(ellipseSurface, Qt::LeftButton, Qt::NoModifier, destination);
-        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != resizeBase || !errors.isEmpty(), 120000);
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != resizeBase || !errors.isEmpty(),
+                                 120000);
         QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
         const auto resized = ownerItem(responseScene(), owners[1])
                                  .value(QStringLiteral("ellipse_bounds"))
@@ -3975,8 +3977,10 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     if (answer == engineeringText) {
                         auto* preview =
                             prompt->findChild<QTextEdit*>(QStringLiteral("draftingTextPreview"));
-                        auto* accept = prompt->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
-                        if (prompt->textValue() != QStringLiteral("Feeder A") || preview == nullptr) {
+                        auto* accept =
+                            prompt->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+                        if (prompt->textValue() != QStringLiteral("Feeder A") ||
+                            preview == nullptr) {
                             errors.append(QStringLiteral("Missing source or live preview"));
                             prompt->reject();
                             return;
@@ -3990,8 +3994,10 @@ class JuliaDraftingIntegrationTests final : public QObject {
                         script.movePosition(QTextCursor::End);
                         if (!accept->isEnabled() ||
                             preview->toPlainText() != QStringLiteral("馈线 β\nCurrent Iα") ||
-                            script.charFormat().verticalAlignment() != QTextCharFormat::AlignSubScript) {
-                            errors.append(QStringLiteral("Live preview did not recover and format Unicode math"));
+                            script.charFormat().verticalAlignment() !=
+                                QTextCharFormat::AlignSubScript) {
+                            errors.append(QStringLiteral(
+                                "Live preview did not recover and format Unicode math"));
                         }
                         ++verifiedLivePreviews;
                     } else {

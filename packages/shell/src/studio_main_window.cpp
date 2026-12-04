@@ -177,7 +177,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             }
             const bool available = client == nullptr
                                        ? static_cast<bool>(projectFileActionHandler_)
-                                       : client->isReady() && client->capabilities().contains(entry.second);
+                                       : client->isReady() &&
+                                             client->capabilities().contains(entry.second);
             action->setEnabled(available);
             if (client != nullptr) {
                 connect(client,
@@ -593,7 +594,8 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                 }
             } else {
                 showDrawingRejection(errorMessage.isEmpty()
-                                         ? tr("The edit was rejected. Correct the input or press Esc to cancel.")
+                                         ? tr("The edit was rejected. "
+                                              "Correct the input or press Esc to cancel.")
                                          : errorMessage);
             }
         });

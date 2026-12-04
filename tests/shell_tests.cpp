@@ -103,7 +103,8 @@ class ShellTests final : public QObject {
         QVERIFY(file.open(QIODevice::ReadOnly));
         const auto bytes = file.readAll();
         QVERIFY(!bytes.contains("private-machine-path"));
-        QCOMPARE(QJsonDocument::fromJson(bytes).object().value(QStringLiteral("interface.scalePercent")),
+        QCOMPARE(QJsonDocument::fromJson(bytes).object().value(
+                     QStringLiteral("interface.scalePercent")),
                  QJsonValue{125});
         QSettings other{root.filePath(QStringLiteral("other.ini")), QSettings::IniFormat};
         aimora::studio::shell::PortablePreferences relocated{path};
