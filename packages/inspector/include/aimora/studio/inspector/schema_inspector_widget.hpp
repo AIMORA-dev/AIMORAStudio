@@ -33,6 +33,11 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] QString statusMessage() const;
 
   signals:
+    void canonicalProjectEdited(const QString& projectId,
+                                const QString& revision,
+                                bool modified,
+                                bool canUndo,
+                                bool canRedo);
     void affectedViewsChanged(const QStringList& modelPaths,
                               const QStringList& viewIds,
                               const QStringList& invalidatedResultIds);

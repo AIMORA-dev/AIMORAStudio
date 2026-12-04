@@ -742,6 +742,14 @@ void SchemaInspectorWidget::handleResponse(const QString& requestId,
         updateActions();
         return;
     }
+    const auto drawingRevision = result.value(QStringLiteral("drawing_revision")).toString();
+    if (!drawingRevision.isEmpty()) {
+        emit canonicalProjectEdited(result.value(QStringLiteral("project_id")).toString(),
+                                    drawingRevision,
+                                    result.value(QStringLiteral("modified")).toBool(),
+                                    result.value(QStringLiteral("can_undo")).toBool(),
+                                    result.value(QStringLiteral("can_redo")).toBool());
+    }
     emit affectedViewsChanged(
         jsonStringArray(result.value(QStringLiteral("affected_model_paths"))),
         jsonStringArray(result.value(QStringLiteral("affected_view_ids"))),

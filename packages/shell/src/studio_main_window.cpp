@@ -87,6 +87,26 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                 static_cast<void>(drawingWorkspace_->requestEquipmentPlacement(
                     catalogId, assembly, drawingWorkspace_->precisionViewport().center));
             });
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::canonicalProjectEdited,
+            this,
+            [this](const QString& projectId,
+                   const QString& revision,
+                   bool modified,
+                   bool canUndo,
+                   bool canRedo) {
+                if (semanticProjectId_ != projectId) {
+                    return;
+                }
+                semanticRevision_ = revision;
+                setWindowModified(modified);
+                if (auto* undo = commandAction(QStringView{u"edit.undo"}); undo != nullptr) {
+                    undo->setEnabled(canUndo);
+                }
+                if (auto* redo = commandAction(QStringView{u"edit.redo"}); redo != nullptr) {
+                    redo->setEnabled(canRedo);
+                }
+            });
     drawingWorkspace_->setInspectionSelectionHandler(
         [this](const QVector<canvas::SceneItemId>& selectedIds, bool quickEdit) {
             if (selectedIds.isEmpty()) {
