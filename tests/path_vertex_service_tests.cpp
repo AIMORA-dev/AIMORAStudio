@@ -990,14 +990,14 @@ class PathVertexServiceTests final : public QObject {
             points.append(QJsonArray{point.x(), point.y()});
         }
         if (recover) {
-            const auto beforeRejection = revision;
+            const QString beforeRejection = revision.toString();
             const auto rejected = edit(request.commandId, points, {owner}, request.attributes);
             QVERIFY(!rejected.has_value());
             const auto unchanged = pathRequest(*client,
                                                protocol::generated::Method::ProjectDescribe,
                                                {{QStringLiteral("project_id"), projectId}});
             QVERIFY(unchanged.has_value());
-            QCOMPARE(unchanged->value(QStringLiteral("revision")), beforeRejection);
+            QCOMPARE(unchanged->value(QStringLiteral("revision")).toString(), beforeRejection);
             QCOMPARE(unchanged->value(QStringLiteral("drawing_scene")).toObject(), original);
             workspace.resolveCanonicalEdit(false);
             pointer(QEvent::MouseButtonPress, destination, Qt::LeftButton, Qt::LeftButton);

@@ -236,7 +236,9 @@ class ShellTests final : public QObject {
         auto* join = window.commandAction(QStringView{u"modify.join_lines"});
         QVERIFY(path != nullptr);
         QVERIFY(segment != nullptr);
-        QVERIFY(join != nullptr);
+        if (join == nullptr) {
+            QFAIL("Missing required test object: join");
+        }
         QVERIFY(path != segment);
         QMenu* drawingMenu = nullptr;
         for (auto* object : path->associatedObjects()) {
@@ -245,7 +247,9 @@ class ShellTests final : public QObject {
                 break;
             }
         }
-        QVERIFY(drawingMenu != nullptr);
+        if (drawingMenu == nullptr) {
+            QFAIL("Missing required test object: drawingMenu");
+        }
         const auto actions = drawingMenu->actions();
         QVERIFY(actions.contains(segment));
         QVERIFY(actions.indexOf(path) < actions.indexOf(segment));
@@ -1058,7 +1062,9 @@ void ShellTests::shellDefaultsToMenuAndCanvasOnly() {
     QCOMPARE(window.drawingWorkspace()->commandAliases().value(QStringLiteral("xref")),
              QStringLiteral("cross_reference.update"));
     QAction* plotLineweightPreview = window.commandAction(QStringView{u"view.plot-lineweights"});
-    QVERIFY(plotLineweightPreview != nullptr);
+    if (plotLineweightPreview == nullptr) {
+        QFAIL("Missing required test object: plotLineweightPreview");
+    }
     QVERIFY(plotLineweightPreview->isCheckable());
     plotLineweightPreview->trigger();
     QVERIFY(plotLineweightPreview->isChecked());
@@ -1092,7 +1098,9 @@ void ShellTests::panelsShowPinFloatAndHide() {
     QAction* inspectorAction = window.commandAction(QStringView{u"view.inspector"});
     auto* inspectorPanel = window.panel(QStringView{u"panel.inspector"});
     QVERIFY(inspectorAction != nullptr);
-    QVERIFY(inspectorPanel != nullptr);
+    if (inspectorPanel == nullptr) {
+        QFAIL("Missing required test object: inspectorPanel");
+    }
     QCOMPARE(inspectorAction->shortcut(), QKeySequence{QStringLiteral("F4")});
 
     inspectorAction->trigger();

@@ -150,8 +150,12 @@ class ProjectFileActionTests final : public QObject {
         aimora::studio::shell::StudioMainWindow window{theme, settings};
         auto* create = window.commandAction(QStringView{u"file.new"});
         auto* open = window.commandAction(QStringView{u"file.open"});
-        QVERIFY(create != nullptr);
-        QVERIFY(open != nullptr);
+        if (create == nullptr) {
+            QFAIL("Missing required test object: create");
+        }
+        if (open == nullptr) {
+            QFAIL("Missing required test object: open");
+        }
         QVERIFY(!create->isEnabled());
         QVERIFY(!open->isEnabled());
         QCOMPARE(create->shortcut(), QKeySequence{QKeySequence::New});

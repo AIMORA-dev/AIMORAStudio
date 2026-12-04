@@ -2002,7 +2002,9 @@ void InteractionTests::nativeDrawingSaveTracksConfirmedRevision() {
     QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 3000);
     QVERIFY(!window.isWindowModified());
     QAction* save = window.commandAction(QStringView{u"file.save"});
-    QVERIFY(save != nullptr);
+    if (save == nullptr) {
+        QFAIL("Missing required test object: save");
+    }
     QVERIFY(save->isEnabled());
     const QString originalRevision = window.semanticRevision();
     auto* workspace = window.drawingWorkspace();

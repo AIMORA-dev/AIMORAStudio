@@ -5118,7 +5118,9 @@ class JuliaDraftingIntegrationTests final : public QObject {
             process.state() == ServiceProcess::State::Ready,
             qPrintable(process.failureCode() + QStringLiteral(": ") + process.failureMessage()));
         ServiceClient* client = process.client();
-        QVERIFY(client != nullptr);
+        if (client == nullptr) {
+            QFAIL("Missing required test object: client");
+        }
         QVERIFY(client->capabilities().contains(QStringLiteral("project.save")));
         QSignalSpy responses{client, &ServiceClient::responseReceived};
         QSignalSpy responseFailures{client, &ServiceClient::responseFailureDetailsReceived};

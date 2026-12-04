@@ -350,7 +350,9 @@ class ShellAccessibilityTests final : public QObject {
         surface->setFocus(Qt::TabFocusReason);
         QCoreApplication::processEvents();
         auto* accessible = QAccessible::queryAccessibleInterface(surface);
-        QVERIFY(accessible != nullptr);
+        if (accessible == nullptr) {
+            QFAIL("Missing required test object: accessible");
+        }
         QVERIFY(accessible->isValid());
         QVERIFY2(!accessible->text(QAccessible::Name).trimmed().isEmpty(),
                  "The drafting canvas needs a meaningful accessible name.");
@@ -371,7 +373,9 @@ class ShellAccessibilityTests final : public QObject {
         window.show();
         QCoreApplication::processEvents();
         auto* rootInterface = QAccessible::queryAccessibleInterface(&window);
-        QVERIFY(rootInterface != nullptr);
+        if (rootInterface == nullptr) {
+            QFAIL("Missing required test object: rootInterface");
+        }
         QVERIFY(rootInterface->isValid());
         QVector<QAccessibleInterface*> pending{rootInterface};
         QSet<QAccessibleInterface*> visited;

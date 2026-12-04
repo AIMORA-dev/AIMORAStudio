@@ -696,7 +696,9 @@ class SegmentSnapTests final : public QObject {
         auto* nearest = window.commandAction(QStringView{u"view.segment-snap-nearest"});
         auto* perpendicular = window.commandAction(QStringView{u"view.segment-snap-perpendicular"});
         auto* tangent = window.commandAction(QStringView{u"view.segment-snap-tangent"});
-        QVERIFY(standard && nearest && perpendicular && tangent);
+        if (!(standard && nearest && perpendicular && tangent)) {
+            QFAIL("Missing one or more segment snap actions");
+        }
         QVERIFY(standard->isChecked());
         nearest->trigger();
         QVERIFY(nearest->isChecked() && !standard->isChecked() && !perpendicular->isChecked() &&
