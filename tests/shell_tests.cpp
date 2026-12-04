@@ -13,7 +13,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QImage>
 #include <QInputMethodEvent>
@@ -23,8 +25,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPair>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStatusBar>
@@ -33,6 +37,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QtTest>
+#include <algorithm>
 
 namespace {
 
@@ -221,6 +226,73 @@ class ShellTests final : public QObject {
         controller.setRequestedMode(aimora::studio::themes::ThemeMode::Dark);
         QCOMPARE(workspace->sceneSurface()->scene()->styles().first().stroke,
                  aimora::studio::themes::darkThemeTokens().textPrimary);
+    }
+
+    void interruptedSaveKeepsTheDrawingAndOffersTheOriginalPath() {
+        using namespace aimora::studio::protocol;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto projectPath = root.filePath(QStringLiteral("project.aimora.yaml"));
+        QFile project{projectPath};
+        QVERIFY(project.open(QIODevice::WriteOnly));
+        project.close();
+        QSettings settings{root.filePath(QStringLiteral("save-recovery.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/aimora_studio_mock_service") +
+#ifdef Q_OS_WIN
+                                QStringLiteral(".exe");
+#else
+                                QString{};
+#endif
+        configuration.allowedRoots = {root.path()};
+        configuration.maximumAutomaticRestarts = 0;
+        ServiceProcess service{configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 10000);
+        auto* client = service.client();
+        if (client == nullptr) {
+            QFAIL("Missing ready project service client.");
+        }
+        window.bindProjectService(client);
+        window.show();
+        QVERIFY(window.openDrawingProject(projectPath));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 10000);
+        auto* workspace = window.drawingWorkspace();
+        QVERIFY(workspace->executeCommandText(QStringView{u"draw.line"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"0,0"}));
+        QVERIFY(workspace->executeCommandText(QStringView{u"40,0"}));
+        static_cast<void>(workspace->executeCommandText(QStringView{}));
+        QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
+        const auto scene = workspace->sceneSurface()->scene();
+
+        QVERIFY(window.saveDrawingProject());
+        client->close();
+
+        auto* recovery = window.findChild<QMessageBox*>();
+        if (recovery == nullptr) {
+            QFAIL("Save recovery dialog was not shown.");
+        }
+        const auto canonicalPath = QFileInfo{projectPath}.canonicalFilePath();
+        QVERIFY(recovery->informativeText().contains(canonicalPath));
+        QVERIFY(recovery->informativeText().contains(QStringLiteral("separate Studio window")));
+        QVERIFY(window.isWindowModified());
+        QCOMPARE(workspace->sceneSurface()->scene(), scene);
+        auto buttons = recovery->buttons();
+        auto copyPath = std::find_if(buttons.begin(), buttons.end(), [](const auto* button) {
+            return button->text() == QStringLiteral("Copy File Path");
+        });
+        if (copyPath == buttons.end()) {
+            QFAIL("Save recovery is missing the Copy File Path action.");
+        }
+        (*copyPath)->click();
+        QCOMPARE(QApplication::clipboard()->text(), canonicalPath);
+        QVERIFY(window.isWindowModified());
+        QCOMPARE(workspace->sceneSurface()->scene(), scene);
     }
 
     void connectedPathIsThePrimaryDrawingAction() {

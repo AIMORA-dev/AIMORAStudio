@@ -298,6 +298,7 @@ class StudioMainWindow final : public QMainWindow {
     std::function<void(bool create)> projectFileActionHandler_;
     protocol::ServiceClient* projectClient_ = nullptr;
     QString pendingProjectOpen_;
+    QString pendingProjectPath_;
     QString pendingProjectSave_;
     QMetaObject::Connection projectResponseConnection_;
     QMetaObject::Connection projectStateConnection_;

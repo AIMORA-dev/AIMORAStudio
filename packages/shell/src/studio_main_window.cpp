@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QFileInfo>
 #include <QFont>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -24,6 +25,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStatusBar>
@@ -201,6 +203,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
         projectClient_ = client;
     }
     pendingProjectOpen_.clear();
+    pendingProjectPath_.clear();
     pendingProjectSave_.clear();
     if (QAction* save = commandAction(QStringView{u"file.save"}); save != nullptr) {
         save->setEnabled(false);
@@ -250,6 +253,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 return;
             }
             pendingProjectOpen_.clear();
+            const QString openedPath = std::exchange(pendingProjectPath_, {});
             if (!ok) {
                 QMessageBox::warning(this, tr("Open Project"), errorMessage);
                 return;
@@ -351,6 +355,10 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 save->setEnabled(result.value(QStringLiteral("can_save")).toBool() &&
                                  client->capabilities().contains(QStringLiteral("project.save")));
             }
+            const QFileInfo openedFile{openedPath};
+            const QString canonicalPath = openedFile.canonicalFilePath();
+            setWindowFilePath(canonicalPath.isEmpty() ? openedFile.absoluteFilePath()
+                                                      : canonicalPath);
             setWindowTitle(tr("%1[*] - %2")
                                .arg(result.value(QStringLiteral("display_name")).toString(),
                                     core::ApplicationInfo::productName()));
@@ -358,15 +366,19 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
 }
 
 void StudioMainWindow::handleProjectServiceUnavailable() {
-    const bool interrupted = !pendingProjectSave_.isEmpty() || !pendingSemanticRequests_.isEmpty();
+    const bool saveInterrupted = !pendingProjectSave_.isEmpty();
+    const bool interrupted = saveInterrupted || !pendingSemanticRequests_.isEmpty();
     if (interrupted) {
         setWindowModified(true);
     }
     bindInspectionService(nullptr);
     bindProjectService(nullptr);
     if (interrupted && commandLine_ != nullptr) {
-        const QString explanation = tr("Service connection lost. The pending operation's outcome "
-                                       "is unknown; the last displayed scene is retained.");
+        const QString explanation =
+            saveInterrupted
+                ? tr("Studio could not confirm the save. The current drawing is still open.")
+                : tr("Service connection lost. The pending operation's outcome is unknown; "
+                     "the last displayed scene is retained.");
         commandLine_->setProperty("aimoraInputRejected", true);
         commandLine_->setPlaceholderText(explanation);
         commandLine_->setAccessibleDescription(explanation);
@@ -375,6 +387,26 @@ void StudioMainWindow::handleProjectServiceUnavailable() {
                 dock->show();
             }
         }
+    }
+    const QString projectPath = windowFilePath();
+    if (saveInterrupted && !projectPath.isEmpty()) {
+        auto* recovery = new QMessageBox(QMessageBox::Warning,
+                                         tr("Save Could Not Be Confirmed"),
+                                         tr("Studio could not confirm the save."),
+                                         QMessageBox::Close,
+                                         this);
+        recovery->setAttribute(Qt::WA_DeleteOnClose);
+        recovery->setTextFormat(Qt::PlainText);
+        recovery->setInformativeText(
+            tr("Keep this window open. To check the saved drawing, open this file by its "
+               "existing path in a separate Studio window:\n%1")
+                .arg(projectPath));
+        auto* copyPath = recovery->addButton(tr("Copy File Path"), QMessageBox::ActionRole);
+        connect(copyPath, &QPushButton::clicked, recovery, [projectPath]() {
+            QApplication::clipboard()->setText(projectPath);
+        });
+        recovery->setDefaultButton(QMessageBox::Close);
+        recovery->open();
     }
 }
 
@@ -393,7 +425,11 @@ bool StudioMainWindow::openDrawingProject(const QString& path) {
     pendingProjectOpen_ = projectClient_->sendRequest(
         protocol::generated::Method::ProjectOpen,
         {{QStringLiteral("path"), path}, {QStringLiteral("mode"), QStringLiteral("drafting")}});
-    return !pendingProjectOpen_.isEmpty();
+    if (pendingProjectOpen_.isEmpty()) {
+        return false;
+    }
+    pendingProjectPath_ = path;
+    return true;
 }
 
 bool StudioMainWindow::saveDrawingProject() {
@@ -427,7 +463,11 @@ bool StudioMainWindow::createDrawingProject(const QString& path, const QString& 
     pendingProjectOpen_ = projectClient_->sendRequest(
         protocol::generated::Method::ProjectCreate,
         {{QStringLiteral("path"), path}, {QStringLiteral("name"), name}});
-    return !pendingProjectOpen_.isEmpty();
+    if (pendingProjectOpen_.isEmpty()) {
+        return false;
+    }
+    pendingProjectPath_ = path;
+    return true;
 }
 
 void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
