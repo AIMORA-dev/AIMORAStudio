@@ -107,10 +107,9 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                     }
                 }
             }
-            if (!inspectionIdentityResolver_) {
-                return;
-            }
-            const auto identity = inspectionIdentityResolver_(selectedIds);
+            const auto identity = inspectionIdentityResolver_
+                                      ? inspectionIdentityResolver_(selectedIds)
+                                      : drawingInspectionIdentity(selectedIds);
             if (!identity.has_value()) {
                 schemaInspector_->clearInspection();
                 return;
@@ -272,6 +271,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             }
             bindInspectionService(client);
             bindSemanticEditService(client, projectId, revision);
+            semanticDrawingViewId_ = result.value(QStringLiteral("drawing_view_id")).toString();
+            schemaInspector_->clearInspection();
             drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
             setProperty("aimoraDrawingBlocks",
                         result.value(QStringLiteral("drawing_blocks")).toArray().toVariantList());
@@ -692,6 +693,31 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
         }
     }
     return true;
+}
+
+std::optional<inspector::InspectionIdentity>
+StudioMainWindow::drawingInspectionIdentity(const QVector<canvas::SceneItemId>& selectedIds) const {
+    if (selectedIds.size() != 1 || semanticProjectId_.isEmpty() ||
+        semanticDrawingViewId_.isEmpty()) {
+        return std::nullopt;
+    }
+    const auto instances =
+        activeDrawingScenePayload_.value(QStringLiteral("symbol_instances")).toArray();
+    for (const auto& value : instances) {
+        const auto instance = value.toObject();
+        if (instance.value(QStringLiteral("item_id")).toString().toULongLong() !=
+            selectedIds.first()) {
+            continue;
+        }
+        const auto asset = instance.value(QStringLiteral("owner_id")).toString();
+        const auto projection = instance.value(QStringLiteral("projection_id")).toString();
+        if (asset.isEmpty() || projection.isEmpty()) {
+            return std::nullopt;
+        }
+        return inspector::InspectionIdentity{
+            semanticProjectId_, asset, {asset}, projection, semanticDrawingViewId_, {}, {}};
+    }
+    return std::nullopt;
 }
 
 void StudioMainWindow::setPlotLineweightPreview(const bool enabled) {

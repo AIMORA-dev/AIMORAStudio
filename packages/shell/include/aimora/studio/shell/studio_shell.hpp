@@ -272,6 +272,8 @@ class StudioMainWindow final : public QMainWindow {
     [[nodiscard]] bool dispatchSemanticEdit(const commands::CanonicalEditRequest& request);
     void showDrawingRejection(const QString& explanation);
     [[nodiscard]] bool applyDrawingScene(const QJsonObject& payload);
+    [[nodiscard]] std::optional<inspector::InspectionIdentity>
+    drawingInspectionIdentity(const QVector<canvas::SceneItemId>& selectedIds) const;
     void setPlotLineweightPreview(bool enabled);
 
     themes::ThemeController& themeController_;
@@ -291,6 +293,7 @@ class StudioMainWindow final : public QMainWindow {
     QHash<QString, Qt::DockWidgetArea> defaultDockAreas_;
     protocol::ServiceClient* semanticEditClient_{nullptr};
     QString semanticProjectId_;
+    QString semanticDrawingViewId_;
     QJsonArray drawingLayers_;
     QString currentDrawingLayerId_;
     QString semanticRevision_;

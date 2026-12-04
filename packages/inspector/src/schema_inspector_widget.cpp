@@ -317,7 +317,9 @@ void SchemaInspectorWidget::bindServiceClient(protocol::ServiceClient* client) {
                 &protocol::ServiceClient::responseFailureDetailsReceived,
                 this,
                 [this](const QString& requestId, const QJsonObject& details) {
-                    state_->failureDetails.insert(requestId, details);
+                    if (state_->pending.contains(requestId)) {
+                        state_->failureDetails.insert(requestId, details);
+                    }
                 });
     state_->destroyedConnection = connect(client, &QObject::destroyed, this, [this]() {
         state_->client = nullptr;
@@ -371,6 +373,8 @@ bool SchemaInspectorWidget::setDocument(const QJsonObject& object) {
 }
 
 void SchemaInspectorWidget::clearInspection() {
+    state_->pending.removeIf(
+        [](auto request) { return request.value() == RequestOperation::Describe; });
     state_->requestedIdentity.reset();
     state_->document.reset();
     state_->draft.clear();
@@ -507,6 +511,16 @@ void SchemaInspectorWidget::renderDocument() {
                 connect(model, &QAbstractItemModel::dataChanged, this, [this, path = field.path]() {
                     stageTable(path);
                 });
+            } else if (field.readOnly) {
+                auto* valueLabel = new QLabel{editorContainer};
+                valueLabel->setTextFormat(Qt::PlainText);
+                valueLabel->setText(value.mixed ? tr("Mixed values")
+                                                : inspectionJsonText(value.value));
+                valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                                    Qt::TextSelectableByKeyboard);
+                valueLabel->setAccessibleName(tr("%1: %2").arg(field.label, valueLabel->text()));
+                binding.editor = valueLabel;
+                editorLayout->addWidget(valueLabel, 1);
             } else {
                 auto* editor = new QLineEdit{editorContainer};
                 editor->setText(value.mixed ? QString{} : inspectionJsonText(value.value));
@@ -543,8 +557,10 @@ void SchemaInspectorWidget::renderDocument() {
 
             binding.editor->setObjectName(
                 QStringLiteral("aimora.inspector.field.%1").arg(field.path));
-            binding.editor->setAccessibleName(field.label);
-            binding.editor->setEnabled(!field.readOnly);
+            if (qobject_cast<QLabel*>(binding.editor) == nullptr) {
+                binding.editor->setAccessibleName(field.label);
+                binding.editor->setEnabled(!field.readOnly);
+            }
             const QString details = issueText(value);
             if (!details.isEmpty()) {
                 binding.editor->setToolTip(details);
@@ -673,6 +689,8 @@ void SchemaInspectorWidget::reloadAuthoritative() {
         setStatus(tr("The Julia inspection service is not ready."), true);
         return;
     }
+    state_->pending.removeIf(
+        [](auto request) { return request.value() == RequestOperation::Describe; });
     const QString requestId = state_->client->sendRequest(
         protocol::generated::Method::InspectorDescribe, state_->requestedIdentity->toRequest());
     if (requestId.isEmpty()) {
