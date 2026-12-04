@@ -57,9 +57,9 @@ class ProjectFileActionTests final : public QObject {
         aimora::studio::themes::ThemeController theme{*qApp, themeSettings};
         aimora::studio::shell::StudioMainWindow window{theme, settings};
         QLocalServer server;
-        const QString endpoint = QStringLiteral("aimora-project-actions-") +
+        const QString endpoint = QStringLiteral("a-") +
                                  QUuid::createUuid().toString(QUuid::WithoutBraces);
-        QVERIFY(server.listen(endpoint));
+        QVERIFY2(server.listen(endpoint), qPrintable(server.errorString()));
         connect(&server, &QLocalServer::newConnection, &server, [&server]() {
             auto* peer = server.nextPendingConnection();
             const auto buffer = std::make_shared<QByteArray>();
