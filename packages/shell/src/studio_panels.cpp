@@ -88,18 +88,22 @@ void StudioMainWindow::createPanels() {
     QMenu* viewMenu = menu(QStringView{u"view"});
     QAction* panelInsertionAnchor = viewMenu->actions().front();
 
+    projectBrowser_ = new QTreeWidget;
+    projectBrowser_->setHeaderLabels({tr("Equipment"), tr("Model")});
+    projectBrowser_->setAccessibleName(tr("Canonical project equipment"));
     StudioDockWidget* projectPanel = addPanel(
-        QStringLiteral("panel.project-browser"),
-        tr("Project Browser"),
-        Qt::LeftDockWidgetArea,
-        createInformationPanel(
-            tr("Project Browser"),
-            tr(
-                "Project, drawing, study, result, and report trees will be populated "
-                "from canonical Julia sessions."
-            )
-        )
-    );
+        QStringLiteral("panel.project-browser"), tr("Project Browser"),
+        Qt::LeftDockWidgetArea, projectBrowser_);
+    connect(projectBrowser_, &QTreeWidget::currentItemChanged, this,
+        [this](QTreeWidgetItem* item, QTreeWidgetItem*) {
+            if (item == nullptr) {
+                return;
+            }
+            const QString owner = item->data(0, Qt::UserRole).toString();
+            if (!owner.isEmpty()) {
+                static_cast<void>(drawingWorkspace_->replaceSelectionForSemanticIds({owner}));
+            }
+        });
     QAction* projectAction = registerAction(
         QStringLiteral("view.project-browser"),
         tr("Project Browser"),

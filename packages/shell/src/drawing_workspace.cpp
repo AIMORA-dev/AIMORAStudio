@@ -1268,6 +1268,8 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     if (normalized == QStringLiteral("cancel")) {
         zoomOptionPending_ = false;
         commandSession_.cancel();
+        equipmentToPlace_.clear();
+        interactionSurface_->unsetCursor();
         commandSemanticIds_.clear();
         marqueeActive_ = false;
         panning_ = false;
@@ -1422,10 +1424,12 @@ void DrawingWorkspace::rememberZoomView(const commands::PrecisionViewport& previ
 }
 
 bool DrawingWorkspace::zoomToExtents() {
-    return zoomToDrawingBounds(false);
+    fitDrawingOnResize_ = zoomToDrawingBounds(false);
+    return fitDrawingOnResize_;
 }
 
 bool DrawingWorkspace::zoomToSelection() {
+    fitDrawingOnResize_ = false;
     return zoomToDrawingBounds(true);
 }
 
@@ -1582,6 +1586,11 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     const QSizeF pixelExtent = interactionSurface_->size();
     switch (event->type()) {
+    case QEvent::Resize:
+        if (fitDrawingOnResize_) {
+            static_cast<void>(zoomToDrawingBounds(false));
+        }
+        return QWidget::eventFilter(watched, event);
     case QEvent::DragEnter: {
         auto* dragEvent = static_cast<QDragEnterEvent*>(event);
         if (dragEvent->mimeData()->hasFormat(
@@ -1626,6 +1635,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
         if (panning_) {
+            fitDrawingOnResize_ = false;
             precisionViewport_.panBy(mouseEvent->position() - previousPanPixel_);
             previousPanPixel_ = mouseEvent->position();
             applyViewport();
@@ -1640,6 +1650,16 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::MouseButtonPress: {
         auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (mouseEvent->button() == Qt::LeftButton && !equipmentToPlace_.isEmpty()) {
+            updatePointer(mouseEvent->position());
+            const QString catalogueId = std::exchange(equipmentToPlace_, {});
+            interactionSurface_->unsetCursor();
+            if (!requestEquipmentPlacement(catalogueId, placeAssembly_, pointerSnap_.scenePoint) &&
+                editRejectionHandler_) {
+                editRejectionHandler_(tr("The equipment location could not be submitted."));
+            }
+            return true;
+        }
         if (paragraphResize_.has_value()) {
             return true;
         }
@@ -1971,9 +1991,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             if (!plainPress || !selectedHit) {
                 selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
             }
-            if (inspectionSelectionHandler_) {
-                inspectionSelectionHandler_(selection_.selectedIds(), false);
-            }
+            inspectionPressPending_ = true;
             if (plainPress && canonicalEditHandler_ && !submittedCommand_.has_value() &&
                 !selection_.selectedIds().isEmpty() &&
                 commandSession_.begin(QStringView{u"modify.move"}) ==
@@ -2019,12 +2037,17 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             interactionSurface_->update();
             return true;
         }
+        const bool inspectOnRelease = mouseEvent->button() == Qt::LeftButton &&
+            std::exchange(inspectionPressPending_, false);
         if (objectDragActive_ && mouseEvent->button() == Qt::LeftButton) {
             objectDragActive_ = false;
             if (QLineF{dragOriginPixel_, mouseEvent->position()}.length() < 3.0) {
                 commandSession_.cancel();
                 radialGripDrag_.reset();
                 commandSemanticIds_.clear();
+                if (inspectOnRelease && inspectionSelectionHandler_) {
+                    inspectionSelectionHandler_(selection_.selectedIds(), false);
+                }
                 interactionSurface_->update();
                 return true;
             }
@@ -2070,6 +2093,9 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             panning_ = false;
             interactionSurface_->setCursor(Qt::BlankCursor);
             return true;
+        }
+        if (inspectOnRelease && inspectionSelectionHandler_) {
+            inspectionSelectionHandler_(selection_.selectedIds(), false);
         }
         if (mouseEvent->button() != Qt::LeftButton || !marqueeActive_) {
             return false;
@@ -2127,6 +2153,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                                      : static_cast<qreal>(wheelEvent->pixelDelta().y()) / 120.0;
         const auto previous = precisionViewport_;
         if (precisionViewport_.zoomAt(wheelEvent->position(), pixelExtent, wheelSteps)) {
+            fitDrawingOnResize_ = false;
             rememberZoomView(previous);
             applyViewport();
             updatePointer(wheelEvent->position());
@@ -2401,6 +2428,16 @@ bool DrawingWorkspace::dispatchCanonicalEdit(const commands::CanonicalEditReques
     }
     ++dispatchedCanonicalEditCount_;
     return true;
+}
+
+void DrawingWorkspace::startEquipmentPlacement(const QString& catalogId, const bool assembly) {
+    if (!canonicalEditHandler_ || commandSession_.isActive() || submittedCommand_.has_value()) {
+        return;
+    }
+    equipmentToPlace_ = catalogId;
+    placeAssembly_ = assembly;
+    interactionSurface_->setFocus(Qt::ShortcutFocusReason);
+    interactionSurface_->setCursor(Qt::CrossCursor);
 }
 
 bool DrawingWorkspace::requestEquipmentPlacement(const QString& catalogId,

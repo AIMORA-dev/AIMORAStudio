@@ -65,6 +65,7 @@ class CatalogLibraryWidget final : public QWidget {
     [[nodiscard]] QString selectedEntryId() const;
     [[nodiscard]] QString statusMessage() const;
 
+    void setPlacementContext(const QJsonObject& equipment);
     void setSearchQuery(const QString& query);
     void setScopeFilter(const QString& scope);
     void setCategoryFilter(const QString& category);

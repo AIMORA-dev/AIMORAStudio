@@ -14,6 +14,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
 #include <QFont>
 #include <QInputDialog>
@@ -25,13 +27,20 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
+#include <QPainterPath>
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QTimer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStatusBar>
+#include <QTableWidget>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -42,6 +51,70 @@ constexpr int defaultWindowWidth = 1440;
 constexpr int defaultWindowHeight = 900;
 constexpr int minimumWindowWidth = 800;
 constexpr int minimumWindowHeight = 600;
+
+class TransientPlot final : public QWidget {
+  public:
+    TransientPlot(QString name, QJsonArray time, QJsonArray values, QWidget* parent)
+        : QWidget{parent}, name_{std::move(name)}, time_(std::move(time)), values_(std::move(values)) {
+        setAccessibleName(name_);
+        setAccessibleDescription(tr("Waveform versus time. Exact samples are available in the Samples tab."));
+        setMinimumHeight(155);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        const QRectF plot = rect().adjusted(68, 23, -27, -31);
+        if (plot.isEmpty()) {
+            return;
+        }
+        const qreal first = time_.first().toDouble();
+        const qreal last = time_.last().toDouble();
+        if (last <= first) {
+            return;
+        }
+        qreal low = 0.0;
+        qreal high = 0.0;
+        for (const QJsonValue value : values_) {
+            low = std::min(low, value.toDouble());
+            high = std::max(high, value.toDouble());
+        }
+        if (low == high) {
+            high = low + 1.0;
+        }
+        QPainter painter{this};
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(palette().color(QPalette::Text));
+        painter.drawText(QRectF{plot.left(), 0, plot.width(), 20}, Qt::AlignLeft, name_);
+        painter.drawRect(plot);
+        painter.drawText(QRectF{0, plot.top() - 8, 63, 18}, Qt::AlignRight,
+                         QString::number(high, 'g', 4));
+        painter.drawText(QRectF{0, plot.bottom() - 8, 63, 18}, Qt::AlignRight,
+                         QString::number(low, 'g', 4));
+        painter.drawText(QRectF{plot.left(), plot.bottom() + 3, plot.width(), 22}, Qt::AlignLeft,
+                         tr("%1 ms").arg(QString::number(first * 1000.0, 'g', 6)));
+        painter.drawText(QRectF{plot.left(), plot.bottom() + 3, plot.width(), 22}, Qt::AlignRight,
+                         tr("%1 ms").arg(QString::number(last * 1000.0, 'g', 6)));
+        QPainterPath waveform;
+        for (qsizetype index = 0; index < time_.size(); ++index) {
+            const QPointF point{
+                plot.left() + plot.width() * (time_.at(index).toDouble() - first) / (last - first),
+                plot.bottom() - plot.height() * (values_.at(index).toDouble() - low) / (high - low),
+            };
+            if (index == 0) {
+                waveform.moveTo(point);
+            } else {
+                waveform.lineTo(point);
+            }
+        }
+        painter.setPen(QPen{palette().color(QPalette::Highlight), 1.8});
+        painter.drawPath(waveform);
+    }
+
+  private:
+    QString name_;
+    QJsonArray time_;
+    QJsonArray values_;
+};
 
 [[nodiscard]] QString normalizedMenuTitle(QString title) {
     title.remove(QLatin1Char('&'));
@@ -84,8 +157,8 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
             &catalog::CatalogLibraryWidget::placementRequested,
             this,
             [this](const QString& catalogId, const bool assembly) {
-                static_cast<void>(drawingWorkspace_->requestEquipmentPlacement(
-                    catalogId, assembly, drawingWorkspace_->precisionViewport().center));
+                drawingWorkspace_->startEquipmentPlacement(catalogId, assembly);
+                statusBar()->showMessage(tr("Click the drawing to place the selected equipment."));
             });
     connect(schemaInspector_,
             &inspector::SchemaInspectorWidget::canonicalProjectEdited,
@@ -94,11 +167,20 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                    const QString& revision,
                    bool modified,
                    bool canUndo,
-                   bool canRedo) {
+                   bool canRedo,
+                   const QJsonObject& result) {
                 if (semanticProjectId_ != projectId) {
                     return;
                 }
                 semanticRevision_ = revision;
+                updateTransientStudy(result);
+                if (result.contains(QStringLiteral("drawing_scene"))) {
+                    const auto selection = drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
+                    static_cast<void>(applyDrawingScene(result.value(QStringLiteral("drawing_scene")).toObject()));
+                    if (selection.has_value()) {
+                        static_cast<void>(drawingWorkspace_->replaceSelectionForSemanticIds({selection->assetId}));
+                    }
+                }
                 setWindowModified(modified);
                 if (auto* undo = commandAction(QStringView{u"edit.undo"}); undo != nullptr) {
                     undo->setEnabled(canUndo);
@@ -109,7 +191,19 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
             });
     drawingWorkspace_->setInspectionSelectionHandler(
         [this](const QVector<canvas::SceneItemId>& selectedIds, bool quickEdit) {
+            const auto updateBrowserSelection = [this](const QString& projection) {
+                const QSignalBlocker blocker{projectBrowser_};
+                projectBrowser_->setCurrentItem(nullptr);
+                for (int row = 0; row < projectBrowser_->topLevelItemCount(); ++row) {
+                    QTreeWidgetItem* item = projectBrowser_->topLevelItem(row);
+                    if (!projection.isEmpty() && item->data(0, Qt::UserRole).toString() == projection) {
+                        projectBrowser_->setCurrentItem(item);
+                        break;
+                    }
+                }
+            };
             if (selectedIds.isEmpty()) {
+                updateBrowserSelection({});
                 schemaInspector_->clearInspection();
                 return;
             }
@@ -131,9 +225,11 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                                       ? inspectionIdentityResolver_(selectedIds)
                                       : drawingInspectionIdentity(selectedIds);
             if (!identity.has_value()) {
+                updateBrowserSelection({});
                 schemaInspector_->clearInspection();
                 return;
             }
+            updateBrowserSelection(identity->assetId);
             schemaInspector_->inspect(*identity);
             if (StudioDockWidget* inspectorDock = panel(QStringView{u"panel.inspector"});
                 inspectorDock != nullptr) {
@@ -224,6 +320,14 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
     pendingProjectOpen_.clear();
     pendingProjectPath_.clear();
     pendingProjectSave_.clear();
+    closeAfterProjectSave_ = false;
+    pendingTransientStudy_.clear();
+    catalogLibrary_->setPlacementContext({});
+    transientSetup_ = {};
+    lastTransientResult_ = {};
+    updateTransientStudy({});
+    commandAction(QStringView{u"results.last-transient"})->setEnabled(false);
+    updateProjectBrowser({});
     if (QAction* save = commandAction(QStringView{u"file.save"}); save != nullptr) {
         save->setEnabled(false);
     }
@@ -253,11 +357,30 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                        const QJsonObject& result,
                        const QString&,
                        const QString& errorMessage) {
+            if (!pendingTransientStudy_.isEmpty() && requestId == pendingTransientStudy_) {
+                pendingTransientStudy_.clear();
+                updateTransientStudy(transientSetup_);
+                statusBar()->clearMessage();
+                if (!ok) {
+                    QMessageBox::warning(this, tr("Transient Study"), errorMessage);
+                } else if (result.value(QStringLiteral("revision")).toString() == semanticRevision_) {
+                    lastTransientResult_ = result;
+                    commandAction(QStringView{u"results.last-transient"})->setEnabled(true);
+                    showTransientStudy(result);
+                } else {
+                    statusBar()->showMessage(tr("The circuit changed. Run the study again."));
+                }
+                return;
+            }
             if (!pendingProjectSave_.isEmpty() && requestId == pendingProjectSave_) {
                 pendingProjectSave_.clear();
+                const bool closeAfterSave = std::exchange(closeAfterProjectSave_, false);
                 if (ok && result.value(QStringLiteral("saved")).toBool() &&
                     result.value(QStringLiteral("revision")).toString() == semanticRevision_) {
                     setWindowModified(false);
+                    if (closeAfterSave) {
+                        close();
+                    }
                 } else {
                     QMessageBox::warning(
                         this,
@@ -290,7 +413,21 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 return;
             }
             bindInspectionService(client);
+            if (result.value(QStringLiteral("equipment_catalog")).isObject()) {
+                static_cast<void>(catalogLibrary_->setDocument(
+                    result.value(QStringLiteral("equipment_catalog")).toObject()));
+            }
+            catalogLibrary_->setPlacementContext(result.value(QStringLiteral("equipment_library")).toObject());
             bindSemanticEditService(client, projectId, revision);
+            pendingTransientStudy_.clear();
+            lastTransientResult_ = {};
+            commandAction(QStringView{u"results.last-transient"})->setEnabled(false);
+            transientSetup_ = {};
+            updateTransientStudy(result);
+            updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
+            if (transientSetup_.value(QStringLiteral("transient_settings")).isObject()) {
+                static_cast<void>(drawingWorkspace_->zoomToExtents());
+            }
             semanticDrawingViewId_ = result.value(QStringLiteral("drawing_view_id")).toString();
             schemaInspector_->clearInspection();
             drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
@@ -305,6 +442,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 result.value(QStringLiteral("drawing_selection_sets")).toArray().toVariantList());
             commandAction(QStringView{u"layer.current"})->setEnabled(!drawingLayers_.isEmpty());
             const QJsonArray operations = result.value(QStringLiteral("edit_operations")).toArray();
+            commandAction(QStringView{u"electrical.connect"})->setEnabled(
+                operations.contains(QStringLiteral("conductor.connect")));
             for (const QString& id : {QStringLiteral("edit.undo"), QStringLiteral("edit.redo")}) {
                 if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
                     const QString availability = id == QStringLiteral("edit.undo")
@@ -386,7 +525,135 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
         });
 }
 
+void StudioMainWindow::updateProjectBrowser(const QJsonArray& rows) {
+    const QSignalBlocker blocker{projectBrowser_};
+    projectBrowser_->clear();
+    for (const QJsonValue value : rows) {
+        const QJsonObject row = value.toObject();
+        const QString name = row.value(QStringLiteral("name")).toString();
+        const QString model = row.value(QStringLiteral("model")).toString();
+        if (name.isEmpty() || model.isEmpty()) {
+            continue;
+        }
+        auto* item = new QTreeWidgetItem{projectBrowser_, {name, model}};
+        item->setData(0, Qt::UserRole, row.value(QStringLiteral("owner_id")).toString());
+        item->setToolTip(0, row.value(QStringLiteral("owner_id")).toString());
+    }
+}
+
+void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
+    if (result.contains(QStringLiteral("can_run_transient"))) {
+        transientSetup_ = QJsonObject{
+            {QStringLiteral("can_run_transient"), result.value(QStringLiteral("can_run_transient"))},
+            {QStringLiteral("transient_readiness"), result.value(QStringLiteral("transient_readiness"))},
+            {QStringLiteral("transient_settings"), result.value(QStringLiteral("transient_settings"))},
+        };
+    }
+    const bool ready = transientSetup_.value(QStringLiteral("can_run_transient")).toBool();
+    QAction* run = commandAction(QStringView{u"study.run-transient"});
+    run->setEnabled(ready && pendingTransientStudy_.isEmpty() && projectClient_ != nullptr &&
+        projectClient_->capabilities().contains(QStringLiteral("study.transient")));
+    run->setToolTip(transientSetup_.value(QStringLiteral("transient_readiness")).toString());
+    commandAction(QStringView{u"study.transient-setup"})->setEnabled(
+        transientSetup_.value(QStringLiteral("transient_settings")).isObject());
+    QAction* results = commandAction(QStringView{u"results.last-transient"});
+    const QString revision = lastTransientResult_.value(QStringLiteral("revision")).toString();
+    results->setText(!revision.isEmpty() && revision != semanticRevision_
+        ? tr("Last Transient Result (Stale)") : tr("Last Transient Result"));
+}
+
+void StudioMainWindow::showTransientSetup() {
+    const QJsonObject settings = transientSetup_.value(QStringLiteral("transient_settings")).toObject();
+    const double timestep = settings.value(QStringLiteral("timestep_s")).toString().toDouble();
+    const double duration = settings.value(QStringLiteral("duration_s")).toString().toDouble();
+    const QString reason = transientSetup_.value(QStringLiteral("transient_readiness")).toString();
+    QMessageBox::information(this, tr("Series RLC Transient Setup"),
+        tr("Initial state: zero\nTime step: %1 µs\nDuration: %2 ms\n\n%3")
+            .arg(QString::number(timestep * 1.0e6), QString::number(duration * 1.0e3),
+                 reason.isEmpty() ? tr("Ready to run.") : reason));
+}
+
+void StudioMainWindow::runTransientStudy() {
+    if (projectClient_ == nullptr || !projectClient_->isReady() || semanticProjectId_.isEmpty() ||
+        semanticRevision_.isEmpty() || !pendingTransientStudy_.isEmpty()) {
+        return;
+    }
+    pendingTransientStudy_ = projectClient_->sendRequest(
+        protocol::generated::Method::StudyRun,
+        QJsonObject{{QStringLiteral("project_id"), semanticProjectId_},
+                    {QStringLiteral("base_revision"), semanticRevision_}});
+    if (!pendingTransientStudy_.isEmpty()) {
+        commandAction(QStringView{u"study.run-transient"})->setEnabled(false);
+        statusBar()->showMessage(tr("Running transient study…"));
+    }
+}
+
+void StudioMainWindow::showTransientStudy(const QJsonObject& result) {
+    const QJsonArray time = result.value(QStringLiteral("time_s")).toArray();
+    const QJsonObject voltage = result.value(QStringLiteral("voltage")).toObject();
+    const QJsonObject current = result.value(QStringLiteral("current")).toObject();
+    const QJsonArray volts = voltage.value(QStringLiteral("values")).toArray();
+    const QJsonArray amps = current.value(QStringLiteral("values")).toArray();
+    if (time.size() < 2 || time.size() > 2001 || volts.size() != time.size() ||
+        amps.size() != time.size() ||
+        voltage.value(QStringLiteral("unit")).toString() != QStringLiteral("V") ||
+        current.value(QStringLiteral("unit")).toString() != QStringLiteral("A")) {
+        QMessageBox::warning(this, tr("Transient Study"), tr("The service returned invalid waveforms."));
+        return;
+    }
+    QDialog dialog{this};
+    dialog.setWindowTitle(tr("Transient Study Results"));
+    auto* layout = new QVBoxLayout{&dialog};
+    auto* summary = new QLabel{&dialog};
+    summary->setTextFormat(Qt::PlainText);
+    layout->addWidget(summary);
+    auto* samples = new QTableWidget{static_cast<int>(time.size()), 3, &dialog};
+    samples->setAccessibleName(tr("Transient waveform samples"));
+    samples->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    samples->setHorizontalHeaderLabels(
+        {tr("Time (s)"), tr("Capacitor voltage (V)"), tr("Series branch current (A)")});
+    double voltagePeak = 0.0;
+    double currentPeak = 0.0;
+    for (qsizetype sample = 0; sample < time.size(); ++sample) {
+        const auto row = static_cast<int>(sample);
+        const QJsonValue stamp = time.at(sample);
+        const QJsonValue v = volts.at(sample);
+        const QJsonValue i = amps.at(sample);
+        if (!stamp.isDouble() || !v.isDouble() || !i.isDouble()) {
+            QMessageBox::warning(this, tr("Transient Study"), tr("The service returned invalid samples."));
+            return;
+        }
+        voltagePeak = std::max(voltagePeak, std::abs(v.toDouble()));
+        currentPeak = std::max(currentPeak, std::abs(i.toDouble()));
+        samples->setItem(row, 0, new QTableWidgetItem{QString::number(stamp.toDouble(), 'g', 8)});
+        samples->setItem(row, 1, new QTableWidgetItem{QString::number(v.toDouble(), 'g', 8)});
+        samples->setItem(row, 2, new QTableWidgetItem{QString::number(i.toDouble(), 'g', 8)});
+    }
+    const QString revision = result.value(QStringLiteral("revision")).toString();
+    const QString state = revision == semanticRevision_ ? tr("Current result") : tr("Stale result");
+    summary->setText(tr("Capacitor voltage peak: %1 V\nSeries branch current peak: %2 A\n%3 · Revision %4")
+                         .arg(QString::number(voltagePeak, 'g', 8), QString::number(currentPeak, 'g', 8),
+                              state, revision.mid(7, 12)));
+    samples->resizeColumnsToContents();
+    auto* tabs = new QTabWidget{&dialog};
+    auto* waveforms = new QWidget{tabs};
+    auto* plots = new QVBoxLayout{waveforms};
+    plots->addWidget(new TransientPlot{tr("Capacitor voltage (V)"), time, volts, waveforms});
+    plots->addWidget(new TransientPlot{tr("Series branch current (A)"), time, amps, waveforms});
+    tabs->addTab(waveforms, tr("Waveforms"));
+    tabs->addTab(samples, tr("Samples"));
+    layout->addWidget(tabs);
+    auto* buttons = new QDialogButtonBox{QDialogButtonBox::Close, &dialog};
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.resize(640, 460);
+    dialog.exec();
+}
+
 void StudioMainWindow::handleProjectServiceUnavailable() {
+    if (!pendingTransientStudy_.isEmpty()) {
+        statusBar()->showMessage(tr("Connection lost before the transient study returned results."));
+    }
     const bool saveInterrupted = !pendingProjectSave_.isEmpty();
     const bool interrupted = saveInterrupted || !pendingSemanticRequests_.isEmpty();
     if (interrupted) {
@@ -481,9 +748,11 @@ bool StudioMainWindow::createDrawingProject(const QString& path, const QString& 
         name.trimmed().isEmpty()) {
         return false;
     }
-    pendingProjectOpen_ = projectClient_->sendRequest(
-        protocol::generated::Method::ProjectCreate,
-        {{QStringLiteral("path"), path}, {QStringLiteral("name"), name}});
+    QJsonObject parameters{{QStringLiteral("path"), path}, {QStringLiteral("name"), name}};
+    if (projectClient_->capabilities().contains(QStringLiteral("study.transient"))) {
+        parameters.insert(QStringLiteral("mode"), QStringLiteral("circuit"));
+    }
+    pendingProjectOpen_ = projectClient_->sendRequest(protocol::generated::Method::ProjectCreate, parameters);
     if (pendingProjectOpen_.isEmpty()) {
         return false;
     }
@@ -504,6 +773,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     drawingLayers_ = {};
     currentDrawingLayerId_.clear();
     commandAction(QStringView{u"layer.current"})->setEnabled(false);
+    commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
     for (const QString& id : {QStringLiteral("draw.line"),
                               QStringLiteral("draw.polyline"),
                               QStringLiteral("draw.rectangle"),
@@ -637,10 +907,14 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                 const QString revision = result.value(QStringLiteral("revision")).toString();
                 if (!revision.isEmpty()) {
                     semanticRevision_ = revision;
+                    updateTransientStudy(result);
                     setWindowModified(result.value(QStringLiteral("modified")).toBool(true));
                     if (result.contains(QStringLiteral("drawing_layers"))) {
                         drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
                     }
+                }
+                if (result.contains(QStringLiteral("equipment"))) {
+                    updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
                 }
                 if (result.contains(QStringLiteral("drawing_scene"))) {
                     static_cast<void>(applyDrawingScene(
@@ -1456,15 +1730,23 @@ void StudioMainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
-    if (isWindowModified() &&
-        QMessageBox::warning(
+    if (isWindowModified()) {
+        const auto* save = commandAction(QStringView{u"file.save"});
+        const bool canSave = save != nullptr && save->isEnabled();
+        const auto choice = QMessageBox::warning(
             this,
             tr("Unsaved Drawing"),
-            tr("The drawing has unsaved changes. Cancel to save it, or discard the changes."),
-            QMessageBox::Discard | QMessageBox::Cancel,
-            QMessageBox::Cancel) != QMessageBox::Discard) {
-        event->ignore();
-        return;
+            tr("The drawing has unsaved changes."),
+            (canSave ? QMessageBox::Save | QMessageBox::Discard : QMessageBox::Discard) |
+                QMessageBox::Cancel,
+            QMessageBox::Cancel);
+        if (choice != QMessageBox::Discard) {
+            event->ignore();
+            if (choice == QMessageBox::Save) {
+                closeAfterProjectSave_ = saveDrawingProject();
+            }
+            return;
+        }
     }
     saveWorkspace();
     QMainWindow::closeEvent(event);
@@ -1482,8 +1764,6 @@ void StudioMainWindow::configureWindow() {
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
-
-    menuBar()->setNativeMenuBar(true);
 
     drawingWorkspace_ = new DrawingWorkspace{this};
     setCentralWidget(drawingWorkspace_);

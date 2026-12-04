@@ -37,7 +37,8 @@ class SchemaInspectorWidget final : public QWidget {
                                 const QString& revision,
                                 bool modified,
                                 bool canUndo,
-                                bool canRedo);
+                                bool canRedo,
+                                const QJsonObject& result);
     void affectedViewsChanged(const QStringList& modelPaths,
                               const QStringList& viewIds,
                               const QStringList& invalidatedResultIds);

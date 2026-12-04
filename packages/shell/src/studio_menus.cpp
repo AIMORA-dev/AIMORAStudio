@@ -19,7 +19,12 @@ namespace aimora::studio::shell {
 
 void StudioMainWindow::createMenus() {
     auto* interfaceSettings = new QSettings{this};
+#ifdef Q_OS_MACOS
+    setWindowFlag(Qt::WindowFullscreenButtonHint);
+    menuBar()->setNativeMenuBar(true);
+#else
     auto* chrome = new CompactWindowChrome{*this, *interfaceSettings};
+#endif
     const QList<QPair<QString, QString>> menuDefinitions{
         {QStringLiteral("file"), tr("&File")},
         {QStringLiteral("edit"), tr("&Edit")},
@@ -31,6 +36,9 @@ void StudioMainWindow::createMenus() {
         {QStringLiteral("results"), tr("&Results")},
         {QStringLiteral("output"), tr("&Output")},
         {QStringLiteral("tools"), tr("&Tools")},
+#ifdef Q_OS_MACOS
+        {QStringLiteral("window"), tr("&Window")},
+#endif
         {QStringLiteral("help"), tr("&Help")},
     };
 
@@ -87,6 +95,18 @@ void StudioMainWindow::createMenus() {
     });
     menu(QStringView{u"file"})->addAction(saveProject);
 
+#ifdef Q_OS_MACOS
+    QAction* closeWindow = registerAction(
+        QStringLiteral("file.close"), tr("Close Window"), QStringLiteral("File"), QKeySequence::Close);
+    connect(closeWindow, &QAction::triggered, this, &QWidget::close);
+    menu(QStringView{u"file"})->addAction(closeWindow);
+
+    QAction* minimizeWindow = registerAction(
+        QStringLiteral("window.minimize"), tr("Minimize"), QStringLiteral("Window"),
+        QKeySequence{Qt::CTRL | Qt::Key_M});
+    connect(minimizeWindow, &QAction::triggered, this, &QWidget::showMinimized);
+    menu(QStringView{u"window"})->addAction(minimizeWindow);
+#endif
     menu(QStringView{u"file"})->addSeparator();
     QAction* quitAction = registerAction(
         QStringLiteral("file.quit"), tr("Quit"), QStringLiteral("File"), QKeySequence::Quit);
@@ -128,6 +148,7 @@ void StudioMainWindow::createMenus() {
         interfaceSettings->value(QStringLiteral("interface/scalePercent"), 100).toInt());
     QMenu* scaleMenu = menu(QStringView{u"view"})->addMenu(tr("Interface Scale"));
     scaleMenu->setObjectName(QStringLiteral("menu.view.interface-scale"));
+#ifndef Q_OS_MACOS
     QMenu* controlsMenu = menu(QStringView{u"view"})->addMenu(tr("Window Controls"));
     for (const QString& side : {QStringLiteral("left"), QStringLiteral("right")}) {
         QAction* placement = controlsMenu->addAction(
@@ -135,6 +156,7 @@ void StudioMainWindow::createMenus() {
         connect(
             placement, &QAction::triggered, chrome, [chrome, side]() { chrome->applySide(side); });
     }
+#endif
     const auto addScaleAction = [this, scaleMenu, interfaceSettings](const QString& id,
                                                                      const QString& label,
                                                                      const QString& shortcut,
@@ -381,7 +403,7 @@ void StudioMainWindow::createMenus() {
                "body to move the whole path; drag a grip to reshape it. U undoes a "
                "vertex; C closes; Esc cancels. This is drafting, not an electrical wire."));
     addDrawingAction(QStringLiteral("draw.line"),
-                     tr("Independent Line Segment (L)"),
+                     tr("Drafting Line (L)"),
                      QStringLiteral("Draw"),
                      QStringLiteral("draw"));
     commandAction(QStringView{u"draw.line"})
@@ -834,11 +856,43 @@ void StudioMainWindow::createMenus() {
                                                      QKeySequence{QStringLiteral("Ctrl+Shift+L")});
     equipmentLibraryAction->setCheckable(true);
     menu(QStringView{u"electrical"})->addAction(equipmentLibraryAction);
-    addUnavailableAction(
-        *menu(QStringView{u"studies"}),
-        tr("Only accepted studies appear after the Julia service and study UI packets."));
-    addUnavailableAction(*menu(QStringView{u"results"}),
-                         tr("Results and overlays are introduced by the study-results packet."));
+    addDrawingAction(QStringLiteral("electrical.connect"), tr("Electrical Connection (Wire)"),
+                     QStringLiteral("Electrical"), QStringLiteral("electrical"));
+    commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
+    for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
+                              qMakePair(QStringLiteral("network.overhead_line"), tr("Overhead Line"))}) {
+        QAction* action = registerAction(QStringLiteral("equipment.") + entry.first,
+                                         entry.second, QStringLiteral("Electrical"));
+        menu(QStringView{u"electrical"})->addAction(action);
+        connect(action, &QAction::triggered, this, [this, key = entry.first]() {
+            if (auto* library = panel(QStringView{u"panel.equipment-library"}); library != nullptr) {
+                library->show();
+                library->raise();
+            }
+            catalogLibrary_->setSearchQuery({});
+            catalogLibrary_->setScopeFilter({});
+            catalogLibrary_->setCategoryFilter({});
+            static_cast<void>(catalogLibrary_->selectEntry(
+                QStringLiteral("aimora://catalog/system/") + key + QStringLiteral("@1.0.0")));
+        });
+    }
+    QAction* transient = registerAction(QStringLiteral("study.run-transient"),
+                                        tr("Run Transient Study"),
+                                        QStringLiteral("Studies"));
+    transient->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(transient);
+    connect(transient, &QAction::triggered, this, &StudioMainWindow::runTransientStudy);
+    QAction* setup = registerAction(QStringLiteral("study.transient-setup"),
+                                    tr("Series RLC Transient Setup"), QStringLiteral("Studies"));
+    setup->setEnabled(false);
+    menu(QStringView{u"studies"})->insertAction(transient, setup);
+    connect(setup, &QAction::triggered, this, &StudioMainWindow::showTransientSetup);
+    QAction* results = registerAction(QStringLiteral("results.last-transient"),
+                                      tr("Last Transient Result"), QStringLiteral("Results"));
+    results->setEnabled(false);
+    menu(QStringView{u"results"})->addAction(results);
+    connect(results, &QAction::triggered, this,
+            [this]() { showTransientStudy(lastTransientResult_); });
     addUnavailableAction(
         *menu(QStringView{u"output"}),
         tr("Native printing, vector PDF, and DXF are introduced by publication packets."));

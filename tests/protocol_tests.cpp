@@ -54,7 +54,7 @@ void ProtocolTests::generatedBindingsMatchCanonicalSchema() {
              QStringLiteral("0.4.0"));
     QCOMPARE(QString::fromLatin1(generated::schemaSha256.data(),
                                  static_cast<qsizetype>(generated::schemaSha256.size())),
-             QStringLiteral("0a78c31060a493e42879a2260e54d2532eb2ed6d1b7d4793cb33a2d3507b7881"));
+             QStringLiteral("55f4078e06e01c03cbe00db1d0b7e228474dc3cbd0971f6806ce56c317ac32e9"));
     QCOMPARE(generated::frameHeaderBytes, 12);
     QCOMPARE(generated::methodName(generated::Method::ServiceHello),
              QStringLiteral("service.hello"));

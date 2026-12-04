@@ -18,6 +18,7 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFileOpenEvent>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
@@ -33,12 +34,53 @@
 #include <QUrl>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
 
 namespace {
+
+class StudioApplication final : public QApplication {
+public:
+    using QApplication::QApplication;
+
+    void setFileOpenHandler(std::function<void(QString)> handler) {
+        fileOpenHandler_ = std::move(handler);
+        if (!pendingFile_.isEmpty()) {
+            dispatchFileOpen(std::exchange(pendingFile_, {}));
+        }
+    }
+
+protected:
+    bool event(QEvent* event) override {
+        if (event->type() == QEvent::FileOpen) {
+            const auto* fileEvent = static_cast<QFileOpenEvent*>(event);
+            const QString path = fileEvent->url().isLocalFile() ? fileEvent->url().toLocalFile()
+                                                               : fileEvent->file();
+            if (path.endsWith(QStringLiteral(".aimora.yaml"), Qt::CaseInsensitive)) {
+                if (fileOpenHandler_) {
+                    dispatchFileOpen(path);
+                } else {
+                    pendingFile_ = path;
+                }
+                return true;
+            }
+        }
+        return QApplication::event(event);
+    }
+
+private:
+    void dispatchFileOpen(QString path) {
+        QTimer::singleShot(0, this, [this, path = std::move(path)]() {
+            fileOpenHandler_(path);
+        });
+    }
+
+    QString pendingFile_;
+    std::function<void(QString)> fileOpenHandler_;
+};
 
 [[nodiscard]] bool hasRawArgument(int argc, char* argv[], std::string_view argument) {
     for (int index = 1; index < argc; ++index) {
@@ -193,7 +235,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
-    QApplication application{argc, argv};
+    StudioApplication application{argc, argv};
     const QIcon brandIcon{QStringLiteral(":/aimora/branding/aimora-mark.png")};
     if (!brandIcon.isNull()) {
         application.setWindowIcon(brandIcon);
@@ -235,6 +277,10 @@ int main(int argc, char* argv[]) {
         QStringList{QStringLiteral("worker-argument")},
         QStringLiteral("Repeatable argument for the trusted worker executable."),
         QStringLiteral("argument")};
+    const QCommandLineOption newDrawingOption{
+        QStringList{QStringLiteral("new-drawing")},
+        QStringLiteral("Create and open a blank AIMORA drawing at an unused path."),
+        QStringLiteral("path")};
     const QCommandLineOption resetWorkspaceOption{
         QStringList{QStringLiteral("reset-workspace")},
         QStringLiteral("Discard saved window and dock layout before startup.")};
@@ -253,6 +299,7 @@ int main(int argc, char* argv[]) {
     parser.addOption(workerProgramOption);
     parser.addOption(workerArgumentOption);
     parser.addOption(resetWorkspaceOption);
+    parser.addOption(newDrawingOption);
     parser.addOption(windowedOption);
     parser.addOption(themeOption);
     const QCommandLineOption settingsOption{
@@ -265,8 +312,10 @@ int main(int argc, char* argv[]) {
                                  QStringLiteral("[project]"));
     parser.process(application);
 
-    if (parser.positionalArguments().size() > 1 ||
-        (!parser.positionalArguments().isEmpty() &&
+    const bool createInitialDrawing = parser.isSet(newDrawingOption);
+    const bool openInitialDrawing = !parser.positionalArguments().isEmpty();
+    if (parser.positionalArguments().size() > 1 || (createInitialDrawing && openInitialDrawing) ||
+        ((createInitialDrawing || openInitialDrawing) &&
          (parser.isSet(shellSmokeOption) || parser.isSet(serviceSmokeOption)))) {
         QTextStream{stderr}
             << QStringLiteral("Supply at most one project file; smoke checks do not open projects.")
@@ -451,7 +500,8 @@ int main(int argc, char* argv[]) {
     }
     QString pendingProjectPath;
     bool pendingProjectCreation = false;
-    const QString initialProjectPath = parser.positionalArguments().value(0);
+    const QString initialProjectPath = createInitialDrawing
+        ? parser.value(newDrawingOption) : parser.positionalArguments().value(0);
     std::unique_ptr<aimora::studio::protocol::ServiceProcess> projectService;
     if (!parser.isSet(shellSmokeOption)) {
         aimora::studio::protocol::ServiceLaunchConfiguration configuration;
@@ -576,9 +626,11 @@ int main(int argc, char* argv[]) {
         };
         window.setProjectFileActionHandler(
             [openOrCreateDrawing](bool create) { openOrCreateDrawing(create, {}); });
+        application.setFileOpenHandler(
+            [openOrCreateDrawing](QString path) { openOrCreateDrawing(false, std::move(path)); });
         if (!initialProjectPath.isEmpty()) {
-            QTimer::singleShot(0, &window, [openOrCreateDrawing, initialProjectPath]() {
-                openOrCreateDrawing(false, initialProjectPath);
+            QTimer::singleShot(0, &window, [openOrCreateDrawing, createInitialDrawing, initialProjectPath]() {
+                openOrCreateDrawing(createInitialDrawing, initialProjectPath);
             });
         }
     }
@@ -603,6 +655,9 @@ int main(int argc, char* argv[]) {
             QStringLiteral("Results"),
             QStringLiteral("Output"),
             QStringLiteral("Tools"),
+#ifdef Q_OS_MACOS
+            QStringLiteral("Window"),
+#endif
             QStringLiteral("Help"),
         };
         const bool healthy = window.isVisible() && window.menuBar() != nullptr &&

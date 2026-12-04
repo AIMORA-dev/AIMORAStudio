@@ -17,7 +17,7 @@ inline constexpr std::string_view serviceVersion{
     "0.4.0"
 };
 inline constexpr std::string_view schemaSha256{
-    "0a78c31060a493e42879a2260e54d2532eb2ed6d1b7d4793cb33a2d3507b7881"
+    "55f4078e06e01c03cbe00db1d0b7e228474dc3cbd0971f6806ce56c317ac32e9"
 };
 inline constexpr std::string_view frameMagic{
     "AMR1"
@@ -41,6 +41,7 @@ enum class Method {
     InspectorUndo,
     InspectorRedo,
     SemanticCommit,
+    StudyRun,
     ArtifactOpen,
     ResultWindow,
     RequestCancel,
@@ -52,7 +53,7 @@ enum class Method {
 [[nodiscard]] QString methodName(Method method);
 [[nodiscard]] std::optional<Method> parseMethod(QStringView value);
 
-inline constexpr std::array<std::string_view, 14> capabilities{
+inline constexpr std::array<std::string_view, 15> capabilities{
     "artifact.reference",
     "inspector.schema",
     "inspector.transaction",
@@ -66,10 +67,11 @@ inline constexpr std::array<std::string_view, 14> capabilities{
     "service.handshake",
     "service.ping",
     "service.shutdown",
+    "study.transient",
     "worker.lifecycle",
 };
 
-inline constexpr std::array<std::string_view, 22> errorCodes{
+inline constexpr std::array<std::string_view, 24> errorCodes{
     "PROJECT_ALREADY_EXISTS",
     "PROJECT_CREATE_FAILED",
     "AUTHENTICATION_REQUIRED",
@@ -91,6 +93,8 @@ inline constexpr std::array<std::string_view, 22> errorCodes{
     "REVISION_CONFLICT",
     "SEMANTIC_EDIT_UNAVAILABLE",
     "SEMANTIC_EDIT_REJECTED",
+    "STUDY_UNAVAILABLE",
+    "STUDY_REJECTED",
     "INTERNAL_ERROR",
 };
 

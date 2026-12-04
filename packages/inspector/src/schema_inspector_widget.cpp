@@ -414,17 +414,31 @@ void SchemaInspectorWidget::renderDocument() {
             ? tr("%1 items - %2").arg(document.selectionCount).arg(document.identity.equipmentClass)
             : tr("%1 - %2").arg(document.identity.assetId, document.identity.equipmentClass));
 
+    QList<const InspectionSection*> sections;
     for (const InspectionSection& section : document.sections) {
+        sections.append(&section);
+    }
+    const auto hasEditable = [](const InspectionSection* section) {
+        return std::any_of(section->fields.cbegin(), section->fields.cend(),
+            [](const InspectionField& field) { return !field.readOnly; });
+    };
+    std::stable_partition(sections.begin(), sections.end(), hasEditable);
+    for (const InspectionSection* available : sections) {
+        const InspectionSection& section = *available;
         auto* group = new QGroupBox{section.title, state_->sectionContainer};
         group->setObjectName(QStringLiteral("aimora.inspector.section.%1").arg(section.id));
         group->setAccessibleName(section.title);
         auto* form = new QFormLayout{group};
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         if (!section.available) {
-            auto* unavailable = new QLabel{section.unavailableReason, group};
-            unavailable->setWordWrap(true);
-            unavailable->setProperty("aimoraUnavailable", true);
-            form->addRow(unavailable);
+            group->setCheckable(true);
+            group->setChecked(false);
+            auto* reason = new QLabel{section.unavailableReason, group};
+            reason->setWordWrap(true);
+            reason->setProperty("aimoraUnavailable", true);
+            form->addRow(reason);
+            reason->hide();
+            connect(group, &QGroupBox::toggled, reason, &QLabel::setVisible);
         }
         for (const InspectionField& field : section.fields) {
             const InspectionValue value = document.values.value(field.path);
@@ -748,7 +762,7 @@ void SchemaInspectorWidget::handleResponse(const QString& requestId,
                                     drawingRevision,
                                     result.value(QStringLiteral("modified")).toBool(),
                                     result.value(QStringLiteral("can_undo")).toBool(),
-                                    result.value(QStringLiteral("can_redo")).toBool());
+                                    result.value(QStringLiteral("can_redo")).toBool(), result);
     }
     emit affectedViewsChanged(
         jsonStringArray(result.value(QStringLiteral("affected_model_paths"))),

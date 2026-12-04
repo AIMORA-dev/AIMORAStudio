@@ -34,6 +34,8 @@ QString methodName(Method method) {
         return QStringLiteral("inspector.redo");
     case Method::SemanticCommit:
         return QStringLiteral("semantic.commit");
+    case Method::StudyRun:
+        return QStringLiteral("study.run");
     case Method::ArtifactOpen:
         return QStringLiteral("artifact.open");
     case Method::ResultWindow:
@@ -92,6 +94,9 @@ std::optional<Method> parseMethod(QStringView value) {
     }
     if(value == QStringView{u"semantic.commit"}) {
         return Method::SemanticCommit;
+    }
+    if(value == QStringView{u"study.run"}) {
+        return Method::StudyRun;
     }
     if(value == QStringView{u"artifact.open"}) {
         return Method::ArtifactOpen;

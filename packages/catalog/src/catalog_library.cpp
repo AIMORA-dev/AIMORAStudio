@@ -13,6 +13,9 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMimeData>
+#include <QPainter>
+#include <QPixmap>
+#include <QPolygonF>
 #include <QPushButton>
 #include <QResource>
 #include <QSet>
@@ -43,7 +46,65 @@ enum CatalogRole {
     CategoryRole,
     KindRole,
     SearchRole,
+    PlacementAvailableRole,
 };
+
+[[nodiscard]] QIcon symbolPreview(const QJsonObject& placement, const QColor& color) {
+    const QJsonArray bounds = placement.value(QStringLiteral("bounds")).toArray();
+    const QJsonArray geometry = placement.value(QStringLiteral("geometry")).toArray();
+    if (bounds.size() != 4 || geometry.isEmpty() || geometry.size() > 128) {
+        return {};
+    }
+    const QRectF extent{QPointF{bounds.at(0).toDouble(), bounds.at(2).toDouble()},
+                        QPointF{bounds.at(1).toDouble(), bounds.at(3).toDouble()}};
+    if (extent.isEmpty()) {
+        return {};
+    }
+    QPixmap pixmap{42, 30};
+    pixmap.fill(Qt::transparent);
+    QPainter painter{&pixmap};
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.translate(21, 15);
+    const qreal scale = std::min(36.0 / extent.width(), 24.0 / extent.height());
+    painter.scale(scale, scale);
+    painter.translate(-extent.center());
+    QPen pen{color};
+    pen.setCosmetic(true);
+    pen.setWidthF(1.5);
+    painter.setPen(pen);
+    for (const QJsonValue value : geometry) {
+        const QJsonObject primitive = value.toObject();
+        const QString kind = primitive.value(QStringLiteral("kind")).toString();
+        QPolygonF points;
+        for (const QJsonValue point : primitive.value(QStringLiteral("points")).toArray()) {
+            const QJsonArray coords = point.toArray();
+            if (coords.size() == 2) {
+                points.append(QPointF{coords.at(0).toDouble(), coords.at(1).toDouble()});
+            }
+        }
+        if (kind == QStringLiteral("line") || kind == QStringLiteral("polyline")) {
+            painter.drawPolyline(points);
+        } else if (kind == QStringLiteral("polygon")) {
+            painter.drawPolygon(points);
+        } else if (points.size() == 1) {
+            const QJsonArray radii = primitive.value(QStringLiteral("radii")).toArray();
+            if (radii.isEmpty()) {
+                continue;
+            }
+            const qreal radius = radii.at(0).toDouble();
+            const qreal ry = radii.size() == 2 ? radii.at(1).toDouble() : radius;
+            const QPointF center = points.first();
+            const QRectF oval{center.x() - radius, center.y() - ry, radius * 2, ry * 2};
+            const QJsonArray angles = primitive.value(QStringLiteral("angles")).toArray();
+            if (kind == QStringLiteral("arc") && angles.size() == 2) {
+                painter.drawArc(oval, -angles.at(0).toInt() * 16, -angles.at(1).toInt() * 16);
+            } else if (kind == QStringLiteral("circle") || kind == QStringLiteral("ellipse")) {
+                painter.drawEllipse(oval);
+            }
+        }
+    }
+    return QIcon{pixmap};
+}
 
 void setError(QString* errorMessage, const QString& message) {
     if(errorMessage != nullptr) {
@@ -222,7 +283,8 @@ class CatalogEntryModel final : public QStandardItemModel {
 
     [[nodiscard]] QMimeData* mimeData(const QModelIndexList& indexes) const override {
         auto* data = new QMimeData;
-        if(indexes.isEmpty()) {
+        if(indexes.isEmpty() || (indexes.front().data(PlacementAvailableRole).isValid() &&
+            !indexes.front().data(PlacementAvailableRole).toBool())) {
             return data;
         }
         const QModelIndex index = indexes.front();
@@ -416,6 +478,7 @@ QJsonObject bundledCatalogDocument(QString* errorMessage) {
 struct CatalogLibraryWidget::State {
     std::optional<CatalogDocument> document;
     CatalogEntryModel* sourceModel{nullptr};
+    std::optional<QJsonObject> placement;
     CatalogFilterModel* filterModel{nullptr};
     QLineEdit* search{nullptr};
     QComboBox* scope{nullptr};
@@ -463,6 +526,7 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
     state_->entries = new QListView{this};
     state_->entries->setObjectName(QStringLiteral("aimora.catalog.entries"));
     state_->entries->setModel(state_->filterModel);
+    state_->entries->setIconSize(QSize{42, 30});
     state_->entries->setSelectionMode(QAbstractItemView::SingleSelection);
     state_->entries->setDragEnabled(true);
     state_->entries->setDragDropMode(QAbstractItemView::DragOnly);
@@ -643,6 +707,20 @@ bool CatalogLibraryWidget::selectEntry(const QString& catalogId) {
     return false;
 }
 
+void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
+    state_->placement = equipment;
+    for (int row = 0; row < state_->sourceModel->rowCount(); ++row) {
+        QStandardItem* item = state_->sourceModel->item(row);
+        const QJsonObject entry = equipment.value(item->data(IdRole).toString()).toObject();
+        const bool available = entry.value(QStringLiteral("available")).toBool();
+        const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled, QPalette::Text);
+        item->setData(available, PlacementAvailableRole);
+        item->setIcon(symbolPreview(entry, color));
+        item->setToolTip(entry.value(QStringLiteral("reason")).toString());
+    }
+    updateSelection();
+}
+
 void CatalogLibraryWidget::updateSelection() {
     const QString id = selectedEntryId();
     if(!state_->document.has_value()) {
@@ -670,7 +748,16 @@ void CatalogLibraryWidget::updateSelection() {
             .arg(found->label, itemKind, found->description)
             .arg(found->parts.size())
     );
-    state_->place->setEnabled(true);
+    const QJsonObject placement = state_->placement.has_value()
+        ? state_->placement->value(found->id).toObject() : QJsonObject{};
+    const bool available = !state_->placement.has_value() ||
+        placement.value(QStringLiteral("available")).toBool();
+    if (!available) {
+        const QString reason = placement.value(QStringLiteral("reason")).toString();
+        state_->details->setText(state_->details->text() + QLatin1Char('\n') +
+            (reason.isEmpty() ? tr("Open a compatible circuit drawing to place equipment.") : reason));
+    }
+    state_->place->setEnabled(available);
 }
 
 void CatalogLibraryWidget::updateStatus() {
@@ -683,7 +770,7 @@ void CatalogLibraryWidget::updateStatus() {
 
 void CatalogLibraryWidget::requestSelectedPlacement() {
     const QModelIndex index = state_->entries->currentIndex();
-    if(!index.isValid()) {
+    if(!index.isValid() || !state_->place->isEnabled()) {
         return;
     }
     emit placementRequested(

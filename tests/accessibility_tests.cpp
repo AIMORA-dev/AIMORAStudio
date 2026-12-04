@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QMessageBox>
+#include <QMenuBar>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -173,7 +174,6 @@ class ShellAccessibilityTests final : public QObject {
     }
 
     void compactWindowControlsExposeKeyboardAccessibleActions() {
-#ifndef Q_OS_MACOS
         QTemporaryDir root;
         QVERIFY(root.isValid());
         QSettings settings{QDir{root.path()}.filePath(QStringLiteral("controls.ini")),
@@ -181,6 +181,7 @@ class ShellAccessibilityTests final : public QObject {
         aimora::studio::themes::ThemeSettings themeSettings{settings};
         aimora::studio::themes::ThemeController themeController{*qApp, themeSettings};
         aimora::studio::shell::StudioMainWindow window{themeController, settings};
+#ifndef Q_OS_MACOS
         window.show();
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
@@ -203,7 +204,14 @@ class ShellAccessibilityTests final : public QObject {
             QVERIFY(accessible->state().focused);
         }
 #else
-        QSKIP("macOS window controls are currently provided by the native window manager.");
+        QVERIFY(!window.windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(window.windowFlags().testFlag(Qt::WindowFullscreenButtonHint));
+        if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+            QVERIFY(window.menuBar()->isNativeMenuBar());
+        }
+        QVERIFY(window.findChild<QToolButton*>(QStringLiteral("window.close")) == nullptr);
+        QVERIFY(window.findChild<QToolButton*>(QStringLiteral("window.minimize")) == nullptr);
+        QVERIFY(window.findChild<QToolButton*>(QStringLiteral("window.maximize")) == nullptr);
 #endif
     }
 

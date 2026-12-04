@@ -32,6 +32,7 @@ class QActionGroup;
 class QCloseEvent;
 class QEvent;
 class QLineEdit;
+class QTreeWidget;
 class QMenu;
 
 namespace aimora::studio::protocol {
@@ -115,6 +116,7 @@ class DrawingWorkspace final : public QWidget {
     [[nodiscard]] bool requestPathVertexRemoval(canvas::SceneItemId itemId, int vertexIndex);
     [[nodiscard]] bool
     requestEquipmentPlacement(const QString& catalogId, bool assembly, const QPointF& scenePoint);
+    void startEquipmentPlacement(const QString& catalogId, bool assembly);
     [[nodiscard]] QSize sizeHint() const override;
 
   protected:
@@ -162,6 +164,10 @@ class DrawingWorkspace final : public QWidget {
     bool spacePanEnabled_{false};
     bool spacePanUsed_{false};
     bool zoomOptionPending_{false};
+    bool fitDrawingOnResize_{false};
+    bool inspectionPressPending_{false};
+    QString equipmentToPlace_;
+    bool placeAssembly_{false};
     quint64 dispatchedCanonicalEditCount_{0};
 };
 
@@ -255,6 +261,11 @@ class StudioMainWindow final : public QMainWindow {
     void showCommandAliases();
     void refreshDrawingAliasLabels();
     void handleProjectServiceUnavailable();
+    void runTransientStudy();
+    void showTransientStudy(const QJsonObject& result);
+    void updateTransientStudy(const QJsonObject& result);
+    void showTransientSetup();
+    void updateProjectBrowser(const QJsonArray& rows);
 
     [[nodiscard]] QMenu* menu(QStringView menuId) const;
     [[nodiscard]] QAction* registerAction(QString id,
@@ -303,6 +314,11 @@ class StudioMainWindow final : public QMainWindow {
     QString pendingProjectOpen_;
     QString pendingProjectPath_;
     QString pendingProjectSave_;
+    bool closeAfterProjectSave_{false};
+    QString pendingTransientStudy_;
+    QJsonObject transientSetup_;
+    QJsonObject lastTransientResult_;
+    QTreeWidget* projectBrowser_{nullptr};
     QMetaObject::Connection projectResponseConnection_;
     QMetaObject::Connection projectStateConnection_;
     QMetaObject::Connection projectDestroyedConnection_;
