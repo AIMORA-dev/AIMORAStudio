@@ -1810,24 +1810,26 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 const qsizetype index = segments.ids.indexOf(selected);
                 if (mouseEvent->modifiers() == Qt::NoModifier && index >= 0 &&
                     segments.ids.count(selected) == 1 && segments.exactLinear[index] != 0) {
-                    const QVector<QPointF> endpoints{segments.starts[index], segments.ends[index]};
-                    for (qsizetype endpoint = 0; endpoint < endpoints.size(); ++endpoint) {
-                        const QPointF pixel =
-                            QPointF{pixelExtent.width() / 2.0, pixelExtent.height() / 2.0} +
-                            (endpoints[endpoint] - precisionViewport_.center) *
-                                precisionViewport_.zoom;
-                        if (QLineF{pixel, mouseEvent->position()}.length() <=
-                                snapSettings_.tolerancePixels &&
-                            commandSession_.begin(QStringView{u"modify.move"}) ==
-                                commands::CommandStartResult::Started) {
-                            commandSemanticIds_.clear();
-                            static_cast<void>(commandSession_.selectLineEndpoint(
-                                static_cast<int>(endpoint) + 1, endpoints[1 - endpoint]));
-                            objectDragActive_ = commandSession_.acceptPoint(endpoints[endpoint]);
-                            dragOriginPixel_ = mouseEvent->position();
-                            interactionSurface_->update();
-                            return true;
-                        }
+                    const QPointF first = segments.starts[index];
+                    const QPointF last = segments.ends[index];
+                    const qreal firstDistance =
+                        QLineF{precisionViewport_.pixelPoint(first, pixelExtent),
+                               mouseEvent->position()}.length();
+                    const qreal lastDistance =
+                        QLineF{precisionViewport_.pixelPoint(last, pixelExtent),
+                               mouseEvent->position()}.length();
+                    const bool firstIsNearest = firstDistance <= lastDistance;
+                    if (std::min(firstDistance, lastDistance) <= snapSettings_.tolerancePixels &&
+                        commandSession_.begin(QStringView{u"modify.move"}) ==
+                            commands::CommandStartResult::Started) {
+                        commandSemanticIds_.clear();
+                        static_cast<void>(commandSession_.selectLineEndpoint(
+                            firstIsNearest ? 1 : 2, firstIsNearest ? last : first));
+                        objectDragActive_ =
+                            commandSession_.acceptPoint(firstIsNearest ? first : last);
+                        dragOriginPixel_ = mouseEvent->position();
+                        interactionSurface_->update();
+                        return true;
                     }
                 }
                 QVector<QPointF> pathPoints;
@@ -1870,29 +1872,6 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                         interactionSurface_->update();
                         return true;
                     };
-                    QVector<qsizetype> vertexPriority;
-                    vertexPriority.reserve(pathPoints.size());
-                    vertexPriority.append(0);
-                    vertexPriority.append(pathPoints.size() - 1);
-                    for (qsizetype vertex = 1; vertex + 1 < pathPoints.size(); ++vertex) {
-                        vertexPriority.append(vertex);
-                    }
-                    for (const qsizetype vertex : vertexPriority) {
-                        if (mouseEvent->modifiers() != Qt::NoModifier) {
-                            break;
-                        }
-                        const auto pixel =
-                            precisionViewport_.pixelPoint(pathPoints[vertex], pixelExtent);
-                        if (QLineF{pixel, mouseEvent->position()}.length() <=
-                                snapSettings_.tolerancePixels &&
-                            beginPathGrip(static_cast<int>(vertex) + 1,
-                                          pathPoints,
-                                          false,
-                                          false,
-                                          pathPoints[vertex])) {
-                            return true;
-                        }
-                    }
                     if (mouseEvent->modifiers() == Qt::ShiftModifier) {
                         const QPointF cursor =
                             precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent);
@@ -1925,20 +1904,36 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                             return true;
                         }
                     } else {
+                        qreal bestDistance = snapSettings_.tolerancePixels;
+                        int bestGrip = 0;
+                        bool insertion = false;
+                        QPointF grabPoint;
+                        const auto considerGrip = [&](int gripIndex, const QPointF& point,
+                                                      bool isInsertion) {
+                            const QPointF pixel = precisionViewport_.pixelPoint(point, pixelExtent);
+                            const qreal distance = QLineF{pixel, mouseEvent->position()}.length();
+                            if (distance <= bestDistance &&
+                                (bestGrip == 0 || distance < bestDistance)) {
+                                bestDistance = distance;
+                                bestGrip = gripIndex;
+                                insertion = isInsertion;
+                                grabPoint = point;
+                            }
+                        };
+                        // For coincident grips, keep endpoints ahead of bends and midpoints.
+                        considerGrip(1, pathPoints.first(), false);
+                        considerGrip(static_cast<int>(pathPoints.size()), pathPoints.last(), false);
+                        for (qsizetype vertex = 1; vertex + 1 < pathPoints.size(); ++vertex) {
+                            considerGrip(static_cast<int>(vertex) + 1, pathPoints[vertex], false);
+                        }
                         for (qsizetype segment = 1; segment < pathPoints.size(); ++segment) {
                             const QPointF midpoint =
                                 pathPoints[segment - 1] / 2 + pathPoints[segment] / 2;
-                            const auto pixel =
-                                precisionViewport_.pixelPoint(midpoint, pixelExtent);
-                            if (QLineF{pixel, mouseEvent->position()}.length() <=
-                                    snapSettings_.tolerancePixels &&
-                                beginPathGrip(static_cast<int>(segment),
-                                              pathPoints,
-                                              true,
-                                              false,
-                                              midpoint)) {
-                                return true;
-                            }
+                            considerGrip(static_cast<int>(segment), midpoint, true);
+                        }
+                        if (bestGrip != 0 &&
+                            beginPathGrip(bestGrip, pathPoints, insertion, false, grabPoint)) {
+                            return true;
                         }
                     }
                 }

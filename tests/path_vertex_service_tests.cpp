@@ -858,6 +858,14 @@ class PathVertexServiceTests final : public QObject {
         QTest::newRow("endpoint-near-intermediate-vertex")
             << QVector<QPointF>{{0.0, 0.0}, {80.0, 0.0}, {76.0, 4.0}} << QPointF{76.0, 4.0}
             << vertex << 3 << polyline;
+        const QVector<QPointF> shortLeg{{0.0, 0.0}, {6.0, 0.0}, {6.0, 40.0}};
+        QTest::newRow("short-leg-bend-overlap")
+            << shortLeg << shortLeg[1] << vertex << 2 << polyline;
+        QTest::newRow("short-leg-midpoint-overlap")
+            << shortLeg << QPointF{3.0, 0.0} << insertion << 1 << polyline;
+        QTest::newRow("short-line-endpoint-overlap")
+            << QVector<QPointF>{{0.0, 0.0}, {6.0, 0.0}} << QPointF{6.0, 0.0}
+            << QStringLiteral("endpoint_index") << 2 << QStringLiteral("draw.line");
         QTest::newRow("independent-line-endpoint")
             << QVector<QPointF>{{0.0, 0.0}, {80.0, 0.0}} << QPointF{80.0, 0.0}
             << QStringLiteral("endpoint_index") << 2 << QStringLiteral("draw.line");
