@@ -6,6 +6,7 @@
 #include <QAction>
 #include <QDir>
 #include <QDockWidget>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -451,9 +452,13 @@ class ProjectDialogServiceTests final : public QObject {
         const auto generatedScene = latestScene(modelResponses);
         QVERIFY(!generatedScene.isEmpty());
         const auto symbols = generatedScene.value(QStringLiteral("symbol_instances")).toArray();
-        QCOMPARE(symbols.size(), qsizetype{1});
-        QCOMPARE(symbols.first().toObject().value(QStringLiteral("owner_id")).toString(),
-                 QStringLiteral("bus.demo"));
+        QStringList renderedOwners;
+        for (const auto& value : symbols) {
+            renderedOwners.append(value.toObject().value(QStringLiteral("owner_id")).toString());
+        }
+        renderedOwners.sort();
+        const QStringList expectedOwners{QStringLiteral("bus.demo"), QStringLiteral("node.demo")};
+        QCOMPARE(renderedOwners, expectedOwners);
         auto* modelWorkspace = modelWindow.drawingWorkspace();
         qInfo("Code-first journey: edit generated drawing and exercise history");
         const auto repliesBeforeModelEdit = modelResponses.size();
@@ -578,12 +583,53 @@ class ProjectDialogServiceTests final : public QObject {
             modelService.client()->pendingRequestCount(), qsizetype{0}, 60000);
         QCOMPARE(latestScene(freshModelResponses), modelEditedScene);
         QVERIFY(!freshModelWindow.isWindowModified());
+        QVERIFY(
+            freshModelWindow.property("aimoraUnsupportedDrawingOwners").toStringList().isEmpty());
+        QVERIFY(freshModelWindow.property("aimoraDrawingDisplayWarning").toString().isEmpty());
+        qInfo("Code-first journey: open an unresolved catalogue binding and clear its warning");
+        const QDir generatedFiles{generatedDirectory};
+        const QDir unsupportedFiles{directory.filePath(QStringLiteral("UnsupportedNetwork"))};
+        QVERIFY(unsupportedFiles.mkpath(QStringLiteral("model")));
+        QVERIFY(unsupportedFiles.mkpath(QStringLiteral("views")));
+        for (const auto& relativePath : {QStringLiteral("project.aimora.yaml"),
+                                         QStringLiteral("model/connections.yaml"),
+                                         QStringLiteral("model/nodes.yaml"),
+                                         QStringLiteral("model/ports.yaml"),
+                                         QStringLiteral("views/drawings.yaml"),
+                                         QStringLiteral("views/projections.yaml")}) {
+            QVERIFY(QFile::copy(generatedFiles.filePath(relativePath),
+                                unsupportedFiles.filePath(relativePath)));
+        }
+        const auto assetSection = QStringLiteral("model/assets.yaml");
+        QFile originalAssets{generatedFiles.filePath(assetSection)};
+        QVERIFY(originalAssets.open(QIODevice::ReadOnly));
+        QByteArray unsupportedAssets = originalAssets.readAll();
+        const QByteArray registeredId{"aimora://catalog/system/power.busbar@1.0.0"};
+        QCOMPARE(unsupportedAssets.count(registeredId), qsizetype{1});
+        unsupportedAssets.replace(registeredId, "aimora://catalog/system/power.unregistered@1.0.0");
+        QFile fixtureAssets{unsupportedFiles.filePath(assetSection)};
+        QVERIFY(fixtureAssets.open(QIODevice::WriteOnly));
+        QCOMPARE(fixtureAssets.write(unsupportedAssets), unsupportedAssets.size());
+        fixtureAssets.close();
+        {
+            ProjectDialogPath selection{
+                unsupportedFiles.filePath(QStringLiteral("project.aimora.yaml"))};
+            freshModelWindow.commandAction(QStringView{u"file.open"})->trigger();
+            QCOMPARE(selection.observedDialogs(), 1);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(
+            modelService.client()->pendingRequestCount(), qsizetype{0}, 60000);
         const auto unsupportedOwners =
             freshModelWindow.property("aimoraUnsupportedDrawingOwners").toStringList();
         QCOMPARE(unsupportedOwners.size(), qsizetype{1});
         const QString limitedDisplayWarning = freshModelWindow.statusBar()->currentMessage();
         QVERIFY(limitedDisplayWarning.contains(unsupportedOwners.first()));
-        qInfo("Code-first journey: switch to a fully supported project without stale warnings");
+        const auto unsupportedScene = latestScene(freshModelResponses);
+        const auto remainingSymbols =
+            unsupportedScene.value(QStringLiteral("symbol_instances")).toArray();
+        QCOMPARE(remainingSymbols.size(), qsizetype{1});
+        QCOMPARE(remainingSymbols.first().toObject().value(QStringLiteral("owner_id")).toString(),
+                 QStringLiteral("node.demo"));
         {
             ProjectDialogPath selection{projectPath};
             freshModelWindow.commandAction(QStringView{u"file.open"})->trigger();
