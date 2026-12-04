@@ -1149,6 +1149,10 @@ void DrawingWorkspace::setCommandInputHandler(std::function<void(const QString&)
     commandInputHandler_ = std::move(handler);
 }
 
+void DrawingWorkspace::setEditRejectionHandler(std::function<void(const QString&)> handler) {
+    editRejectionHandler_ = std::move(handler);
+}
+
 bool DrawingWorkspace::setCustomCommandAliases(const QHash<QString, QString>& aliases) {
     return commandSession_.setCustomAliases(aliases);
 }
@@ -2043,6 +2047,11 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 } else {
                     commandSession_.cancel();
                     commandSemanticIds_.clear();
+                    if (editRejectionHandler_) {
+                        editRejectionHandler_(grip.circular
+                            ? tr("A circle requires a positive radius. Drag the grip away from the center.")
+                            : tr("An ellipse requires positive radii. Drag the grip away from the center."));
+                    }
                 }
                 radialGripDrag_.reset();
                 interactionSurface_->update();

@@ -67,6 +67,8 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
         commandLine_->setText(text);
         commandLine_->setFocus(Qt::ShortcutFocusReason);
     });
+    drawingWorkspace_->setEditRejectionHandler(
+        [this](const QString& explanation) { showDrawingRejection(explanation); });
     QAction* cancelAction = registerAction(QStringLiteral("edit.cancel"),
                                            tr("Cancel Command"),
                                            QStringLiteral("Edit"),
@@ -589,22 +591,25 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                         QMessageBox::information(this, tr("Drawing Measurement"), measurement);
                     }
                 }
-            } else if (commandLine_ != nullptr) {
-                const QString explanation = errorMessage.isEmpty()
-                                                ? tr("The edit was rejected. The gesture is "
-                                                     "retained; correct it or press Esc to cancel.")
-                                                : errorMessage;
-                commandLine_->setProperty("aimoraInputRejected", true);
-                commandLine_->setPlaceholderText(explanation);
-                commandLine_->setAccessibleDescription(explanation);
-                for (StudioDockWidget* dock : panels()) {
-                    if (dock->isAncestorOf(commandLine_)) {
-                        dock->show();
-                    }
-                }
-                commandLine_->setFocus(Qt::OtherFocusReason);
+            } else {
+                showDrawingRejection(errorMessage.isEmpty()
+                                         ? tr("The edit was rejected. Correct the input or press Esc to cancel.")
+                                         : errorMessage);
             }
         });
+}
+
+void StudioMainWindow::showDrawingRejection(const QString& explanation) {
+    if (commandLine_ == nullptr) {
+        return;
+    }
+    commandLine_->setProperty("aimoraInputRejected", true);
+    commandLine_->setPlaceholderText(explanation);
+    commandLine_->setAccessibleDescription(explanation);
+    if (auto* dock = panel(QStringView{u"panel.command-line"}); dock != nullptr) {
+        dock->show();
+    }
+    commandLine_->setFocus(Qt::OtherFocusReason);
 }
 
 QString StudioMainWindow::semanticRevision() const {
@@ -1150,7 +1155,9 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         attributes = *layerEdit;
     }
     if (operation == QStringLiteral("modify.scale") &&
-        !attributes.contains(QStringLiteral("factor"))) {
+        !attributes.contains(QStringLiteral("factor")) &&
+        !attributes.contains(QStringLiteral("factor_x")) &&
+        !attributes.contains(QStringLiteral("factor_y"))) {
         bool accepted = false;
         const QString factor = QInputDialog::getText(
             this,

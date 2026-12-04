@@ -89,6 +89,7 @@ class DrawingWorkspace final : public QWidget {
     void resolveCanonicalEdit(bool accepted);
     void setInspectionSelectionHandler(InspectionSelectionHandler handler);
     void setCommandInputHandler(std::function<void(const QString&)> handler);
+    void setEditRejectionHandler(std::function<void(const QString&)> handler);
     [[nodiscard]] bool setCustomCommandAliases(const QHash<QString, QString>& aliases);
     [[nodiscard]] QHash<QString, QString> commandAliases() const;
     [[nodiscard]] bool executeCommandText(QStringView input);
@@ -146,6 +147,7 @@ class DrawingWorkspace final : public QWidget {
     CanonicalEditHandler canonicalEditHandler_;
     InspectionSelectionHandler inspectionSelectionHandler_;
     std::function<void(const QString&)> commandInputHandler_;
+    std::function<void(const QString&)> editRejectionHandler_;
     QString lastCompletedCommand_;
     bool canonicalEditConfirmationRequired_{false};
     std::optional<commands::DrawingCommandSession> submittedCommand_;
@@ -268,6 +270,7 @@ class StudioMainWindow final : public QMainWindow {
     [[nodiscard]] QWidget* createCommandPanel();
     void addUnavailableAction(QMenu& target, const QString& explanation);
     [[nodiscard]] bool dispatchSemanticEdit(const commands::CanonicalEditRequest& request);
+    void showDrawingRejection(const QString& explanation);
     [[nodiscard]] bool applyDrawingScene(const QJsonObject& payload);
     void setPlotLineweightPreview(bool enabled);
 

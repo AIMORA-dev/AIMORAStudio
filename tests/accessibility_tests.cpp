@@ -182,6 +182,8 @@ class ShellAccessibilityTests final : public QObject {
         aimora::studio::themes::ThemeController themeController{*qApp, themeSettings};
         aimora::studio::shell::StudioMainWindow window{themeController, settings};
         window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
         for (const auto& name : {QStringLiteral("window.minimize"),
                                  QStringLiteral("window.maximize"),
                                  QStringLiteral("window.close")}) {

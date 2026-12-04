@@ -613,6 +613,15 @@ class RadialGripServiceTests final : public QObject {
         const QPoint destination =
             center + (vertical ? QPoint{0, radius * 2} : QPoint{radius * 2, 0});
         QCOMPARE(workspace.selection().size(), qsizetype{0});
+        QString rejection;
+        workspace.setEditRejectionHandler([&](const QString& message) { rejection = message; });
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, grip);
+        QTest::mouseMove(surface, center);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(requests.isEmpty());
+        QVERIFY(rejection.contains(circle ? QStringLiteral("positive radius")
+                                         : QStringLiteral("positive radii")));
+        QCOMPARE(workspace.sceneSurface()->scene(), decoded.scene);
         QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, grip);
         QTest::mouseMove(surface, destination);
         QVERIFY(requests.isEmpty());

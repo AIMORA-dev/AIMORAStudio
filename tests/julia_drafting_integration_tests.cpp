@@ -951,6 +951,11 @@ class JuliaDraftingIntegrationTests final : public QObject {
             if (auto* error = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
                 errors.append(error->text());
                 error->reject();
+            } else if (auto* scale =
+                           qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                       scale != nullptr && scale->windowTitle() == QStringLiteral("Scale Drafting Objects")) {
+                errors.append(QStringLiteral("Ellipse grip already supplied both scale factors."));
+                scale->reject();
             }
         });
         dialogs.start(10);
@@ -999,6 +1004,30 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QCOMPARE(changed.size(), 1);
             owners.append(changed.first().toString());
         }
+        const QJsonObject beforeResize = responseScene();
+        QVERIFY(workspace->replaceSelectionForSemanticIds({owners[1]}));
+        auto* ellipseSurface = workspace->interactionSurface();
+        const auto ellipseViewport = workspace->precisionViewport();
+        const auto grip = ellipseViewport.pixelPoint({140, 100}, ellipseSurface->size()).toPoint();
+        const auto destination =
+            ellipseViewport.pixelPoint({160, 100}, ellipseSurface->size()).toPoint();
+        const QString resizeBase = window.semanticRevision();
+        QTest::mousePress(ellipseSurface, Qt::LeftButton, Qt::NoModifier, grip);
+        QTest::mouseMove(ellipseSurface, destination);
+        QTest::mouseRelease(ellipseSurface, Qt::LeftButton, Qt::NoModifier, destination);
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != resizeBase || !errors.isEmpty(), 120000);
+        QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
+        const auto resized = ownerItem(responseScene(), owners[1])
+                                 .value(QStringLiteral("ellipse_bounds"))
+                                 .toArray();
+        QCOMPARE(resized, (QJsonArray{QJsonArray{40, 80}, QJsonArray{160, 120}}));
+        const QString resizedRevision = window.semanticRevision();
+        QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != resizedRevision || !errors.isEmpty(),
+                                 120000);
+        QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
+        QCOMPARE(responseScene(), beforeResize);
+
         for (qsizetype index = 0; index < owners.size(); ++index) {
             const QString& owner = owners[index];
             const QJsonObject originalScene = responseScene();
