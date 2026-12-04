@@ -2,6 +2,7 @@
 #pragma once
 
 #include "aimora/studio/canvas/retained_scene.hpp"
+#include "aimora/studio/commands/drawing_interaction.hpp"
 
 #include <QHash>
 #include <QJsonObject>
@@ -15,6 +16,7 @@ struct DrawingSceneDecodeResult final {
     QHash<quint64, QString> ownerIds;
     QHash<quint64, QString> memberIds;
     QSet<quint64> editableTextIds;
+    QVector<commands::SnapCandidate> electricalPorts;
     QStringList unsupportedOwnerIds;
     QString error;
 };

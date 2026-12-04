@@ -607,9 +607,15 @@ nearbySnapCandidates(const std::shared_ptr<const canvas::RetainedScene>& scene,
         segmentKind == commands::SnapKind::Intersection) {
         appendIntersections(candidates, *scene, records);
     }
-    const qsizetype portCount = std::min(electricalPorts.size(), maximumPortCandidates);
-    for (qsizetype index = 0; index < portCount; ++index) {
-        candidates.append(electricalPorts[index]);
+    qsizetype portCount = 0;
+    for (const auto& port : electricalPorts) {
+        if (std::abs(port.point.x() - scenePoint.x()) <= toleranceScene &&
+            std::abs(port.point.y() - scenePoint.y()) <= toleranceScene) {
+            candidates.append(port);
+            if (++portCount == maximumPortCandidates) {
+                break;
+            }
+        }
     }
     return candidates;
 }
@@ -975,6 +981,7 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
 void DrawingWorkspace::setScene(std::shared_ptr<const canvas::RetainedScene> scene) {
     paragraphResize_.reset();
     editableTextIds_.clear();
+    electricalPortSnaps_.clear();
     sceneSurface_->setHiddenDrawingOwners({});
     radialGripDrag_.reset();
     sceneSurface_->setScene(std::move(scene));
@@ -1032,9 +1039,6 @@ void DrawingWorkspace::setElectricalPortSnaps(QVector<commands::SnapCandidate> p
                                           !std::isfinite(candidate.point.y());
                                }),
                 ports.end());
-    if (ports.size() > maximumPortCandidates) {
-        ports.resize(maximumPortCandidates);
-    }
     electricalPortSnaps_ = std::move(ports);
 }
 

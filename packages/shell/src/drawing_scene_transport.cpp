@@ -573,6 +573,31 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         if (!instance.transform.isInvertible()) {
             return fail(QStringLiteral("Semantic symbol transform is singular."));
         }
+        const QJsonValue portValues = instanceValue.value(QStringLiteral("electrical_ports"));
+        if (!portValues.isUndefined() && !portValues.isArray()) {
+            return fail(QStringLiteral("Invalid electrical terminal display envelope."));
+        }
+        const auto ports = portValues.toArray();
+        if (result.electricalPorts.size() + ports.size() > 100000) {
+            return fail(QStringLiteral("Electrical terminal display limit exceeded."));
+        }
+        QSet<QString> instancePortIds;
+        for (const auto& portValue : ports) {
+            const auto port = portValue.toObject();
+            const auto terminal = port.value(QStringLiteral("id")).toString();
+            const auto point = port.value(QStringLiteral("point")).toArray();
+            if (terminal.isEmpty() || terminal.size() > 1024 ||
+                instancePortIds.contains(terminal) || point.size() != 2 || !point[0].isDouble() ||
+                !point[1].isDouble() || !std::isfinite(point[0].toDouble()) ||
+                !std::isfinite(point[1].toDouble())) {
+                return fail(QStringLiteral("Invalid electrical terminal display record."));
+            }
+            instancePortIds.insert(terminal);
+            result.electricalPorts.append({id,
+                                           QPointF{point[0].toDouble(), point[1].toDouble()},
+                                           commands::SnapKind::ElectricalPort,
+                                           terminal});
+        }
         document.symbolInstances.append(instance);
         usedInstanceIds.insert(id);
         result.ownerIds.insert(id, owner);

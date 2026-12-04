@@ -667,6 +667,7 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
         return false;
     }
     drawingWorkspace_->setScene(std::move(decoded.scene));
+    drawingWorkspace_->setElectricalPortSnaps(std::move(decoded.electricalPorts));
     activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setSemanticItemIds(std::move(decoded.ownerIds));
     drawingWorkspace_->setSemanticMemberIds(std::move(decoded.memberIds));
