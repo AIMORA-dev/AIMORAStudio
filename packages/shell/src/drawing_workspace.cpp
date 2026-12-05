@@ -1174,6 +1174,13 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
         return false;
     }
     const QString normalized = input.toString().trimmed().toLower();
+    if (normalized == QStringLiteral("cancel") && paragraphResize_.has_value()) {
+        if (!paragraphResize_->submitted) {
+            paragraphResize_.reset();
+            interactionSurface_->update();
+        }
+        return true;
+    }
     const bool historyInput =
         normalized == QStringLiteral("undo") || normalized == QStringLiteral("redo") ||
         normalized == QStringLiteral("edit.undo") || normalized == QStringLiteral("edit.redo");
@@ -2224,13 +2231,6 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
         if (keyEvent->key() == Qt::Key_Escape) {
-            if (paragraphResize_.has_value()) {
-                if (!paragraphResize_->submitted) {
-                    paragraphResize_.reset();
-                    interactionSurface_->update();
-                }
-                return true;
-            }
             objectDragActive_ = false;
             radialGripDrag_.reset();
             static_cast<void>(executeCommandText(QStringView{u"cancel"}));

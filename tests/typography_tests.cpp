@@ -200,6 +200,11 @@ void TypographyTests::paragraphResizePreviewsLocallyAndCommitsOnce() {
     QCOMPARE(requests.size(), qsizetype{1});
     pointer(QEvent::MouseButtonPress, grip, Qt::LeftButton, Qt::LeftButton);
     pointer(QEvent::MouseMove, destination, Qt::NoButton, Qt::LeftButton);
+    QVERIFY(workspace.executeCommandText(QStringView{u"cancel"}));
+    pointer(QEvent::MouseButtonRelease, destination, Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(requests.size(), qsizetype{1});
+    pointer(QEvent::MouseButtonPress, grip, Qt::LeftButton, Qt::LeftButton);
+    pointer(QEvent::MouseMove, destination, Qt::NoButton, Qt::LeftButton);
     const auto replacement = shell::decodeDrawingScene(textPayload(), Qt::black);
     QVERIFY(replacement.scene != nullptr);
     workspace.setScene(replacement.scene);
