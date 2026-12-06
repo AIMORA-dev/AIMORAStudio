@@ -1073,6 +1073,7 @@ bool DrawingCommandSession::acceptPoint(const QPointF& point, QString semanticId
         activeCommandId_ == QStringLiteral("modify.join_lines") ||
         activeCommandId_ == QStringLiteral("modify.explode_paths") ||
         activeCommandId_ == QStringLiteral("modify.text") ||
+        activeCommandId_ == QStringLiteral("cross_reference.detach") ||
         activeCommandId_.startsWith(QStringLiteral("modify.distribute_anchor_")) ||
         ((activeCommandId_.startsWith(QStringLiteral("modify.align_anchor_")) ||
           activeCommandId_ == QStringLiteral("modify.break_at_point")) &&
@@ -1800,6 +1801,7 @@ qsizetype DrawingCommandSession::minimumPointCount(QStringView commandId) noexce
         commandId == QStringView{u"modify.join_lines"} ||
         commandId == QStringView{u"modify.explode_paths"} ||
         commandId == QStringView{u"modify.text"} ||
+        commandId == QStringView{u"cross_reference.detach"} ||
         commandId == QStringView{u"modify.distribute_anchor_x"} ||
         commandId == QStringView{u"modify.distribute_anchor_y"} ||
         commandId == QStringView{u"modify.erase"} || commandId == QStringView{u"edit.undo"} ||

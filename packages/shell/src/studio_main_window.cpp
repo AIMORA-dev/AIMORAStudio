@@ -1143,6 +1143,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("projection.remove"),
         QStringLiteral("asset.delete"),
         QStringLiteral("cross_reference.update"),
+        QStringLiteral("cross_reference.detach"),
         QStringLiteral("layout.initial"),
         QStringLiteral("layout.full"),
         QStringLiteral("layout.local"),

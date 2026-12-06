@@ -89,6 +89,19 @@ class InteractionTests final : public QObject {
         }
     }
 
+    void detachAnnotationUsesSelectionWithoutPoints() {
+        using namespace aimora::studio::commands;
+        DrawingCommandSession session;
+        QCOMPARE(session.begin(QStringView{u"cross_reference.detach"}),
+                 CommandStartResult::Started);
+        QVERIFY(!session.acceptPoint(QPointF{10, 20}));
+        const auto request = session.complete({41});
+        QVERIFY(request.has_value());
+        QCOMPARE(request->commandId, QStringLiteral("cross_reference.detach"));
+        QCOMPARE(request->selectedItemIds, QVector<quint64>{41});
+        QVERIFY(request->points.isEmpty());
+    }
+
     void canonicalHistoryCommandsDispatchWithoutDrawingTargets() {
         aimora::studio::shell::DrawingWorkspace workspace;
         QVector<aimora::studio::commands::CanonicalEditRequest> requests;
