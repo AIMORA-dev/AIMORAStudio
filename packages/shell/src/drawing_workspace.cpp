@@ -2377,15 +2377,23 @@ bool DrawingWorkspace::completeCommand() {
             if (!memberId.isEmpty() && !request->semanticIds.contains(memberId)) {
                 request->semanticIds.append(memberId);
             }
-            if (instanceId.isEmpty()) {
+            if (memberId.isEmpty() || ownerId.isEmpty()) {
+                sameInstance = false;
+            } else if (instanceId.isEmpty()) {
                 instanceId = ownerId;
             } else if (ownerId != instanceId) {
                 sameInstance = false;
             }
         }
-        if (sameInstance && !instanceId.isEmpty()) {
-            request->attributes.insert(QStringLiteral("block_instance_id"), instanceId);
+        if (!sameInstance || instanceId.isEmpty()) {
+            commandSession_ = previousSession;
+            if (editRejectionHandler_) {
+                editRejectionHandler_(tr("Select members from one block instance to detach."));
+            }
+            interactionSurface_->update();
+            return false;
         }
+        request->attributes.insert(QStringLiteral("block_instance_id"), instanceId);
     }
     for (const quint64 itemId : request->selectedItemIds) {
         if (request->commandId == QStringLiteral("block.remove")) {
