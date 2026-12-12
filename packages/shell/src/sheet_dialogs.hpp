@@ -17,6 +17,12 @@ void plotModel(QWidget* parent,
                const QString& revision,
                const QString& view,
                const std::function<bool()>& current);
+void exportDxf(QWidget* parent,
+               protocol::ServiceClient& client,
+               const QString& project,
+               const QString& revision,
+               const QString& view,
+               const std::function<bool()>& current);
 void previewSheet(
     QWidget*, const QJsonObject&, const QString&, const QString&, const std::function<bool()>&);
 void plotSheets(QWidget* parent,

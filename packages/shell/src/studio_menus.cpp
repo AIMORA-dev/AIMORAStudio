@@ -102,6 +102,12 @@ void StudioMainWindow::createMenus() {
         static_cast<void>(saveDrawingProject());
     });
     menu(QStringView{u"file"})->addAction(saveProject);
+    auto* exchange = registerAction(
+        QStringLiteral("file.export-dxf"), tr("Export DXF..."), QStringLiteral("File"));
+    exchange->setEnabled(false);
+    exchange->setStatusTip(
+        tr("Export independent lines in the current model view as editable DXF."));
+    menu(QStringView{u"file"})->addAction(exchange);
 
 #ifdef Q_OS_MACOS
     QAction* closeWindow = registerAction(
@@ -912,7 +918,8 @@ void StudioMainWindow::createMenus() {
                                   QStringLiteral("Output"));
     sheets->setEnabled(false);
     menu(QStringView{u"output"})->addAction(sheets);
-    const auto plot = [this, sheets](bool single) {
+    enum class Output { Preview, Sheets, Dxf };
+    const auto plot = [this, sheets](Output target) {
         const auto revision = semanticRevision_;
         const auto project = semanticProjectId_;
         const auto view = semanticDrawingViewId_;
@@ -929,6 +936,11 @@ void StudioMainWindow::createMenus() {
                 tr("Wait for the project service to finish the current operation."));
             return;
         }
+        if (target == Output::Dxf) {
+            exportDxf(this, *projectClient_, project, revision, view, current);
+            return;
+        }
+        const bool single = target == Output::Preview;
         if (single && !activeDrawingScenePayload_.contains(QStringLiteral("paper"))) {
             plotModel(this, *projectClient_, project, revision, view, current);
             return;
@@ -941,8 +953,9 @@ void StudioMainWindow::createMenus() {
                    single ? view : QString{},
                    current);
     };
-    connect(preview, &QAction::triggered, this, [plot]() { plot(true); });
-    connect(sheets, &QAction::triggered, this, [plot]() { plot(false); });
+    connect(preview, &QAction::triggered, this, [plot]() { plot(Output::Preview); });
+    connect(sheets, &QAction::triggered, this, [plot]() { plot(Output::Sheets); });
+    connect(exchange, &QAction::triggered, this, [plot]() { plot(Output::Dxf); });
     QAction* aliasesAction = registerAction(
         QStringLiteral("tools.command-aliases"), tr("Command Aliases..."), QStringLiteral("Tools"));
     connect(aliasesAction, &QAction::triggered, this, &StudioMainWindow::showCommandAliases);

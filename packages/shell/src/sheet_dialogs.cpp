@@ -11,12 +11,15 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPrintDialog>
 #include <QPrinter>
@@ -82,36 +85,146 @@ class PaperPreview final : public QWidget {
   private:
     std::shared_ptr<const canvas::RetainedScene> scene_;
 };
-void savePdf(QWidget* parent, const SheetPdf& output, const std::function<bool()>& current) {
-    const auto label = trSheet("Export PDF");
-
-    if (!output.error.isEmpty()) {
-        QMessageBox::warning(parent, label, output.error);
-        return;
-    }
-    QFileDialog picker{parent, label, QString{}, trSheet("PDF documents (*.pdf)")};
+void saveOutput(QWidget* parent,
+                const QByteArray& bytes,
+                const std::function<bool()>& current,
+                bool dxf) {
+    const auto label = dxf ? trSheet("Export DXF") : trSheet("Export PDF");
+    const auto suffix = dxf ? QStringLiteral("dxf") : QStringLiteral("pdf");
+    QFileDialog picker{parent,
+                       label,
+                       QString{},
+                       dxf ? trSheet("DXF drawings (*.dxf)") : trSheet("PDF documents (*.pdf)")};
     picker.setAcceptMode(QFileDialog::AcceptSave);
-    picker.setDefaultSuffix(QStringLiteral("pdf"));
+    picker.setDefaultSuffix(suffix);
     if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty())
         return;
     const auto name = picker.selectedFiles().first();
-    if (!name.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
-        QMessageBox::warning(parent, label, trSheet("Choose a .pdf filename."));
+    if (!name.endsWith(QStringLiteral(".") + suffix, Qt::CaseInsensitive)) {
+        QMessageBox::warning(parent, label, trSheet("Choose a .%1 filename.").arg(suffix));
         return;
     }
     if (!current()) {
         QMessageBox::warning(parent,
                              label,
                              trSheet("The drawing changed or the service is unavailable. "
-                                     "Reopen Print Preview before exporting."));
+                                     "Reopen the export dialog."));
+        return;
+    }
+    // Directory projects reject unclassified siblings of their root document.
+    if (QFileInfo{name}.dir().exists(QStringLiteral("project.aimora.yaml"))) {
+        QMessageBox::warning(
+            parent,
+            label,
+            trSheet("Choose a folder outside the project root or use its results folder."));
         return;
     }
     QSaveFile file{name};
-    if (!file.open(QIODevice::WriteOnly) || file.write(output.bytes) != output.bytes.size() ||
-        !file.commit())
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
         QMessageBox::warning(parent, label, file.errorString());
 }
+void savePdf(QWidget* parent, const SheetPdf& output, const std::function<bool()>& current) {
+    if (!output.error.isEmpty()) {
+        QMessageBox::warning(parent, trSheet("Export PDF"), output.error);
+        return;
+    }
+    saveOutput(parent, output.bytes, current, false);
+}
 } // namespace
+
+void exportDxf(QWidget* parent,
+               protocol::ServiceClient& client,
+               const QString& project,
+               const QString& revision,
+               const QString& view,
+               const std::function<bool()>& current) {
+    QDialog dialog{parent};
+    dialog.setWindowTitle(trSheet("Export DXF"));
+    auto* layout = new QVBoxLayout{&dialog};
+    auto* status = new QLabel{trSheet("Checking model geometry…"), &dialog};
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    status->setMinimumWidth(400);
+    layout->addWidget(status);
+    auto* items = new QListWidget{&dialog};
+    items->setAccessibleName(trSheet("Unsupported drawing items"));
+    items->setTextElideMode(Qt::ElideNone);
+    items->hide();
+    layout->addWidget(items);
+    const auto report = [&](const QString& message) {
+        status->setText(message);
+        status->setMinimumHeight(status->heightForWidth(status->minimumWidth()));
+        dialog.adjustSize();
+    };
+    auto* buttons =
+        new QDialogButtonBox{QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog};
+    layout->addWidget(buttons);
+    auto* save = buttons->button(QDialogButtonBox::Save);
+    save->setEnabled(false);
+    QByteArray bytes;
+    const auto request = client.sendRequest(protocol::generated::Method::ProjectDescribe,
+                                            {{QStringLiteral("project_id"), project},
+                                             {QStringLiteral("base_revision"), revision},
+                                             {QStringLiteral("dxf_view"), view}});
+    if (request.isEmpty()) {
+        QMessageBox::warning(
+            parent, dialog.windowTitle(), trSheet("The service could not accept this export."));
+        return;
+    }
+    QObject::connect(
+        &client,
+        &protocol::ServiceClient::responseReceived,
+        &dialog,
+        [&](const QString& id,
+            bool ok,
+            const QJsonObject& result,
+            const QString&,
+            const QString& error) {
+            if (id != request)
+                return;
+            if (!ok) {
+                report(error);
+                return;
+            }
+            const auto unsupported = result.value(QStringLiteral("unsupported"));
+            const auto count = result.value(QStringLiteral("line_count")).toInt(-1);
+            if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
+                result.value(QStringLiteral("view")).toString() != view || !unsupported.isArray() ||
+                count < 0) {
+                report(trSheet("The drawing or export response changed. Reopen Export DXF."));
+                return;
+            }
+            const auto skipped = unsupported.toArray();
+            if (!skipped.isEmpty()) {
+                for (const auto& item : skipped)
+                    items->addItem(item.toString());
+                items->show();
+                report(trSheet("Unsupported items: %1. Use independent, unstyled lines on visible "
+                               "printable layers. No file was written.")
+                           .arg(skipped.size()));
+                return;
+            }
+            if (count == 0) {
+                report(trSheet("Draw a line in model space before exporting."));
+                return;
+            }
+            bytes = result.value(QStringLiteral("dxf")).toString().toUtf8();
+            if (bytes.isEmpty()) {
+                report(trSheet("No DXF data was returned."));
+                return;
+            }
+            report(trSheet("Editable lines: %1. Units: millimetres. Drawing Y is reversed for DXF. "
+                           "Layer names and AIMORA identities are included.")
+                       .arg(count));
+            save->setEnabled(true);
+        });
+    QObject::connect(&client, &protocol::ServiceClient::disconnected, &dialog, &QDialog::reject);
+    QObject::connect(&client, &QObject::destroyed, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() == QDialog::Accepted && !bytes.isEmpty())
+        saveOutput(parent, bytes, current, true);
+}
 
 std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& paper) {
     const auto index = paper.value(QStringLiteral("index")).toObject();

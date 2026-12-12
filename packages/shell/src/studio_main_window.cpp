@@ -1007,6 +1007,7 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
         });
     }
     auto* plot = commandAction(QStringView{u"output.sheets"});
+    commandAction(QStringView{u"file.export-dxf"})->setEnabled(activeSheet < 0 && !views.isEmpty());
     plot->setData(paperViews);
     plot->setEnabled(!paperViews.isEmpty());
     if (!canEditSheets) {

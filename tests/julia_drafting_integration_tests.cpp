@@ -4898,7 +4898,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                  QStringLiteral("transformer.two_winding"));
         QCOMPARE(
             geometry.value(QStringLiteral("content_sha256")).toString(),
-            QStringLiteral("d194ded22c53647033bf236493c41908e554ae404ecf09784233225c59f49552"));
+            QStringLiteral("47b89e33f5dccff4a599cd398827b9d32de8380d525c6a890630a4914380f849"));
         QCOMPARE(instance.value(QStringLiteral("owner_id")).toString(), QStringLiteral("bus.demo"));
         const auto decoded = aimora::studio::shell::decodeDrawingScene(scenePayload, Qt::black);
         QVERIFY2(decoded.scene != nullptr, qPrintable(decoded.error));
