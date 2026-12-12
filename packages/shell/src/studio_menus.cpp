@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "aimora/studio/protocol/service_client.hpp"
 #include "aimora/studio/shell/compact_window_chrome.hpp"
 #include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
@@ -904,7 +905,21 @@ void StudioMainWindow::createMenus() {
     auto* preview = registerAction(
         QStringLiteral("output.preview"), tr("Print Preview..."), QStringLiteral("Output"));
     connect(preview, &QAction::triggered, this, [this]() {
-        previewSheet(this, activeDrawingScenePayload_);
+        const auto revision = semanticRevision_;
+        const auto view = semanticDrawingViewId_;
+        const auto snapshot = activeDrawingScenePayload_;
+        previewSheet(this,
+                     snapshot,
+                     revision,
+                     view,
+                     [this, revision, view, snapshot, project = semanticProjectId_]() {
+                         return projectClient_ && projectClient_->isReady() &&
+                                pendingProjectOpen_.isEmpty() &&
+                                pendingSemanticRequests_.isEmpty() && !revision.isEmpty() &&
+                                !view.isEmpty() && semanticRevision_ == revision &&
+                                semanticDrawingViewId_ == view && semanticProjectId_ == project &&
+                                snapshot == activeDrawingScenePayload_;
+                     });
     });
     menu(QStringView{u"output"})->addAction(preview);
     QAction* aliasesAction = registerAction(

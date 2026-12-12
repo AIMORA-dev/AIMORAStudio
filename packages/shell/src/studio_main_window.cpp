@@ -184,7 +184,9 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                 updateTransientStudy(result);
                 if (result.contains(QStringLiteral("drawing_scene"))) {
                     const auto selection = drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
-                    static_cast<void>(applyDrawingScene(result.value(QStringLiteral("drawing_scene")).toObject()));
+                    if (!applyDrawingScene(
+                            result.value(QStringLiteral("drawing_scene")).toObject()))
+                        activeDrawingScenePayload_ = {};
                     if (selection.has_value()) {
                         static_cast<void>(drawingWorkspace_->replaceSelectionForSemanticIds({selection->assetId}));
                     }
@@ -930,8 +932,9 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                     updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
                 }
                 if (result.contains(QStringLiteral("drawing_scene"))) {
-                    static_cast<void>(applyDrawingScene(
-                        result.value(QStringLiteral("drawing_scene")).toObject()));
+                    if (!applyDrawingScene(
+                            result.value(QStringLiteral("drawing_scene")).toObject()))
+                        activeDrawingScenePayload_ = {};
                 }
                 if (result.contains(QStringLiteral("drawing_views"))) {
                     const QString activeView = result.value(QStringLiteral("drawing_view_id")).toString();

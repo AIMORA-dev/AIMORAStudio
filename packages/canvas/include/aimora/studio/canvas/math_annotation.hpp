@@ -116,7 +116,12 @@ inline MathAnnotation parseMathAnnotation(const QString& source, const QFont& fo
             QTextCharFormat format;
             format.setVerticalAlignment(raised ? QTextCharFormat::AlignSuperScript
                                                : QTextCharFormat::AlignSubScript);
-            format.setFontPointSize(font.pointSizeF() * 0.75);
+            if (font.pixelSize() > 0) {
+                format.setProperty(QTextFormat::FontPixelSize,
+                                   qMax(1, qRound(font.pixelSize() * 0.75)));
+            } else {
+                format.setFontPointSize(font.pointSizeF() * 0.75);
+            }
             if (result.formats.size() >= 4096) {
                 result.error = QStringLiteral("Math format budget exceeded.");
                 break;

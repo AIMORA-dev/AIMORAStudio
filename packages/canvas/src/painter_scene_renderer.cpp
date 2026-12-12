@@ -154,7 +154,9 @@ static void paintRecords(QPainter& painter,
             }
             const SymbolInstance& instance = scene.symbolInstances()[record.index];
             const SymbolGeometry& geometry = scene.symbolGeometries()[instance.geometryIndex];
-            const auto level = selectSymbolLevelOfDetail(instance, zoom);
+            const auto level = palette.plotFont.isEmpty()
+                                   ? selectSymbolLevelOfDetail(instance, zoom)
+                                   : SemanticLevelOfDetail::Detail;
             painter.save();
             painter.setTransform(instance.transform, true);
             drawSegmentBuffer(painter,
@@ -171,7 +173,12 @@ static void paintRecords(QPainter& painter,
         if (record.kind == SceneItemKind::Text && !hiddenDrawingOwners.contains(record.id)) {
             const SceneText& text = scene.texts()[record.index];
             QFont font{text.fontFamily};
-            font.setPointSizeF(text.pointSize);
+            if (palette.plotFont.isEmpty()) {
+                font.setPointSizeF(text.pointSize);
+            } else {
+                font.setFamily(palette.plotFont);
+                font.setPixelSize(std::max(1, qRound(text.pointSize * 96.0 / 72.0)));
+            }
             font.setBold(text.bold);
             font.setItalic(text.italic);
             painter.setFont(font);
@@ -280,7 +287,7 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
                 painter.drawLine(rule.line);
             }
             painter.setPen(ink);
-            QFont label = painter.font();
+            QFont label = palette.plotFont.isEmpty() ? painter.font() : QFont{palette.plotFont};
             label.setPixelSize(64);
             painter.setFont(label);
             const QFontMetricsF metrics{label};

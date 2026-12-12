@@ -9,6 +9,7 @@
 #include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/local_service_configuration.hpp"
 #include "aimora/studio/shell/portable_preferences.hpp"
+#include "aimora/studio/shell/sheet_plot.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/themes/theme_system.hpp"
 
@@ -17,6 +18,7 @@
 #include <QClipboard>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QImage>
 #include <QInputMethodEvent>
@@ -91,6 +93,52 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void vectorSheetPlot() {
+        const auto page = [](const QString& text) {
+            const QJsonObject artwork{
+                {QStringLiteral("rules"), QJsonArray{QJsonArray{0, 10, 90, 10, 0.35}}},
+                {QStringLiteral("cells"),
+                 QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{0, 10, 90, 70}},
+                                        {QStringLiteral("text"), text}}}}};
+            const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                                    {QStringLiteral("width"), 420},
+                                    {QStringLiteral("height"), 297},
+                                    {QStringLiteral("viewports"), QJsonArray{}},
+                                    {QStringLiteral("index"), artwork}};
+            return aimora::studio::shell::decodeDrawingScene(
+                {{QStringLiteral("items"), QJsonArray{}},
+                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                 {QStringLiteral("paper"), paper}},
+                Qt::black,
+                true,
+                Qt::white);
+        };
+        const auto drawing = page(QStringLiteral("1.5811 Ω   5 µF   1 V"));
+        QVERIFY2(drawing.scene, qPrintable(drawing.error));
+        using aimora::studio::shell::plotSheetPdf;
+        const auto revision = QStringLiteral("sha256:example");
+        const auto view = QStringLiteral("view.bay");
+        const auto pdf = plotSheetPdf(*drawing.scene, revision, view);
+        if (!QFontDatabase::families().contains(QStringLiteral("DejaVu Sans"))) {
+            QVERIFY(!pdf.error.isEmpty());
+            QVERIFY(pdf.bytes.isEmpty());
+            return;
+        }
+        QVERIFY2(pdf.error.isEmpty(), qPrintable(pdf.error));
+        QVERIFY(pdf.bytes.contains("/MediaBox [0 0 1190.551181 841.889764]"));
+        QVERIFY(pdf.bytes.contains("/TrimBox [0 0 1190.551181 841.889764]"));
+        QVERIFY(!pdf.bytes.contains("/CreationDate"));
+        QVERIFY(pdf.bytes.contains("/FontFile2"));
+        QVERIFY(pdf.bytes.contains("/ToUnicode"));
+        QVERIFY(!pdf.bytes.contains("/Subtype /Image"));
+        QVERIFY(pdf.bytes.contains("sha256:example"));
+        QVERIFY(!plotSheetPdf(*drawing.scene, {}, view).error.isEmpty());
+        QCOMPARE(plotSheetPdf(*drawing.scene, revision, view).bytes, pdf.bytes);
+        const auto missing = page(QStringLiteral("\uFFFF"));
+        QVERIFY(missing.scene);
+        QVERIFY(!plotSheetPdf(*missing.scene, revision, view).error.isEmpty());
+    }
+
     void paperFrameIsVisibleWithoutCreatingDraftingHits() {
         using namespace aimora::studio::canvas;
         const auto decode = [](double x, const QJsonObject& index = {}) {

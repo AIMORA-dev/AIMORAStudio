@@ -21,6 +21,7 @@ struct RenderPalette final {
     QColor text{QStringLiteral("#172126")};
     bool gridVisible{true};
     qreal gridSpacing{24.0};
+    QString plotFont{};
 
     [[nodiscard]] bool isValid() const noexcept;
 };

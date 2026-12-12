@@ -3,16 +3,20 @@
 
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/sheet_plot.hpp"
 
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QSlider>
 #include <QVBoxLayout>
@@ -35,20 +39,8 @@ class PaperPreview final : public QWidget {
 
   protected:
     void paintEvent(QPaintEvent*) override {
-        const auto bounds = scene_->page()->bounds;
-        const qreal factor = std::min(width() / bounds.width(), height() / bounds.height());
         QPainter painter{this};
-        painter.setClipRect(QRectF{(width() - factor * bounds.width()) / 2,
-                                   (height() - factor * bounds.height()) / 2,
-                                   factor * bounds.width(),
-                                   factor * bounds.height()});
-        canvas::RenderPalette palette;
-        palette.canvas = Qt::white;
-        palette.text = Qt::black;
-        palette.gridVisible = false;
-        palette.gridMajor = Qt::transparent;
-        static_cast<void>(canvas::PainterSceneRenderer{}.render(
-            painter, *scene_, {bounds.center(), factor}, size(), palette));
+        paintSheet(painter, *scene_, size());
     }
 
   private:
@@ -96,7 +88,11 @@ std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& pa
                        {QStringLiteral("notes"), rows}};
 }
 
-void previewSheet(QWidget* parent, const QJsonObject& payload) {
+void previewSheet(QWidget* parent,
+                  const QJsonObject& payload,
+                  const QString& revision,
+                  const QString& view,
+                  const std::function<bool()>& current) {
     const auto title = trSheet("Print Preview");
     if (!payload.contains(QStringLiteral("paper"))) {
         QMessageBox::information(
@@ -149,6 +145,43 @@ void previewSheet(QWidget* parent, const QJsonObject& payload) {
                                             : (bounds.size() * (scale * percent / 100.0)).toSize());
     });
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Close, &dialog};
+    auto* pdf = buttons->addButton(trSheet("Export PDF..."), QDialogButtonBox::ActionRole);
+    pdf->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
+    layout->addWidget(
+        new QLabel{trSheet("Preview and PDF use DejaVu Sans for all lettering."), &dialog});
+    QObject::connect(
+        pdf,
+        &QPushButton::clicked,
+        &dialog,
+        [&dialog, scene = decoded.scene, revision, view, current]() {
+            const auto label = trSheet("Export PDF");
+            const auto output = plotSheetPdf(*scene, revision, view);
+            if (!output.error.isEmpty()) {
+                QMessageBox::warning(&dialog, label, output.error);
+                return;
+            }
+            QFileDialog picker{&dialog, label, QString{}, trSheet("PDF documents (*.pdf)")};
+            picker.setAcceptMode(QFileDialog::AcceptSave);
+            picker.setDefaultSuffix(QStringLiteral("pdf"));
+            if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty())
+                return;
+            const auto name = picker.selectedFiles().first();
+            if (!name.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+                QMessageBox::warning(&dialog, label, trSheet("Choose a .pdf filename."));
+                return;
+            }
+            if (!current()) {
+                QMessageBox::warning(&dialog,
+                                     label,
+                                     trSheet("The drawing changed or the service is unavailable. "
+                                             "Reopen Print Preview before exporting."));
+                return;
+            }
+            QSaveFile file{name};
+            if (!file.open(QIODevice::WriteOnly) ||
+                file.write(output.bytes) != output.bytes.size() || !file.commit())
+                QMessageBox::warning(&dialog, label, file.errorString());
+        });
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.exec();
