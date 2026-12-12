@@ -188,9 +188,10 @@ void exportDxf(QWidget* parent,
             }
             const auto unsupported = result.value(QStringLiteral("unsupported"));
             const auto count = result.value(QStringLiteral("line_count")).toInt(-1);
+            const auto paths = result.value(QStringLiteral("polyline_count")).toInt(-1);
             if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
                 result.value(QStringLiteral("view")).toString() != view || !unsupported.isArray() ||
-                count < 0) {
+                count < 0 || paths < 0) {
                 report(trSheet("The drawing or export response changed. Reopen Export DXF."));
                 return;
             }
@@ -199,13 +200,13 @@ void exportDxf(QWidget* parent,
                 for (const auto& item : skipped)
                     items->addItem(item.toString());
                 items->show();
-                report(trSheet("Unsupported items: %1. Use independent, unstyled lines on visible "
-                               "printable layers. No file was written.")
+                report(trSheet("Unsupported items: %1. Use independent, unstyled lines or "
+                               "polylines on visible printable layers. No file was written.")
                            .arg(skipped.size()));
                 return;
             }
-            if (count == 0) {
-                report(trSheet("Draw a line in model space before exporting."));
+            if (count == 0 && paths == 0) {
+                report(trSheet("Draw a line or polyline in model space before exporting."));
                 return;
             }
             bytes = result.value(QStringLiteral("dxf")).toString().toUtf8();
@@ -213,9 +214,11 @@ void exportDxf(QWidget* parent,
                 report(trSheet("No DXF data was returned."));
                 return;
             }
-            report(trSheet("Editable lines: %1. Units: millimetres. Drawing Y is reversed for DXF. "
-                           "Layer names and AIMORA identities are included.")
-                       .arg(count));
+            report(trSheet("Editable lines: %1. Polylines: %2. Units: millimetres. "
+                           "Drawing Y is reversed for DXF. Layer names and AIMORA identities "
+                           "are included.")
+                       .arg(count)
+                       .arg(paths));
             save->setEnabled(true);
         });
     QObject::connect(&client, &protocol::ServiceClient::disconnected, &dialog, &QDialog::reject);
