@@ -2,10 +2,12 @@
 #include "sheet_dialogs.hpp"
 
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
+#include "aimora/studio/protocol/service_client.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
 #include "aimora/studio/shell/sheet_plot.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -46,6 +48,35 @@ class PaperPreview final : public QWidget {
   private:
     std::shared_ptr<const canvas::RetainedScene> scene_;
 };
+void savePdf(QWidget* parent, const SheetPdf& output, const std::function<bool()>& current) {
+    const auto label = trSheet("Export PDF");
+
+    if (!output.error.isEmpty()) {
+        QMessageBox::warning(parent, label, output.error);
+        return;
+    }
+    QFileDialog picker{parent, label, QString{}, trSheet("PDF documents (*.pdf)")};
+    picker.setAcceptMode(QFileDialog::AcceptSave);
+    picker.setDefaultSuffix(QStringLiteral("pdf"));
+    if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty())
+        return;
+    const auto name = picker.selectedFiles().first();
+    if (!name.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        QMessageBox::warning(parent, label, trSheet("Choose a .pdf filename."));
+        return;
+    }
+    if (!current()) {
+        QMessageBox::warning(parent,
+                             label,
+                             trSheet("The drawing changed or the service is unavailable. "
+                                     "Reopen Print Preview before exporting."));
+        return;
+    }
+    QSaveFile file{name};
+    if (!file.open(QIODevice::WriteOnly) || file.write(output.bytes) != output.bytes.size() ||
+        !file.commit())
+        QMessageBox::warning(parent, label, file.errorString());
+}
 } // namespace
 
 std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& paper) {
@@ -88,6 +119,141 @@ std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& pa
                        {QStringLiteral("notes"), rows}};
 }
 
+void exportSheetSet(QWidget* parent,
+                    protocol::ServiceClient& client,
+                    const QString& project,
+                    const QString& revision,
+                    const QJsonArray& sheets,
+                    const std::function<bool()>& current) {
+    if (sheets.isEmpty())
+        return;
+    QDialog dialog{parent};
+    const auto title = trSheet("Export Sheet Set");
+    dialog.setWindowTitle(title);
+    auto* form = new QFormLayout{&dialog};
+    auto* first = new QComboBox{&dialog};
+    auto* last = new QComboBox{&dialog};
+    for (const auto& record : sheets) {
+        const auto label = QStringLiteral("%1 · %2")
+                               .arg(first->count() + 1)
+                               .arg(record.toObject().value(QStringLiteral("name")).toString());
+        first->addItem(label);
+        last->addItem(label);
+    }
+    last->setCurrentIndex(last->count() - 1);
+    form->addRow(trSheet("First sheet"), first);
+    form->addRow(trSheet("Last sheet"), last);
+    auto* status = new QLabel{
+        trSheet("Use each sheet’s paper size and plot lineweights. Lettering uses DejaVu Sans."),
+        &dialog};
+    status->setTextFormat(Qt::PlainText);
+    form->addRow(status);
+    auto* buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
+    form->addRow(buttons);
+    using Client = protocol::ServiceClient;
+    QString request;
+    QJsonArray rows;
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        if (!current()) {
+            status->setText(trSheet("Reopen the sheet set after the project is ready."));
+            return;
+        }
+        if (first->currentIndex() > last->currentIndex()) {
+            status->setText(trSheet("Choose a last sheet at or after the first."));
+            return;
+        }
+        const QJsonObject range{{QStringLiteral("first"), first->currentIndex() + 1},
+                                {QStringLiteral("last"), last->currentIndex() + 1}};
+        request = client.sendRequest(protocol::generated::Method::ProjectDescribe,
+                                     {{QStringLiteral("project_id"), project},
+                                      {QStringLiteral("base_revision"), revision},
+                                      {QStringLiteral("sheet_range"), range}});
+        if (request.isEmpty()) {
+            status->setText(trSheet("Could not request the sheets."));
+            return;
+        }
+        first->setEnabled(false);
+        last->setEnabled(false);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+        status->setText(trSheet("Preparing sheets…"));
+    });
+    QObject::connect(&client,
+                     &Client::responseReceived,
+                     &dialog,
+                     [&](const QString& id,
+                         bool ok,
+                         const QJsonObject& result,
+                         const QString&,
+                         const QString& error) {
+                         if (request.isEmpty() || id != request)
+                             return;
+                         request.clear();
+                         if (!ok) {
+                             status->setText(error);
+                             first->setEnabled(true);
+                             last->setEnabled(true);
+                             buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
+                             return;
+                         }
+                         rows = result.value(QStringLiteral("pages")).toArray();
+                         if (result.value(QStringLiteral("revision")).toString() != revision ||
+                             rows.size() != last->currentIndex() - first->currentIndex() + 1) {
+                             status->setText(trSheet(
+                                 "The service did not return this revision and page range."));
+                             return;
+                         }
+                         dialog.accept();
+                     });
+    QObject::connect(&client, &Client::disconnected, &dialog, &QDialog::reject);
+    QObject::connect(&client, &QObject::destroyed, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted || !current())
+        return;
+    QList<std::shared_ptr<const canvas::RetainedScene>> retained;
+    QList<PlotPage> pages;
+    QStringList overlaps;
+    qsizetype remaining = canvas::SceneLimits{}.maximumBytes;
+    for (const auto& value : rows) {
+        const auto row = value.toObject();
+        const auto index = first->currentIndex() + pages.size();
+        const auto view = sheets.at(index).toObject().value(QStringLiteral("id")).toString();
+        auto decoded = decodeDrawingScene(
+            row.value(QStringLiteral("scene")).toObject(), Qt::black, true, Qt::white);
+        if (row.value(QStringLiteral("position")).toInteger() != index + 1 ||
+            row.value(QStringLiteral("view")).toString() != view || !decoded.scene ||
+            !decoded.scene->page() || !decoded.unsupportedOwnerIds.isEmpty() ||
+            !decoded.indexWarning.isEmpty()) {
+            QMessageBox::warning(
+                parent,
+                title,
+                trSheet("Sheet %1 is incomplete or out of order. Check its print preview.")
+                    .arg(index + 1));
+            return;
+        }
+        if (decoded.possibleTitleOverlap)
+            overlaps.append(QString::number(index + 1));
+        remaining -= decoded.scene->statistics().estimatedBytes;
+        if (remaining < 0) {
+            QMessageBox::warning(
+                parent,
+                title,
+                trSheet("The plot exceeds the drawing memory budget. Choose fewer sheets."));
+            return;
+        }
+        retained.append(decoded.scene);
+        pages.append(PlotPage{std::cref(*decoded.scene), view});
+    }
+    if (!overlaps.isEmpty() &&
+        QMessageBox::warning(
+            parent,
+            title,
+            trSheet("The title may overlap drawing geometry on sheets %1. Continue?")
+                .arg(overlaps.join(QStringLiteral(", "))),
+            QMessageBox::Ok | QMessageBox::Cancel,
+            QMessageBox::Cancel) != QMessageBox::Ok)
+        return;
+    savePdf(parent, plotSheetSetPdf(pages, revision), current);
+}
 void previewSheet(QWidget* parent,
                   const QJsonObject& payload,
                   const QString& revision,
@@ -149,39 +315,12 @@ void previewSheet(QWidget* parent,
     pdf->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
     layout->addWidget(
         new QLabel{trSheet("Preview and PDF use DejaVu Sans for all lettering."), &dialog});
-    QObject::connect(
-        pdf,
-        &QPushButton::clicked,
-        &dialog,
-        [&dialog, scene = decoded.scene, revision, view, current]() {
-            const auto label = trSheet("Export PDF");
-            const auto output = plotSheetPdf(*scene, revision, view);
-            if (!output.error.isEmpty()) {
-                QMessageBox::warning(&dialog, label, output.error);
-                return;
-            }
-            QFileDialog picker{&dialog, label, QString{}, trSheet("PDF documents (*.pdf)")};
-            picker.setAcceptMode(QFileDialog::AcceptSave);
-            picker.setDefaultSuffix(QStringLiteral("pdf"));
-            if (picker.exec() != QDialog::Accepted || picker.selectedFiles().isEmpty())
-                return;
-            const auto name = picker.selectedFiles().first();
-            if (!name.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
-                QMessageBox::warning(&dialog, label, trSheet("Choose a .pdf filename."));
-                return;
-            }
-            if (!current()) {
-                QMessageBox::warning(&dialog,
-                                     label,
-                                     trSheet("The drawing changed or the service is unavailable. "
-                                             "Reopen Print Preview before exporting."));
-                return;
-            }
-            QSaveFile file{name};
-            if (!file.open(QIODevice::WriteOnly) ||
-                file.write(output.bytes) != output.bytes.size() || !file.commit())
-                QMessageBox::warning(&dialog, label, file.errorString());
-        });
+    QObject::connect(pdf,
+                     &QPushButton::clicked,
+                     &dialog,
+                     [&dialog, scene = decoded.scene, revision, view, current]() {
+                         savePdf(&dialog, plotSheetPdf(*scene, revision, view), current);
+                     });
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.exec();

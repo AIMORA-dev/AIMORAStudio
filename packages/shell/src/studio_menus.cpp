@@ -10,9 +10,11 @@
 #include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QKeySequence>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPair>
 #include <QSignalBlocker>
 #include <aimora/studio/shell/drawing_layer_dialog.hpp>
@@ -922,6 +924,29 @@ void StudioMainWindow::createMenus() {
                      });
     });
     menu(QStringView{u"output"})->addAction(preview);
+    auto* sheets = registerAction(QStringLiteral("output.sheets"),
+                                  tr("Export Sheet Set as PDF..."),
+                                  QStringLiteral("Output"));
+    sheets->setEnabled(false);
+    menu(QStringView{u"output"})->addAction(sheets);
+    connect(sheets, &QAction::triggered, this, [this, sheets]() {
+        const auto revision = semanticRevision_;
+        const auto project = semanticProjectId_;
+        const auto current = [this, revision, project]() {
+            return projectClient_ && projectClient_->isReady() && pendingProjectOpen_.isEmpty() &&
+                   pendingSemanticRequests_.isEmpty() && semanticRevision_ == revision &&
+                   semanticProjectId_ == project;
+        };
+        if (!current()) {
+            QMessageBox::warning(
+                this,
+                tr("Export Sheet Set"),
+                tr("Wait for the project service to finish the current operation."));
+            return;
+        }
+        exportSheetSet(
+            this, *projectClient_, project, revision, sheets->data().toJsonArray(), current);
+    });
     QAction* aliasesAction = registerAction(
         QStringLiteral("tools.command-aliases"), tr("Command Aliases..."), QStringLiteral("Tools"));
     connect(aliasesAction, &QAction::triggered, this, &StudioMainWindow::showCommandAliases);

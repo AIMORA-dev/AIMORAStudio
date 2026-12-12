@@ -6,6 +6,7 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPdfWriter>
@@ -53,7 +54,7 @@ bool printable(const canvas::RetainedScene& scene) {
 // Only process Qt's own in-memory output. Use its object offsets so text and
 // compressed streams cannot be mistaken for page dictionaries. Keep every
 // object length fixed to preserve the original cross-reference table.
-bool finalizeQtPage(QByteArray& data, QSizeF points) {
+bool finalizeQtPages(QByteArray& data, const QList<QSizeF>& sizes) {
     const auto start = data.lastIndexOf("\nstartxref\n");
     if (start < 0)
         return false;
@@ -66,7 +67,7 @@ bool finalizeQtPage(QByteArray& data, QSizeF points) {
     const auto count = rows[1].mid(2).toInt();
     if (count < 2 || count > rows.size() - 3 || rows[count + 2] != "trailer")
         return false;
-    bool page = false;
+    qsizetype page = 0;
     for (int i = 1; i < count; ++i) {
         const auto at = rows[i + 2].left(10).toLongLong();
         const auto prefix = QByteArray::number(i) + " 0 obj\n<<\n";
@@ -89,6 +90,9 @@ bool finalizeQtPage(QByteArray& data, QSizeF points) {
             const auto length = newline - pos;
             QByteArray replacement;
             if (i != 1) {
+                if (page >= sizes.size())
+                    return false;
+                const auto points = sizes[page];
                 replacement = key + "[0 0 " + QByteArray::number(points.width(), 'f', 6) + " " +
                               QByteArray::number(points.height(), 'f', 6) + "]";
             }
@@ -98,12 +102,10 @@ bool finalizeQtPage(QByteArray& data, QSizeF points) {
         }
         data.replace(at, dict.size(), dict);
         if (i != 1) {
-            if (page)
-                return false;
-            page = true;
+            ++page;
         }
     }
-    if (!page)
+    if (page != sizes.size())
         return false;
     const auto index = data.indexOf("/ID [ <", offset);
     const auto endId = data.indexOf(" ]", index);
@@ -244,17 +246,39 @@ void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF ar
 }
 SheetPdf
 plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const QString& view) {
-    if (revision.isEmpty() || view.isEmpty() || !scene.isValid() || !scene.page())
-        return {{}, message("Choose a valid paper sheet.")};
-    if (!printable(scene))
-        return {{},
+    return plotSheetSetPdf({{std::cref(scene), view}}, revision);
+}
+SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision) {
+    if (pages.isEmpty())
+        return {{}, message("Choose at least one paper sheet.")};
+    QList<QSizeF> sizes;
+    QJsonArray rows;
+    QSet<QString> views;
+    for (const auto& entry : pages) {
+        const auto& scene = entry.scene.get();
+        const auto& view = entry.view;
+        if (views.contains(view))
+            return {{}, message("Duplicate paper view.")};
+        views.insert(view);
+        if (revision.isEmpty() || view.isEmpty() || !scene.isValid() || !scene.page())
+            return {{}, message("Choose a valid paper sheet.")};
+        if (!printable(scene))
+            return {
+                {},
                 message("DejaVu Sans is missing or cannot print every character on this sheet.")};
-    const auto points = scene.page()->bounds.size() * pointsPerMm;
-    if (!(points.width() >= 1 && points.height() >= 1 && points.width() <= 14400 &&
-          points.height() <= 14400))
-        return {{},
+        const auto points = scene.page()->bounds.size() * pointsPerMm;
+        if (!(points.width() >= 1 && points.height() >= 1 && points.width() <= 14400 &&
+              points.height() <= 14400))
+            return {
+                {},
                 message("The sheet exceeds the supported PDF page range of 1 to 14400 points.")};
-    const QSize backing{qCeil(points.width()), qCeil(points.height())};
+
+        sizes.append(points);
+        rows.append(
+            QJsonObject{{QStringLiteral("view"), view},
+                        {QStringLiteral("paper_width_mm"), scene.page()->bounds.width()},
+                        {QStringLiteral("paper_height_mm"), scene.page()->bounds.height()}});
+    }
     QByteArray bytes;
     QBuffer buffer{&bytes};
     const auto failure = message("Could not produce exact vector PDF output with this Qt build.");
@@ -263,15 +287,17 @@ plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const 
     {
         QPdfWriter writer{&buffer};
         writer.setDocumentId(QUuid{QStringLiteral("8bbff543-822a-4a80-8117-d8bb93de577a")});
-        const QJsonObject manifest{
-            {QStringLiteral("view"), view},
-            {QStringLiteral("revision"), revision},
-            {QStringLiteral("paper_width_mm"), scene.page()->bounds.width()},
-            {QStringLiteral("paper_height_mm"), scene.page()->bounds.height()},
-            {QStringLiteral("paper_scale"), 1},
-            {QStringLiteral("font"), family},
-            {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
-            {QStringLiteral("lineweights"), QStringLiteral("plot")}};
+        QJsonObject manifest{{QStringLiteral("revision"), revision},
+                             {QStringLiteral("paper_scale"), 1},
+                             {QStringLiteral("font"), family},
+                             {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
+                             {QStringLiteral("lineweights"), QStringLiteral("plot")}};
+        if (rows.size() == 1) {
+            const auto row = rows.first().toObject();
+            for (auto it = row.begin(); it != row.end(); ++it)
+                manifest.insert(it.key(), it.value());
+        } else
+            manifest.insert(QStringLiteral("pages"), rows);
         const auto description =
             QString::fromUtf8(QJsonDocument(manifest).toJson(QJsonDocument::Compact))
                 .toHtmlEscaped()
@@ -284,21 +310,28 @@ plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const 
         writer.setCreator(QStringLiteral("AIMORA Studio"));
         writer.setTitle(QStringLiteral("Engineering drawing"));
         writer.setResolution(720);
-        const QPageSize size{backing, QString{}, QPageSize::ExactMatch};
-        const QPageLayout layout{size, QPageLayout::Portrait, QMarginsF{}, QPageLayout::Point};
-        if (!writer.setPageLayout(layout) || writer.pageLayout().fullRectPoints().size() != backing)
-            return {{}, failure};
         QPainter painter;
-        if (!painter.begin(&writer))
-            return {{}, failure};
-        // Qt starts at the top of its whole-point page. Align the drawing to the
-        // lower left before narrowing both PDF boxes to the canonical size.
-        painter.translate(0, (backing.height() - points.height()) * 10);
-        paintSheet(painter, scene, points * 10);
+        for (qsizetype i = 0; i < pages.size(); ++i) {
+            const auto points = sizes[i];
+            const QSize backing{qCeil(points.width()), qCeil(points.height())};
+            const QPageSize size{backing, QString{}, QPageSize::ExactMatch};
+            const QPageLayout layout{size, QPageLayout::Portrait, QMarginsF{}, QPageLayout::Point};
+            if (!writer.setPageLayout(layout) ||
+                writer.pageLayout().fullRectPoints().size() != backing)
+                return {{}, failure};
+            if (i == 0 ? !painter.begin(&writer) : !writer.newPage())
+                return {{}, failure};
+            // Qt uses whole points. Align content to the lower left before narrowing both PDF
+            // boxes.
+            painter.save();
+            painter.translate(0, (backing.height() - points.height()) * 10);
+            paintSheet(painter, pages[i].scene.get(), points * 10);
+            painter.restore();
+        }
         if (!painter.end())
             return {{}, failure};
     }
-    if (!finalizeQtPage(bytes, points))
+    if (!finalizeQtPages(bytes, sizes))
         return {{}, failure};
     return {std::move(bytes), {}};
 }

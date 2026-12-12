@@ -94,14 +94,14 @@ class ShellTests final : public QObject {
 
   private slots:
     void vectorSheetPlot() {
-        const auto page = [](const QString& text) {
+        const auto page = [](const QString& text, int width = 420) {
             const QJsonObject artwork{
                 {QStringLiteral("rules"), QJsonArray{QJsonArray{0, 10, 90, 10, 0.35}}},
                 {QStringLiteral("cells"),
                  QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{0, 10, 90, 70}},
                                         {QStringLiteral("text"), text}}}}};
             const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
-                                    {QStringLiteral("width"), 420},
+                                    {QStringLiteral("width"), width},
                                     {QStringLiteral("height"), 297},
                                     {QStringLiteral("viewports"), QJsonArray{}},
                                     {QStringLiteral("index"), artwork}};
@@ -134,6 +134,18 @@ class ShellTests final : public QObject {
         QVERIFY(pdf.bytes.contains("sha256:example"));
         QVERIFY(!plotSheetPdf(*drawing.scene, {}, view).error.isEmpty());
         QCOMPARE(plotSheetPdf(*drawing.scene, revision, view).bytes, pdf.bytes);
+        const auto detail = page(QStringLiteral("Detail"), 210);
+        QVERIFY(detail.scene);
+        using namespace aimora::studio::shell;
+        const QList<PlotPage> pages{{std::cref(*detail.scene), QStringLiteral("detail")},
+                                    {std::cref(*drawing.scene), view}};
+        const auto book = plotSheetSetPdf(pages, revision);
+        QVERIFY2(book.error.isEmpty(), qPrintable(book.error));
+        QCOMPARE(book.bytes.count("/Type /Page\n"), 2);
+        QVERIFY(book.bytes.contains("/MediaBox [0 0 595.275591 841.889764]"));
+        QVERIFY(book.bytes.contains("/MediaBox [0 0 1190.551181 841.889764]"));
+        QVERIFY(!plotSheetSetPdf({pages.first(), pages.first()}, revision).error.isEmpty());
+        QCOMPARE(book.bytes, plotSheetSetPdf(pages, revision).bytes);
         const auto missing = page(QStringLiteral("\uFFFF"));
         QVERIFY(missing.scene);
         QVERIFY(!plotSheetPdf(*missing.scene, revision, view).error.isEmpty());

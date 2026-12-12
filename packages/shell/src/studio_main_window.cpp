@@ -972,6 +972,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
 void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool canEditSheets) {
     drawingViewsMenu_->clear();
     drawingViewsMenu_->setEnabled(canEditSheets || views.size() > 1);
+    QJsonArray paperViews;
     QStringList sheetIds;
     qsizetype activeSheet = -1;
     for (const auto& value : views) {
@@ -986,6 +987,7 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
                 activeSheet = sheetIds.size();
             }
             sheetIds.append(sheet);
+            paperViews.append(view);
         }
         action->setChecked(current);
         action->setEnabled(!current);
@@ -997,6 +999,9 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
             static_cast<void>(dispatchSemanticEdit(request));
         });
     }
+    auto* plot = commandAction(QStringView{u"output.sheets"});
+    plot->setData(paperViews);
+    plot->setEnabled(!paperViews.isEmpty());
     if (!canEditSheets) {
         return;
     }
