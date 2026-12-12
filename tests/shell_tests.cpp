@@ -1100,6 +1100,23 @@ class ShellTests final : public QObject {
         const auto& sample = illustrated.scene->page()->viewports.first().model;
         QCOMPARE(sample->symbolInstances().size(), 1);
         QCOMPARE(sample->symbolGeometries().first().key, quint64{456});
+        for (const double x : {89.0, 150.0}) {
+            auto moved = instance;
+            moved.insert(QStringLiteral("transform"), QJsonArray{0, 1.5, -1.5, 0, x, 40});
+            auto key = payload;
+            key.insert(QStringLiteral("symbol_instances"), QJsonArray{moved});
+            auto index = legend;
+            index.insert(QStringLiteral("key"), key);
+            auto sheet = paper;
+            sheet.insert(QStringLiteral("index"), index);
+            const auto clipped = aimora::studio::shell::decodePlotScene(
+                {{QStringLiteral("items"), QJsonArray{}},
+                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                 {QStringLiteral("paper"), sheet}});
+            QVERIFY2(clipped.scene, qPrintable(clipped.error));
+            QVERIFY(!clipped.indexWarning.isEmpty());
+            QVERIFY(clipped.ownerIds.isEmpty());
+        }
         using namespace aimora::studio::themes;
         for (const auto& theme : {lightThemeTokens(), darkThemeTokens()}) {
             const auto themed = aimora::studio::shell::decodeDrawingScene(

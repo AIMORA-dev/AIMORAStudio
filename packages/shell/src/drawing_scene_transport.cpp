@@ -789,6 +789,14 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 return fail(QStringLiteral("Invalid or oversized symbol legend."));
             }
             legend = nested.scene;
+            const auto visible = indexBounds.intersected(page.bounds);
+            const auto& marks = legend->symbolInstances();
+            if (std::any_of(marks.cbegin(), marks.cend(), [&](const auto& mark) {
+                    return !visible.contains(mark.bounds);
+                })) {
+                result.indexWarning = QStringLiteral(
+                    "A legend symbol extends outside the visible legend. Check the sheet layout.");
+            }
             page.viewports.append(canvas::ModelViewport{indexBounds, QTransform{}, legend});
         }
         document.page = std::move(page);
