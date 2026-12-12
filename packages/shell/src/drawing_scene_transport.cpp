@@ -642,6 +642,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         result.unsupportedOwnerIds.append(owner);
         owners.insert(owner);
     }
+    QRectF titleBounds;
+    QRectF indexBounds;
     if (payload.contains(QStringLiteral("paper"))) {
         const auto paper = payload.value(QStringLiteral("paper")).toObject();
         bool validId = false;
@@ -654,6 +656,61 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             return fail(QStringLiteral("Invalid paper geometry."));
         }
         canvas::ScenePageSource page{id, QRectF{0, 0, width, height}, paperColor};
+        for (const auto& section :
+             {QStringLiteral("frame"), QStringLiteral("title"), QStringLiteral("index")}) {
+            if (!paper.contains(section)) {
+                continue;
+            }
+            const auto frame = paper.value(section).toObject();
+            if (section == QStringLiteral("index") && frame.contains(QStringLiteral("warning"))) {
+                result.indexWarning = frame.value(QStringLiteral("warning")).toString();
+                if (result.indexWarning.isEmpty() || result.indexWarning.size() > 1024)
+                    return fail(QStringLiteral("Invalid schedule warning."));
+                continue;
+            }
+            const auto rules = frame.value(QStringLiteral("rules"));
+            const auto cells = frame.value(QStringLiteral("cells"));
+            if (!rules.isArray() || !cells.isArray() || rules.toArray().size() > 4096 ||
+                cells.toArray().size() > 4096 || rules.toArray().isEmpty()) {
+                return fail(QStringLiteral("Invalid sheet artwork."));
+            }
+            const auto number = [](const QJsonValue& value) {
+                return value.isDouble() && std::isfinite(value.toDouble());
+            };
+            for (const auto& entry : rules.toArray()) {
+                const auto row = entry.toArray();
+                if (row.size() != 5 || !std::all_of(row.begin(), row.end(), number)) {
+                    return fail(QStringLiteral("Invalid paper line."));
+                }
+                page.artwork.rules.append(canvas::PaperRule{
+                    QLineF{
+                        row[0].toDouble(), row[1].toDouble(), row[2].toDouble(), row[3].toDouble()},
+                    row[4].toDouble()});
+            }
+            for (const auto& entry : cells.toArray()) {
+                const auto row = entry.toObject();
+                const auto rect = row.value(QStringLiteral("rect")).toArray();
+                const auto text = row.value(QStringLiteral("text"));
+                if (rect.size() != 4 || !std::all_of(rect.begin(), rect.end(), number) ||
+                    !text.isString()) {
+                    return fail(QStringLiteral("Invalid paper label."));
+                }
+                page.artwork.cells.append(canvas::PaperCell{QRectF{rect[0].toDouble(),
+                                                                   rect[1].toDouble(),
+                                                                   rect[2].toDouble(),
+                                                                   rect[3].toDouble()},
+                                                            text.toString()});
+                if (section == QStringLiteral("title")) {
+                    titleBounds = titleBounds.united(page.artwork.cells.last().bounds);
+                } else if (section == QStringLiteral("index")) {
+                    indexBounds = indexBounds.united(page.artwork.cells.last().bounds);
+                }
+            }
+            pointCount += 2 * rules.toArray().size() + cells.toArray().size();
+            if (pointCount > 100000) {
+                return fail(QStringLiteral("Paper display point limit exceeded."));
+            }
+        }
         qsizetype count = items.size() + unsupported.size() + document.symbolInstances.size();
         qsizetype bytes = 0;
         QSet<QString> windowIds;
@@ -712,6 +769,29 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         return fail(QStringLiteral("Drawing scene compilation failed."));
     }
     result.scene = compiled.scene;
+    const auto overlaps = [&](const QRectF& bounds) {
+        if (!bounds.isValid() || !result.scene->page())
+            return false;
+        if (!result.scene->spatialIndex().query(bounds).isEmpty())
+            return true;
+        for (const auto& viewport : result.scene->page()->viewports) {
+            const auto area = viewport.clip.intersected(bounds);
+            if (area.isEmpty())
+                continue;
+            const auto records = viewport.model->spatialIndex().query(
+                viewport.modelToPaper.inverted().mapRect(area));
+            if (std::any_of(records.cbegin(), records.cend(), [&](const auto& record) {
+                    return viewport.modelToPaper.mapRect(record.bounds).intersects(area);
+                }))
+                return true;
+        }
+        return false;
+    };
+    result.possibleTitleOverlap = overlaps(titleBounds) || titleBounds.intersects(indexBounds);
+    if (overlaps(indexBounds) || titleBounds.intersects(indexBounds)) {
+        result.indexWarning =
+            QStringLiteral("Possible schedule or note overlap. Review the sheet layout.");
+    }
     return result;
 }
 

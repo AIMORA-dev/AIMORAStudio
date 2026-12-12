@@ -20,6 +20,8 @@ struct DrawingSceneDecodeResult final {
     QVector<commands::SnapCandidate> electricalPorts;
     QStringList unsupportedOwnerIds;
     QString error;
+    bool possibleTitleOverlap{false};
+    QString indexWarning;
 };
 
 [[nodiscard]] DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,

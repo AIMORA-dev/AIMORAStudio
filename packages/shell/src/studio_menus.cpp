@@ -2,6 +2,7 @@
 #include "aimora/studio/shell/compact_window_chrome.hpp"
 #include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
+#include "sheet_dialogs.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -900,9 +901,12 @@ void StudioMainWindow::createMenus() {
     menu(QStringView{u"results"})->addAction(results);
     connect(results, &QAction::triggered, this,
             [this]() { showTransientStudy(lastTransientResult_); });
-    addUnavailableAction(
-        *menu(QStringView{u"output"}),
-        tr("Native printing, vector PDF, and DXF are introduced by publication packets."));
+    auto* preview = registerAction(
+        QStringLiteral("output.preview"), tr("Print Preview..."), QStringLiteral("Output"));
+    connect(preview, &QAction::triggered, this, [this]() {
+        previewSheet(this, activeDrawingScenePayload_);
+    });
+    menu(QStringView{u"output"})->addAction(preview);
     QAction* aliasesAction = registerAction(
         QStringLiteral("tools.command-aliases"), tr("Command Aliases..."), QStringLiteral("Tools"));
     connect(aliasesAction, &QAction::triggered, this, &StudioMainWindow::showCommandAliases);

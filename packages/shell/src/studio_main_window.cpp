@@ -8,10 +8,12 @@
 #include "aimora/studio/shell/drawing_layer_dialog.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
+#include "sheet_dialogs.hpp"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -20,6 +22,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QKeyEvent>
@@ -35,6 +38,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -996,6 +1000,160 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
     drawingViewsMenu_->addSeparator();
     QAction* create = drawingViewsMenu_->addAction(tr("New Sheet..."));
     connect(create, &QAction::triggered, this, &StudioMainWindow::createDrawingSheet);
+    if (activeSheet >= 0) {
+        auto* indexAction = drawingViewsMenu_->addAction(tr("Schedule, Legend and Notes..."));
+        connect(indexAction, &QAction::triggered, this, [this]() {
+            const auto index = editSheetIndex(
+                this, activeDrawingScenePayload_.value(QStringLiteral("paper")).toObject());
+            if (!index)
+                return;
+            commands::CanonicalEditRequest request;
+            request.commandId = QStringLiteral("sheet.index");
+            request.attributes = *index;
+            static_cast<void>(dispatchSemanticEdit(request));
+        });
+        auto* titleAction = drawingViewsMenu_->addAction(tr("Title Block and Revisions..."));
+        connect(titleAction, &QAction::triggered, this, [this]() {
+            const auto block = activeDrawingScenePayload_.value(QStringLiteral("paper"))
+                                   .toObject()
+                                   .value(QStringLiteral("title"))
+                                   .toObject();
+            const auto saved = block.value(QStringLiteral("revisions")).toArray();
+            QDialog dialog{this};
+            dialog.setWindowTitle(tr("Title Block and Revisions"));
+            auto* layout = new QVBoxLayout{&dialog};
+            layout->addWidget(new QLabel{
+                tr("Project, sheet name and page number update automatically."), &dialog});
+            auto* enabled = new QCheckBox{tr("Show title block"), &dialog};
+            enabled->setChecked(true);
+            layout->addWidget(enabled);
+            auto* upper = new QCheckBox{tr("Place at top right"), &dialog};
+            upper->setChecked(block.value(QStringLiteral("top")).toBool());
+            connect(enabled, &QCheckBox::toggled, upper, &QWidget::setEnabled);
+            layout->addWidget(upper);
+            if (property("aimoraTitleOverlap").toBool()) {
+                layout->addWidget(new QLabel{
+                    tr("Drawing geometry may overlap the title block. Check its position."),
+                    &dialog});
+            }
+            auto* grid = new QGridLayout;
+            layout->addLayout(grid);
+            const QStringList names{
+                tr("Revision"), tr("Description"), tr("Drawn by"), tr("Approved by")};
+            const QList<int> limits{12, 48, 24, 24};
+            for (int col = 0; col < names.size(); ++col) {
+                grid->addWidget(new QLabel{names.at(col), &dialog}, 0, col);
+            }
+            grid->setColumnStretch(1, 2);
+            QList<QList<QLineEdit*>> fields;
+            for (int row = 0; row < 6; ++row) {
+                const auto values = row < saved.size() ? saved.at(row).toArray() : QJsonArray{};
+                QList<QLineEdit*> editors;
+                for (int col = 0; col < names.size(); ++col) {
+                    auto* field = new QLineEdit{&dialog};
+                    field->setAccessibleName(tr("%1 row %2").arg(names.at(col)).arg(row + 1));
+                    field->setMaxLength(limits.at(col));
+                    if (col < values.size())
+                        field->setText(values.at(col).toString());
+                    if (col == 3)
+                        field->setPlaceholderText(tr("Pending"));
+                    connect(enabled, &QCheckBox::toggled, field, &QWidget::setEnabled);
+                    grid->addWidget(field, row + 1, col);
+                    editors.append(field);
+                }
+                fields.append(editors);
+            }
+            auto* message = new QLabel{
+                tr("Leave approval blank for pending review. Empty rows are omitted."), &dialog};
+            layout->addWidget(message);
+            auto* buttons =
+                new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
+            layout->addWidget(buttons);
+            QJsonArray revisions;
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+                revisions = {};
+                QStringList codes;
+                if (enabled->isChecked()) {
+                    for (const auto& editors : fields) {
+                        QStringList values;
+                        for (const auto* field : editors)
+                            values.append(field->text().trimmed());
+                        if (values.join(QString{}).isEmpty())
+                            continue;
+                        if (values.at(0).isEmpty() || values.at(1).isEmpty() ||
+                            values.at(2).isEmpty() ||
+                            codes.contains(values.first(), Qt::CaseInsensitive)) {
+                            message->setText(
+                                tr("Each entry needs a unique revision, description and author."));
+                            editors.first()->setFocus();
+                            return;
+                        }
+                        codes.append(values.first());
+                        revisions.append(QJsonArray::fromStringList(values));
+                    }
+                    if (revisions.isEmpty()) {
+                        message->setText(
+                            tr("Enter at least one revision or clear Show title block."));
+                        fields.first().first()->setFocus();
+                        return;
+                    }
+                }
+                dialog.accept();
+            });
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted)
+                return;
+            commands::CanonicalEditRequest request;
+            request.commandId = QStringLiteral("sheet.title");
+            request.attributes = {{QStringLiteral("revisions"), revisions},
+                                  {QStringLiteral("top"), upper->isChecked()}};
+            static_cast<void>(dispatchSemanticEdit(request));
+        });
+        auto* frameAction = drawingViewsMenu_->addAction(tr("Frame and Zones..."));
+        connect(frameAction, &QAction::triggered, this, [this]() {
+            const auto saved = activeDrawingScenePayload_.value(QStringLiteral("paper"))
+                                   .toObject()
+                                   .value(QStringLiteral("frame"))
+                                   .toObject();
+            QDialog dialog{this};
+            dialog.setWindowTitle(tr("Frame and Zones"));
+            auto* layout = new QFormLayout{&dialog};
+            auto* enabled = new QCheckBox{tr("Show frame and coordinate zones"), &dialog};
+            enabled->setChecked(true);
+            layout->addRow(enabled);
+            auto* margin = new QLineEdit{
+                saved.value(QStringLiteral("margin")).toString(QStringLiteral("10")), &dialog};
+            margin->setMaxLength(64);
+            layout->addRow(tr("Border margin (mm)"), margin);
+            const auto divisions =
+                [&](const QString& name, const QString& key, int maximum, int initial) {
+                    auto* count = new QSpinBox{&dialog};
+                    count->setRange(1, maximum);
+                    count->setValue(saved.value(key).toInt(initial));
+                    layout->addRow(name, count);
+                    connect(enabled, &QCheckBox::toggled, count, &QWidget::setEnabled);
+                    return count;
+                };
+            auto* columns = divisions(tr("Numbered columns"), QStringLiteral("columns"), 99, 8);
+            auto* rows = divisions(tr("Lettered rows"), QStringLiteral("rows"), 26, 4);
+            connect(enabled, &QCheckBox::toggled, margin, &QWidget::setEnabled);
+            auto* buttons =
+                new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
+            layout->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted) {
+                return;
+            }
+            commands::CanonicalEditRequest request;
+            request.commandId = QStringLiteral("sheet.frame");
+            request.attributes = {{QStringLiteral("enabled"), enabled->isChecked()},
+                                  {QStringLiteral("margin"), margin->text().trimmed()},
+                                  {QStringLiteral("columns"), QString::number(columns->value())},
+                                  {QStringLiteral("rows"), QString::number(rows->value())}};
+            static_cast<void>(dispatchSemanticEdit(request));
+        });
+    }
     if (activeSheet >= 0 && activeDrawingScenePayload_.value(QStringLiteral("paper"))
                                 .toObject()
                                 .value(QStringLiteral("viewports"))
@@ -1188,7 +1346,22 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
                                      .arg(unsupportedOwners.size())
                                      .arg(unsupportedOwners.mid(0, 8).join(QStringLiteral(", "))));
     }
-    if (!unsupportedOwners.isEmpty()) {
+    setProperty("aimoraTitleOverlap", decoded.possibleTitleOverlap);
+    if (decoded.possibleTitleOverlap) {
+        const auto warning =
+            tr("Possible title block overlap. Check Title Block and Revisions in Drawing Views.");
+        statusBar()->showMessage(unsupportedOwners.isEmpty() ? warning
+                                                             : statusBar()->currentMessage() +
+                                                                   QStringLiteral(" ") + warning);
+    }
+    if (!decoded.indexWarning.isEmpty()) {
+        const auto previous = !unsupportedOwners.isEmpty() || decoded.possibleTitleOverlap
+                                  ? statusBar()->currentMessage() + QStringLiteral(" ")
+                                  : QString{};
+        statusBar()->showMessage(previous + decoded.indexWarning);
+    }
+    if (!unsupportedOwners.isEmpty() || decoded.possibleTitleOverlap ||
+        !decoded.indexWarning.isEmpty()) {
         setProperty("aimoraDrawingDisplayWarning", statusBar()->currentMessage());
     } else {
         setProperty("aimoraDrawingDisplayWarning", QString{});
@@ -1308,6 +1481,9 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
          request.commandId != QStringLiteral("layout.full") &&
          request.commandId != QStringLiteral("view.switch") &&
          request.commandId != QStringLiteral("sheet.create") &&
+         request.commandId != QStringLiteral("sheet.frame") &&
+         request.commandId != QStringLiteral("sheet.title") &&
+         request.commandId != QStringLiteral("sheet.index") &&
          request.commandId != QStringLiteral("draw.line") &&
          request.commandId != QStringLiteral("draw.polyline") &&
          request.commandId != QStringLiteral("draw.rectangle") &&
@@ -1382,6 +1558,9 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("view.switch"),
         QStringLiteral("sheet.create"),
         QStringLiteral("sheet.reorder"),
+        QStringLiteral("sheet.frame"),
+        QStringLiteral("sheet.title"),
+        QStringLiteral("sheet.index"),
         QStringLiteral("viewport.create"),
         QStringLiteral("draw.line"),
         QStringLiteral("draw.polyline"),

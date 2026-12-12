@@ -658,7 +658,25 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
                 return result;
             }
         }
-        page = ScenePage{source.id, source.bounds, source.paper, source.viewports};
+        const auto& artwork = source.artwork;
+        if (artwork.rules.size() > 4096 || artwork.cells.size() > 4096 ||
+            std::any_of(artwork.rules.cbegin(),
+                        artwork.rules.cend(),
+                        [&](const auto& rule) {
+                            return !source.bounds.contains(rule.line.p1()) ||
+                                   !source.bounds.contains(rule.line.p2()) || rule.line.isNull() ||
+                                   !std::isfinite(rule.width) || rule.width <= 0 || rule.width > 5;
+                        }) ||
+            std::any_of(artwork.cells.cbegin(), artwork.cells.cend(), [&](const auto& cell) {
+                return !finiteRect(cell.bounds) || !cell.bounds.isValid() ||
+                       !source.bounds.contains(cell.bounds) || cell.text.size() > 1024;
+            })) {
+            result.diagnostics.push_back({QStringLiteral("scene.paper_artwork_invalid"),
+                                          QStringLiteral("invalid sheet rules or labels"),
+                                          source.id});
+            return result;
+        }
+        page = ScenePage{source.id, source.bounds, source.paper, source.viewports, artwork};
     }
 
     QVector<SceneOverlay> overlays;
@@ -716,6 +734,10 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
     statistics.estimatedBytes = estimateSceneBytes(
         document.styles, segments, geometries, instances, texts, page, overlays, spatialIndex);
     if (page) {
+        statistics.estimatedBytes += page->artwork.rules.size() * qsizetype(sizeof(PaperRule));
+        for (const auto& cell : page->artwork.cells) {
+            statistics.estimatedBytes += qsizetype(sizeof(PaperCell)) + cell.text.size() * 2;
+        }
         for (const auto& viewport : page->viewports) {
             statistics.estimatedBytes += static_cast<qsizetype>(sizeof(ModelViewport)) +
                                          viewport.model->statistics().estimatedBytes;

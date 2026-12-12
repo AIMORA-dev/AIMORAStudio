@@ -91,6 +91,61 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void paperFrameIsVisibleWithoutCreatingDraftingHits() {
+        using namespace aimora::studio::canvas;
+        const auto decode = [](double x, const QJsonObject& index = {}) {
+            const QJsonObject cell{{QStringLiteral("rect"), QJsonArray{10, 0, 40, 10}},
+                                   {QStringLiteral("text"), QStringLiteral("1")}};
+            const QJsonObject frame{
+                {QStringLiteral("rules"), QJsonArray{QJsonArray{x, 10, 90, 10, 0.5}}},
+                {QStringLiteral("cells"), QJsonArray{cell}}};
+            const QJsonObject title{
+                {QStringLiteral("rules"), QJsonArray{QJsonArray{10, 90, 90, 90, 0.35}}},
+                {QStringLiteral("cells"),
+                 QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{10, 80, 80, 10}},
+                                        {QStringLiteral("text"), QStringLiteral("Sheet 1 / 2")}}}}};
+            QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                              {QStringLiteral("title"), title},
+                              {QStringLiteral("width"), 100},
+                              {QStringLiteral("height"), 100},
+                              {QStringLiteral("viewports"), QJsonArray{}},
+                              {QStringLiteral("frame"), frame}};
+            if (!index.isEmpty())
+                paper.insert(QStringLiteral("index"), index);
+            return aimora::studio::shell::decodeDrawingScene(
+                {{QStringLiteral("items"), QJsonArray{}},
+                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                 {QStringLiteral("paper"), paper}},
+                Qt::black);
+        };
+        auto result = decode(10);
+        QVERIFY2(result.scene, qPrintable(result.error));
+        QCOMPARE(result.scene->spatialIndex().recordCount(), 0);
+        QCOMPARE(result.scene->page()->artwork.cells.first().text, QStringLiteral("1"));
+        QCOMPARE(result.scene->page()->artwork.cells.last().text, QStringLiteral("Sheet 1 / 2"));
+        RenderPalette palette;
+        palette.gridVisible = false;
+        const auto image = PainterSceneRenderer{}.renderReferenceImage(
+            *result.scene, ViewportState{{50, 50}, 4}, QSize{400, 400}, palette);
+        QVERIFY(image.pixelColor(120, 40).lightness() < 40);
+        QVERIFY(!decode(-1).scene);
+        const QJsonObject index{
+            {QStringLiteral("rules"), QJsonArray{QJsonArray{10, 80, 90, 80, 0.35}}},
+            {QStringLiteral("cells"),
+             QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{10, 80, 80, 10}},
+                                    {QStringLiteral("text"), QStringLiteral("Schedule")}}}}};
+        const auto conflict = decode(10, index);
+        QVERIFY(conflict.scene);
+        QVERIFY(conflict.possibleTitleOverlap);
+        QVERIFY(!conflict.indexWarning.isEmpty());
+        QCOMPARE(conflict.scene->spatialIndex().recordCount(), 0);
+        const auto overflow =
+            decode(10, {{QStringLiteral("warning"), QStringLiteral("Sheet too small")}});
+        QVERIFY(overflow.scene);
+        QCOMPARE(overflow.indexWarning, QStringLiteral("Sheet too small"));
+        QVERIFY(!overflow.possibleTitleOverlap);
+    }
+
     void clippedModelViewportIsReadOnlyAndKeepsPaperSpaceIndependent() {
         using namespace aimora::studio::canvas;
         const QJsonObject line{
@@ -106,11 +161,14 @@ class ShellTests final : public QObject {
                            {QStringLiteral("scale"), 2},
                            {QStringLiteral("rotation"), 90},
                            {QStringLiteral("model"), model}};
+        QJsonObject block;
         const auto decode = [&]() {
-            const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
-                                    {QStringLiteral("width"), 100},
-                                    {QStringLiteral("height"), 100},
-                                    {QStringLiteral("viewports"), QJsonArray{window}}};
+            QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                              {QStringLiteral("width"), 100},
+                              {QStringLiteral("height"), 100},
+                              {QStringLiteral("viewports"), QJsonArray{window}}};
+            if (!block.isEmpty())
+                paper.insert(QStringLiteral("title"), block);
             return aimora::studio::shell::decodeDrawingScene(
                 {{QStringLiteral("items"), QJsonArray{}},
                  {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
@@ -133,6 +191,17 @@ class ShellTests final : public QObject {
         QVERIFY(image.pixelColor(60, 45).lightness() < 220);
         QCOMPARE(image.pixelColor(60, 10), QColor{Qt::white});
         QCOMPARE(image.pixelColor(60, 90), QColor{Qt::white});
+        const auto titleAt = [](int y) {
+            return QJsonObject{
+                {QStringLiteral("rules"), QJsonArray{QJsonArray{50, y, 80, y, 0.35}}},
+                {QStringLiteral("cells"),
+                 QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{50, y, 30, 10}},
+                                        {QStringLiteral("text"), QStringLiteral("Overview")}}}}};
+        };
+        block = titleAt(40);
+        QVERIFY(decode().possibleTitleOverlap);
+        block = titleAt(5);
+        QVERIFY(!decode().possibleTitleOverlap);
         window.insert(QStringLiteral("scale"), 0);
         QVERIFY(!decode().scene);
         window.insert(QStringLiteral("scale"), 1);

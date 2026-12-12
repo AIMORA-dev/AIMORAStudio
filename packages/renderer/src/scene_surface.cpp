@@ -481,15 +481,18 @@ class TextOverlay final : public QWidget {
     void paintScene(QPainter& painter) {
         lastRender_ = {};
         if (scene_ != nullptr) {
-            lastRender_ = renderer_.render(painter,
-                                           *scene_,
-                                           viewport_,
-                                           size(),
-                                           palette_,
-                                           scene_->page() && !scene_->page()->viewports.isEmpty()
-                                               ? PainterRenderPass::Complete
-                                               : PainterRenderPass::NonSolidTextAndDiagnostics,
-                                           hiddenDrawingOwners_);
+            lastRender_ =
+                renderer_.render(painter,
+                                 *scene_,
+                                 viewport_,
+                                 size(),
+                                 palette_,
+                                 scene_->page() && (!scene_->page()->viewports.isEmpty() ||
+                                                    !scene_->page()->artwork.rules.isEmpty() ||
+                                                    !scene_->page()->artwork.cells.isEmpty())
+                                     ? PainterRenderPass::Complete
+                                     : PainterRenderPass::NonSolidTextAndDiagnostics,
+                                 hiddenDrawingOwners_);
         }
         ++backingRebuilds_;
         setProperty("textBackingRebuildCount", QVariant::fromValue(backingRebuilds_));
@@ -713,8 +716,12 @@ class RhiCompositeSurface final : public QWidget, public SurfaceBackend {
     }
     void setScene(std::shared_ptr<const RetainedScene> scene) override {
         // Composite clipped model geometry and paper annotations in one ordered pass.
-        geometry_->setScene(scene && scene->page() && !scene->page()->viewports.isEmpty() ? nullptr
-                                                                                          : scene);
+        geometry_->setScene(scene && scene->page() &&
+                                    (!scene->page()->viewports.isEmpty() ||
+                                     !scene->page()->artwork.rules.isEmpty() ||
+                                     !scene->page()->artwork.cells.isEmpty())
+                                ? nullptr
+                                : scene);
         overlay_->setScene(std::move(scene));
     }
     void setViewport(const ViewportState& viewport) override {

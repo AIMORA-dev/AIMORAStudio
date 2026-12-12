@@ -4,6 +4,7 @@
 #include "aimora/studio/canvas/spatial_index.hpp"
 
 #include <QColor>
+#include <QLineF>
 #include <QPointF>
 #include <QRectF>
 #include <QSizeF>
@@ -88,11 +89,27 @@ struct ModelViewport final {
     std::shared_ptr<const RetainedScene> model;
 };
 
+struct PaperRule final {
+    QLineF line;
+    qreal width;
+};
+
+struct PaperCell final {
+    QRectF bounds;
+    QString text;
+};
+
+struct PaperArtwork final {
+    QVector<PaperRule> rules;
+    QVector<PaperCell> cells;
+};
+
 struct ScenePageSource final {
     SceneItemId id{0};
     QRectF bounds;
     QColor paper{Qt::white};
     QVector<ModelViewport> viewports{};
+    PaperArtwork artwork{};
 };
 
 struct SceneOverlaySource final {
@@ -190,6 +207,7 @@ struct ScenePage final {
     QRectF bounds;
     QColor paper{Qt::white};
     QVector<ModelViewport> viewports{};
+    PaperArtwork artwork{};
 };
 
 struct SceneOverlay final {

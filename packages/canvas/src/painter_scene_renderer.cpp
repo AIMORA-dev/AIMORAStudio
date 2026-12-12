@@ -272,6 +272,36 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
                 painter.setBrush(Qt::NoBrush);
                 painter.drawRect(window.clip);
             }
+            const auto& artwork = scene.page()->artwork;
+            const auto ink = scene.page()->paper.lightness() < 128 ? Qt::white : Qt::black;
+            painter.save();
+            for (const auto& rule : artwork.rules) {
+                painter.setPen(QPen{ink, rule.width});
+                painter.drawLine(rule.line);
+            }
+            painter.setPen(ink);
+            QFont label = painter.font();
+            label.setPixelSize(64);
+            painter.setFont(label);
+            const QFontMetricsF metrics{label};
+            for (const auto& cell : artwork.cells) {
+                if (!visible.intersects(cell.bounds) || cell.text.isEmpty()) {
+                    continue;
+                }
+                const qreal factor =
+                    std::min({3.5 / metrics.height(),
+                              cell.bounds.height() * 0.8 / metrics.height(),
+                              cell.bounds.width() * 0.9 /
+                                  std::max(1.0, metrics.horizontalAdvance(cell.text))});
+                painter.save();
+                painter.translate(cell.bounds.center());
+                painter.scale(factor, factor);
+                painter.drawText(QPointF{-metrics.horizontalAdvance(cell.text) / 2,
+                                         (metrics.ascent() - metrics.descent()) / 2},
+                                 cell.text);
+                painter.restore();
+            }
+            painter.restore();
         }
     }
     paintRecords(
