@@ -13,7 +13,12 @@
 #include <QPrinter>
 #include <QRawFont>
 #include <QUuid>
+#include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <map>
+#include <tuple>
+#include <vector>
 
 namespace aimora::studio::shell {
 namespace {
@@ -302,6 +307,44 @@ bool mayClipLabel(const canvas::RetainedScene& scene) {
         for (const auto& text : viewport.model->texts())
             if (partial(viewport.modelToPaper.mapRect(text.bounds), clip))
                 return true;
+    }
+    return false;
+}
+
+bool mayOverlapLabels(const canvas::RetainedScene& scene) {
+    if (!scene.page())
+        return false;
+    const auto paper = scene.page()->bounds;
+    // Sweep visible bounds in paper space. End edges precede starts at the same x
+    // so two labels touching at a boundary do not trigger a warning.
+    using Edge = std::tuple<qreal, bool, qreal, qreal>;
+    std::vector<Edge> edges;
+    const auto add = [&](const QRectF& box) {
+        if (box.isEmpty())
+            return;
+        edges.emplace_back(box.left(), true, box.top(), box.bottom());
+        edges.emplace_back(box.right(), false, box.top(), box.bottom());
+    };
+    for (const auto& text : scene.texts())
+        add(paper.intersected(text.bounds));
+    for (const auto& viewport : scene.page()->viewports) {
+        const auto clip = paper.intersected(viewport.clip);
+        for (const auto& text : viewport.model->texts())
+            add(clip.intersected(viewport.modelToPaper.mapRect(text.bounds)));
+    }
+    std::sort(edges.begin(), edges.end());
+    // Until the first overlap, active intervals are disjoint.
+    std::map<qreal, qreal> active;
+    for (const auto& [x, start, top, bottom] : edges) {
+        if (!start) {
+            active.erase(top);
+            continue;
+        }
+        const auto next = active.lower_bound(top);
+        if ((next != active.end() && next->first < bottom) ||
+            (next != active.begin() && std::prev(next)->second > top))
+            return true;
+        active.emplace_hint(next, top, bottom);
     }
     return false;
 }

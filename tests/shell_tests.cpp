@@ -154,27 +154,32 @@ class ShellTests final : public QObject {
                                {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
         const QJsonObject model{{QStringLiteral("items"), QJsonArray{text}},
                                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
-        const auto check = [&](int y, bool clipped) {
+        const auto check = [&](int y, bool clipped, int secondX, bool overlap) {
             const QJsonObject window{{QStringLiteral("id"), QStringLiteral("window")},
                                      {QStringLiteral("origin"), QJsonArray{30, y}},
                                      {QStringLiteral("clip"), QJsonArray{0, 0, 100, 100}},
                                      {QStringLiteral("scale"), 1.5},
                                      {QStringLiteral("rotation"), 90},
                                      {QStringLiteral("model"), model}};
+            auto second = window;
+            second.insert(QStringLiteral("id"), QStringLiteral("comparison"));
+            second.insert(QStringLiteral("origin"), QJsonArray{secondX, y});
             const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
                                     {QStringLiteral("width"), 100},
                                     {QStringLiteral("height"), 100},
-                                    {QStringLiteral("viewports"), QJsonArray{window}}};
+                                    {QStringLiteral("viewports"), QJsonArray{window, second}}};
             const auto view =
                 decodePlotScene({{QStringLiteral("items"), QJsonArray{}},
                                  {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
                                  {QStringLiteral("paper"), paper}});
             QVERIFY2(view.scene, qPrintable(view.error));
             QCOMPARE(mayClipLabel(*view.scene), clipped);
+            QCOMPARE(mayOverlapLabels(*view.scene), overlap);
         };
-        check(10, false);
-        check(85, true);
-        check(130, false);
+        check(10, false, 75, false);
+        check(10, false, 31, true);
+        check(85, true, 31, true);
+        check(130, false, 31, false);
     }
 
     void printCopyOrdering() {
