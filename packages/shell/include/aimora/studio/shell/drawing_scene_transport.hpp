@@ -15,6 +15,7 @@ struct DrawingSceneDecodeResult final {
     std::shared_ptr<const canvas::RetainedScene> scene;
     QHash<quint64, QString> ownerIds;
     QHash<quint64, QString> memberIds;
+    QHash<quint64, QString> routeNodes;
     QSet<quint64> editableTextIds;
     QVector<commands::SnapCandidate> electricalPorts;
     QStringList unsupportedOwnerIds;
@@ -23,6 +24,7 @@ struct DrawingSceneDecodeResult final {
 
 [[nodiscard]] DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                                           const QColor& foreground,
-                                                          bool plotLineweightPreview = false);
+                                                          bool plotLineweightPreview = false,
+                                                          const QColor& background = {});
 
 } // namespace aimora::studio::shell

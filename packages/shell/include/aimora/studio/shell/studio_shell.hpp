@@ -78,6 +78,7 @@ class DrawingWorkspace final : public QWidget {
     [[nodiscard]] renderer::SceneSurface* sceneSurface() const noexcept;
     void setThemeTokens(const themes::ThemeTokens& tokens);
     [[nodiscard]] const themes::ThemeTokens& themeTokens() const noexcept;
+    void setRouteNodes(QHash<quint64, QString> nodes);
     void setElectricalPortSnaps(QVector<commands::SnapCandidate> ports);
     void setSemanticItemIds(QHash<quint64, QString> semanticItemIds);
     void setSemanticMemberIds(QHash<quint64, QString> semanticMemberIds);
@@ -90,6 +91,7 @@ class DrawingWorkspace final : public QWidget {
     void resolveCanonicalEdit(bool accepted);
     void setInspectionSelectionHandler(InspectionSelectionHandler handler);
     void setCommandInputHandler(std::function<void(const QString&)> handler);
+    void setDrawingPromptHandler(std::function<void(const QString&)> handler);
     void setEditRejectionHandler(std::function<void(const QString&)> handler);
     [[nodiscard]] bool setCustomCommandAliases(const QHash<QString, QString>& aliases);
     [[nodiscard]] QHash<QString, QString> commandAliases() const;
@@ -124,6 +126,8 @@ class DrawingWorkspace final : public QWidget {
 
   private:
     void updatePointer(const QPointF& pixelPoint);
+    void updateDrawingPrompt();
+    void showDrawingPrompt(const QString& message);
     [[nodiscard]] bool showPathVertexMenu(const QPoint& pixelPoint);
     void applyViewport();
     void rememberZoomView(const commands::PrecisionViewport& previous);
@@ -142,6 +146,8 @@ class DrawingWorkspace final : public QWidget {
     commands::SelectionModel selection_;
     commands::DrawingCommandSession commandSession_;
     QVector<commands::SnapCandidate> electricalPortSnaps_;
+    QHash<quint64, QString> routeNodes_;
+    QVector<QPointF> branchPoints_;
     QHash<quint64, QString> semanticItemIds_;
     QHash<quint64, QString> semanticMemberIds_;
     QSet<quint64> editableTextIds_;
@@ -150,6 +156,8 @@ class DrawingWorkspace final : public QWidget {
     InspectionSelectionHandler inspectionSelectionHandler_;
     std::function<void(const QString&)> commandInputHandler_;
     std::function<void(const QString&)> editRejectionHandler_;
+    std::function<void(const QString&)> drawingPromptHandler_;
+    QString drawingPrompt_;
     QString lastCompletedCommand_;
     bool canonicalEditConfirmationRequired_{false};
     std::optional<commands::DrawingCommandSession> submittedCommand_;
@@ -298,6 +306,7 @@ class StudioMainWindow final : public QMainWindow {
     inspector::SchemaInspectorWidget* schemaInspector_{nullptr};
     QLineEdit* commandLine_{nullptr};
     QMenu* drawingViewsMenu_{nullptr};
+    QJsonArray drawingSheetSizes_;
     QJsonObject activeDrawingScenePayload_;
     bool plotLineweightPreview_{false};
     QActionGroup* themeActionGroup_{nullptr};

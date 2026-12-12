@@ -862,6 +862,9 @@ void StudioMainWindow::createMenus() {
     menu(QStringView{u"electrical"})->addAction(equipmentLibraryAction);
     addDrawingAction(QStringLiteral("electrical.connect"), tr("Electrical Connection (Wire)"),
                      QStringLiteral("Electrical"), QStringLiteral("electrical"));
+    commandAction(QStringView{u"electrical.connect"})
+        ->setStatusTip(
+            tr("Pick the first pin, add bends, pick the other pin or junction and press Enter."));
     commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
     for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
                               qMakePair(QStringLiteral("network.overhead_line"), tr("Overhead Line"))}) {

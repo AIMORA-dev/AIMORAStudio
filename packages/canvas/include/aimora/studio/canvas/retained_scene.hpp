@@ -80,10 +80,19 @@ struct SceneTextSource final {
     qreal paragraphWidth{0.0};
 };
 
+class RetainedScene;
+
+struct ModelViewport final {
+    QRectF clip;
+    QTransform modelToPaper;
+    std::shared_ptr<const RetainedScene> model;
+};
+
 struct ScenePageSource final {
     SceneItemId id{0};
     QRectF bounds;
     QColor paper{Qt::white};
+    QVector<ModelViewport> viewports{};
 };
 
 struct SceneOverlaySource final {
@@ -180,6 +189,7 @@ struct ScenePage final {
     SceneItemId id{0};
     QRectF bounds;
     QColor paper{Qt::white};
+    QVector<ModelViewport> viewports{};
 };
 
 struct SceneOverlay final {

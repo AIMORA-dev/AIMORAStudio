@@ -618,6 +618,45 @@ bool SnapResult::snapped() const noexcept {
     return kind != SnapKind::None;
 }
 
+SnapResult SnapResolver::resolveWirePin(const QPointF& point,
+                                        const PrecisionViewport& viewport,
+                                        const QSizeF& pixelExtent,
+                                        const QVector<SnapCandidate>& ports,
+                                        const SnapSettings& settings) const {
+    SnapResult result{point, SnapKind::None, 0, {}, {}};
+    if (!finitePoint(point) || !viewport.isValid(pixelExtent) || !settings.isValid() ||
+        !settings.electricalPortEnabled) {
+        return result;
+    }
+    qreal closest = std::numeric_limits<qreal>::infinity();
+    const auto target = viewport.pixelPoint(point, pixelExtent);
+    for (const auto& port : ports) {
+        if (port.kind != SnapKind::ElectricalPort || port.semanticId.isEmpty() ||
+            !finitePoint(port.point)) {
+            continue;
+        }
+        const auto distance = QLineF{target, viewport.pixelPoint(port.point, pixelExtent)}.length();
+        if (distance > settings.tolerancePixels) {
+            continue;
+        }
+        if (distance + comparisonTolerance < closest) {
+            closest = distance;
+            result = {port.point,
+                      port.kind,
+                      port.itemId,
+                      {},
+                      port.semanticId,
+                      port.pinLabel,
+                      false,
+                      port.open};
+        } else if (std::abs(distance - closest) <= comparisonTolerance &&
+                   port.semanticId != result.semanticId) {
+            result = {point, SnapKind::None, 0, {}, {}, {}, true};
+        }
+    }
+    return result;
+}
+
 SnapResult SnapResolver::resolve(const QPointF& rawScenePoint,
                                  const std::optional<QPointF>& anchor,
                                  const PrecisionViewport& viewport,
@@ -1044,7 +1083,19 @@ QHash<QString, QString> DrawingCommandSession::commandAliases() const {
     return result;
 }
 
+bool DrawingCommandSession::wiring() const noexcept {
+    return activeCommandId_ == QStringLiteral("electrical.connect");
+}
+
+bool DrawingCommandSession::wireReady() const noexcept {
+    return wiring() && pointSemanticIds_.size() >= 2 && !pointSemanticIds_.last().isEmpty();
+}
+
 bool DrawingCommandSession::acceptPoint(const QPointF& point, QString semanticId) {
+    if (wiring() && (wireReady() || (points_.isEmpty() && semanticId.isEmpty()) ||
+                     (!pointSemanticIds_.isEmpty() && semanticId == pointSemanticIds_.first()))) {
+        return false;
+    }
     if ((activeCommandId_ == QStringLiteral("measure.distance") && points_.size() >= 2) ||
         (activeCommandId_ == QStringLiteral("measure.area") && points_.size() >= 1001)) {
         return false;
@@ -1199,6 +1250,13 @@ bool DrawingCommandSession::prepareGripDestinationRetry() {
 }
 
 bool DrawingCommandSession::prepareRejectedDestinationRetry() {
+    if (wireReady()) {
+        points_.removeLast();
+        pointSemanticIds_.removeLast();
+        coordinateInputs_.removeAt(coordinateInputs_.size() - 1);
+        pointerPoint_.reset();
+        return true;
+    }
     if (isPointGripEdit()) {
         pointerPoint_.reset();
         return prepareGripDestinationRetry();
@@ -1429,7 +1487,7 @@ DrawingCommandSession::complete(const QVector<quint64>& selectedItemIds) {
         .serial = nextSerial_,
         .commandId = activeCommandId_,
         .points = points_,
-        .selectedItemIds = (activeCommandId_.startsWith(QStringLiteral("layer.")) ||
+        .selectedItemIds = (wiring() || activeCommandId_.startsWith(QStringLiteral("layer.")) ||
                             activeCommandId_ == QStringLiteral("clipboard.paste") ||
                             activeCommandId_ == QStringLiteral("block.insert") ||
                             activeCommandId_ == QStringLiteral("block.rename") ||

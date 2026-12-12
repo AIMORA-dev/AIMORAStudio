@@ -115,46 +115,16 @@ bool RenderPalette::isValid() const noexcept {
            gridSpacing > 0.0;
 }
 
-RenderStatistics PainterSceneRenderer::render(QPainter& painter,
-                                              const RetainedScene& scene,
-                                              const ViewportState& viewport,
-                                              const QSizeF& viewportPixels,
-                                              const RenderPalette& palette,
-                                              const PainterRenderPass pass,
-                                              const QSet<SceneItemId>& hiddenDrawingOwners) const {
-    RenderStatistics statistics;
-    if (!scene.isValid() || !viewport.isValid() || !viewportPixels.isValid() ||
-        viewportPixels.isEmpty() || !palette.isValid()) {
-        return statistics;
-    }
-
-    const QRectF visible = viewport.visibleSceneRect(viewportPixels);
-    const QVector<SpatialRecord> candidates = scene.spatialIndex().query(visible);
-    statistics.spatialCandidates = candidates.size();
-
-    painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::TextAntialiasing, true);
-    if (pass == PainterRenderPass::Complete) {
-        painter.fillRect(QRectF{QPointF{0.0, 0.0}, viewportPixels}, palette.canvas);
-    }
-    painter.translate(viewportPixels.width() / 2.0, viewportPixels.height() / 2.0);
-    painter.scale(viewport.zoom, viewport.zoom);
-    painter.translate(-viewport.center.x(), -viewport.center.y());
-
+static void paintRecords(QPainter& painter,
+                         const RetainedScene& scene,
+                         const QVector<SpatialRecord>& candidates,
+                         qreal zoom,
+                         const RenderPalette& palette,
+                         PainterRenderPass pass,
+                         const QSet<SceneItemId>& hiddenDrawingOwners,
+                         RenderStatistics& statistics) {
     if (pass == PainterRenderPass::Complete ||
         pass == PainterRenderPass::NonSolidTextAndDiagnostics) {
-        if (pass == PainterRenderPass::Complete && scene.page().has_value() &&
-            scene.page()->bounds.intersects(visible)) {
-            painter.fillRect(scene.page()->bounds, scene.page()->paper);
-            QPen pagePen{palette.gridMajor};
-            pagePen.setCosmetic(true);
-            painter.setPen(pagePen);
-            painter.drawRect(scene.page()->bounds);
-        }
-        if (pass == PainterRenderPass::Complete) {
-            drawGrid(painter, visible, viewport.zoom, palette);
-        }
         quint32 activeStyle = std::numeric_limits<quint32>::max();
         for (const SpatialRecord& record : candidates) {
             if (record.kind != SceneItemKind::Segment || hiddenDrawingOwners.contains(record.id)) {
@@ -184,7 +154,7 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
             }
             const SymbolInstance& instance = scene.symbolInstances()[record.index];
             const SymbolGeometry& geometry = scene.symbolGeometries()[instance.geometryIndex];
-            const auto level = selectSymbolLevelOfDetail(instance, viewport.zoom);
+            const auto level = selectSymbolLevelOfDetail(instance, zoom);
             painter.save();
             painter.setTransform(instance.transform, true);
             drawSegmentBuffer(painter,
@@ -230,6 +200,82 @@ RenderStatistics PainterSceneRenderer::render(QPainter& painter,
             ++statistics.renderedOverlays;
         }
     }
+}
+
+RenderStatistics PainterSceneRenderer::render(QPainter& painter,
+                                              const RetainedScene& scene,
+                                              const ViewportState& viewport,
+                                              const QSizeF& viewportPixels,
+                                              const RenderPalette& palette,
+                                              const PainterRenderPass pass,
+                                              const QSet<SceneItemId>& hiddenDrawingOwners) const {
+    RenderStatistics statistics;
+    if (!scene.isValid() || !viewport.isValid() || !viewportPixels.isValid() ||
+        viewportPixels.isEmpty() || !palette.isValid()) {
+        return statistics;
+    }
+
+    const QRectF visible = viewport.visibleSceneRect(viewportPixels);
+    const QVector<SpatialRecord> candidates = scene.spatialIndex().query(visible);
+    statistics.spatialCandidates = candidates.size();
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    if (pass == PainterRenderPass::Complete) {
+        painter.fillRect(QRectF{QPointF{0.0, 0.0}, viewportPixels}, palette.canvas);
+    }
+    painter.translate(viewportPixels.width() / 2.0, viewportPixels.height() / 2.0);
+    painter.scale(viewport.zoom, viewport.zoom);
+    painter.translate(-viewport.center.x(), -viewport.center.y());
+
+    if (pass == PainterRenderPass::Complete ||
+        pass == PainterRenderPass::NonSolidTextAndDiagnostics) {
+        if (pass == PainterRenderPass::Complete && scene.page().has_value() &&
+            scene.page()->bounds.intersects(visible)) {
+            painter.fillRect(scene.page()->bounds, scene.page()->paper);
+            QPen pagePen{palette.gridMajor};
+            pagePen.setCosmetic(true);
+            painter.setPen(pagePen);
+            painter.drawRect(scene.page()->bounds);
+        }
+        if (pass == PainterRenderPass::Complete) {
+            drawGrid(painter, visible, viewport.zoom, palette);
+        }
+        if (pass == PainterRenderPass::Complete && scene.page()) {
+            for (const auto& window : scene.page()->viewports) {
+                const QRectF clip =
+                    visible.intersected(window.clip).intersected(scene.page()->bounds);
+                if (clip.isEmpty()) {
+                    continue;
+                }
+                painter.save();
+                painter.setClipRect(clip, Qt::IntersectClip);
+                painter.setTransform(window.modelToPaper, true);
+                const auto modelArea = window.modelToPaper.inverted().mapRect(clip);
+                const auto records = window.model->spatialIndex().query(modelArea);
+                statistics.spatialCandidates += records.size();
+                const qreal scale =
+                    std::hypot(window.modelToPaper.m11(), window.modelToPaper.m12());
+                paintRecords(painter,
+                             *window.model,
+                             records,
+                             viewport.zoom * scale,
+                             palette,
+                             pass,
+                             {},
+                             statistics);
+                painter.restore();
+                QPen frame{palette.gridMajor};
+                frame.setCosmetic(true);
+                painter.setPen(frame);
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(window.clip);
+            }
+        }
+    }
+    paintRecords(
+        painter, scene, candidates, viewport.zoom, palette, pass, hiddenDrawingOwners, statistics);
     painter.restore();
     return statistics;
 }

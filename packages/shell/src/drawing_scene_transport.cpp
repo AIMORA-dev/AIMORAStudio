@@ -2,6 +2,7 @@
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
 
 #include "aimora/studio/canvas/paragraph_layout.hpp"
+#include "aimora/studio/themes/theme_system.hpp"
 
 #include <QFont>
 #include <QFontMetricsF>
@@ -9,6 +10,7 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -16,7 +18,8 @@ namespace aimora::studio::shell {
 
 DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                             const QColor& foreground,
-                                            const bool plotLineweightPreview) {
+                                            const bool plotLineweightPreview,
+                                            const QColor& background) {
     const auto fail = [](const QString& error) {
         DrawingSceneDecodeResult result;
         result.error = error;
@@ -33,6 +36,9 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
     }
     DrawingSceneDecodeResult result;
     canvas::SceneDocument document;
+    const QColor paperColor =
+        foreground.lightness() < 128 ? QColor{Qt::white} : QColor{QStringLiteral("#20252b")};
+    const QColor surface = payload.contains(QStringLiteral("paper")) ? paperColor : background;
     canvas::SceneStyle style;
     style.stroke = foreground;
     document.styles.append(style);
@@ -70,6 +76,14 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             points.append({pair[0].toDouble(), pair[1].toDouble()});
         }
         const QString kind = item.value(QStringLiteral("kind")).toString();
+        const auto node = item.value(QStringLiteral("electrical_node"));
+        if (!node.isUndefined()) {
+            if (kind != QStringLiteral("polyline") || node.toString().isEmpty() ||
+                node.toString().size() > 1024) {
+                return fail(QStringLiteral("Invalid electrical route identity."));
+            }
+            result.routeNodes.insert(id, node.toString());
+        }
         const bool hasArcPoints = item.contains(QStringLiteral("arc_points"));
         const bool hasArcGeometry = item.contains(QStringLiteral("arc_geometry"));
         if (hasArcPoints != hasArcGeometry ||
@@ -496,6 +510,12 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 return fail(QStringLiteral("Invalid semantic symbol appearance."));
             }
             appearance.stroke = QColor{stroke};
+            // Preserve symbol colors when they meet the graphical contrast minimum.
+            if (surface.isValid() && themes::contrastRatio(appearance.stroke, surface) < 3.0 &&
+                themes::contrastRatio(foreground, surface) >
+                    themes::contrastRatio(appearance.stroke, surface)) {
+                appearance.stroke = foreground;
+            }
             appearance.fill =
                 fill == QStringLiteral("#00000000") ? QColor{Qt::transparent} : QColor{fill};
             appearance.strokeWidth = strokeWidth.toDouble();
@@ -592,11 +612,22 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 !std::isfinite(point[1].toDouble())) {
                 return fail(QStringLiteral("Invalid electrical terminal display record."));
             }
+            const auto label = port.value(QStringLiteral("label"));
+            const auto open = port.value(QStringLiteral("open"));
+            const auto branch = port.value(QStringLiteral("branch"));
+            if ((!label.isUndefined() && (!label.isString() || label.toString().size() > 2048)) ||
+                (!open.isUndefined() && !open.isBool()) ||
+                (!branch.isUndefined() && !branch.isBool())) {
+                return fail(QStringLiteral("Invalid electrical terminal description."));
+            }
             instancePortIds.insert(terminal);
             result.electricalPorts.append({id,
                                            QPointF{point[0].toDouble(), point[1].toDouble()},
                                            commands::SnapKind::ElectricalPort,
-                                           terminal});
+                                           terminal,
+                                           label.toString(terminal),
+                                           open.toBool(),
+                                           branch.toBool()});
         }
         document.symbolInstances.append(instance);
         usedInstanceIds.insert(id);
@@ -610,6 +641,71 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         }
         result.unsupportedOwnerIds.append(owner);
         owners.insert(owner);
+    }
+    if (payload.contains(QStringLiteral("paper"))) {
+        const auto paper = payload.value(QStringLiteral("paper")).toObject();
+        bool validId = false;
+        const auto id = paper.value(QStringLiteral("item_id")).toString().toULongLong(&validId);
+        const auto width = paper.value(QStringLiteral("width")).toDouble();
+        const auto height = paper.value(QStringLiteral("height")).toDouble();
+        const auto windows = paper.value(QStringLiteral("viewports"));
+        if (!validId || !id || !std::isfinite(width) || !std::isfinite(height) || width <= 0 ||
+            height <= 0 || !windows.isArray()) {
+            return fail(QStringLiteral("Invalid paper geometry."));
+        }
+        canvas::ScenePageSource page{id, QRectF{0, 0, width, height}, paperColor};
+        qsizetype count = items.size() + unsupported.size() + document.symbolInstances.size();
+        qsizetype bytes = 0;
+        QSet<QString> windowIds;
+        for (const auto& value : windows.toArray()) {
+            const auto window = value.toObject();
+            const auto key = window.value(QStringLiteral("id")).toString();
+            const auto clip = window.value(QStringLiteral("clip")).toArray();
+            const auto origin = window.value(QStringLiteral("origin")).toArray();
+            const auto scale = window.value(QStringLiteral("scale")).toDouble();
+            const auto rotation = window.value(QStringLiteral("rotation"));
+            const auto model = window.value(QStringLiteral("model")).toObject();
+            const auto finite = [](const QJsonValue& number) {
+                return number.isDouble() && std::isfinite(number.toDouble());
+            };
+            if (key.isEmpty() || key.size() > 1024 || windowIds.contains(key) ||
+                model.contains(QStringLiteral("paper")) || clip.size() != 4 || origin.size() != 2 ||
+                !std::all_of(clip.begin(), clip.end(), finite) ||
+                !std::all_of(origin.begin(), origin.end(), finite) || !finite(rotation) ||
+                !std::isfinite(scale) || scale <= 0) {
+                return fail(QStringLiteral("Invalid model viewport."));
+            }
+            windowIds.insert(key);
+            count += 1 + model.value(QStringLiteral("items")).toArray().size() +
+                     model.value(QStringLiteral("unsupported_owner_ids")).toArray().size() +
+                     model.value(QStringLiteral("symbol_instances")).toArray().size();
+            for (const auto& modelItem : model.value(QStringLiteral("items")).toArray()) {
+                pointCount += modelItem.toObject().value(QStringLiteral("points")).toArray().size();
+            }
+            if (count > 4096 || pointCount > 100000) {
+                return fail(QStringLiteral("Paper display item limit exceeded."));
+            }
+            const auto nested =
+                decodeDrawingScene(model, foreground, plotLineweightPreview, surface);
+            if (!nested.scene) {
+                return fail(nested.error);
+            }
+            bytes += nested.scene->statistics().estimatedBytes;
+            if (bytes > canvas::SceneLimits{}.maximumBytes) {
+                return fail(QStringLiteral("Paper display memory limit exceeded."));
+            }
+            result.unsupportedOwnerIds.append(nested.unsupportedOwnerIds);
+            QTransform transform;
+            transform.translate(origin[0].toDouble(), origin[1].toDouble());
+            transform.rotate(rotation.toDouble());
+            transform.scale(scale, scale);
+            page.viewports.append(canvas::ModelViewport{
+                QRectF{
+                    clip[0].toDouble(), clip[1].toDouble(), clip[2].toDouble(), clip[3].toDouble()},
+                transform,
+                nested.scene});
+        }
+        document.page = std::move(page);
     }
     const auto compiled = canvas::RetainedSceneCompiler{}.compile(document);
     if (!compiled.succeeded()) {

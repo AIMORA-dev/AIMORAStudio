@@ -486,7 +486,9 @@ class TextOverlay final : public QWidget {
                                            viewport_,
                                            size(),
                                            palette_,
-                                           PainterRenderPass::NonSolidTextAndDiagnostics,
+                                           scene_->page() && !scene_->page()->viewports.isEmpty()
+                                               ? PainterRenderPass::Complete
+                                               : PainterRenderPass::NonSolidTextAndDiagnostics,
                                            hiddenDrawingOwners_);
         }
         ++backingRebuilds_;
@@ -710,7 +712,9 @@ class RhiCompositeSurface final : public QWidget, public SurfaceBackend {
         return this;
     }
     void setScene(std::shared_ptr<const RetainedScene> scene) override {
-        geometry_->setScene(scene);
+        // Composite clipped model geometry and paper annotations in one ordered pass.
+        geometry_->setScene(scene && scene->page() && !scene->page()->viewports.isEmpty() ? nullptr
+                                                                                          : scene);
         overlay_->setScene(std::move(scene));
     }
     void setViewport(const ViewportState& viewport) override {

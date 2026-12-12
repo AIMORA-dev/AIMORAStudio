@@ -647,7 +647,18 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
                                           source.id});
             return result;
         }
-        page = ScenePage{source.id, source.bounds, source.paper};
+        for (const auto& viewport : source.viewports) {
+            if (!viewport.model || viewport.model->page() || !viewport.model->isValid() ||
+                !viewport.clip.isValid() || !finiteRect(viewport.clip) ||
+                !viewport.modelToPaper.isAffine() || !viewport.modelToPaper.isInvertible() ||
+                !finiteRect(viewport.modelToPaper.inverted().mapRect(viewport.clip))) {
+                result.diagnostics.push_back({QStringLiteral("scene.viewport_invalid"),
+                                              QStringLiteral("invalid paper viewport"),
+                                              source.id});
+                return result;
+            }
+        }
+        page = ScenePage{source.id, source.bounds, source.paper, source.viewports};
     }
 
     QVector<SceneOverlay> overlays;
@@ -704,6 +715,12 @@ SceneCompileResult RetainedSceneCompiler::compile(const SceneDocument& document,
     statistics.spatialRecordCount = spatialIndex.recordCount();
     statistics.estimatedBytes = estimateSceneBytes(
         document.styles, segments, geometries, instances, texts, page, overlays, spatialIndex);
+    if (page) {
+        for (const auto& viewport : page->viewports) {
+            statistics.estimatedBytes += static_cast<qsizetype>(sizeof(ModelViewport)) +
+                                         viewport.model->statistics().estimatedBytes;
+        }
+    }
     if (statistics.estimatedBytes > limits.maximumBytes) {
         result.diagnostics.push_back({QStringLiteral("scene.memory_limit"),
                                       QStringLiteral("scene exceeds configured memory budget"),

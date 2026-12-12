@@ -14,30 +14,32 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFormLayout>
 #include <QFileInfo>
 #include <QFont>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QPainterPath>
-#include <QTabWidget>
-#include <QTreeWidget>
-#include <QTimer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
+#include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -143,6 +145,8 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
         commandLine_->setText(text);
         commandLine_->setFocus(Qt::ShortcutFocusReason);
     });
+    drawingWorkspace_->setDrawingPromptHandler(
+        [this](const QString& prompt) { statusBar()->showMessage(prompt); });
     drawingWorkspace_->setEditRejectionHandler(
         [this](const QString& explanation) { showDrawingRejection(explanation); });
     QAction* cancelAction = registerAction(QStringLiteral("edit.cancel"),
@@ -159,7 +163,6 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
             this,
             [this](const QString& catalogId, const bool assembly) {
                 drawingWorkspace_->startEquipmentPlacement(catalogId, assembly);
-                statusBar()->showMessage(tr("Click the drawing to place the selected equipment."));
             });
     connect(schemaInspector_,
             &inspector::SchemaInspectorWidget::canonicalProjectEdited,
@@ -430,6 +433,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 static_cast<void>(drawingWorkspace_->zoomToExtents());
             }
             semanticDrawingViewId_ = result.value(QStringLiteral("drawing_view_id")).toString();
+            drawingSheetSizes_ = result.value(QStringLiteral("drawing_sheet_sizes")).toArray();
             updateDrawingViews(result.value(QStringLiteral("drawing_views")).toArray(),
                                result.value(QStringLiteral("can_edit_sheets")).toBool());
             schemaInspector_->clearInspection();
@@ -773,6 +777,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     semanticProjectId_ = std::move(projectId);
     semanticRevision_ = std::move(baseRevision);
     pendingSemanticRequests_.clear();
+    drawingSheetSizes_ = {};
     updateDrawingViews({}, false);
     drawingLayers_ = {};
     currentDrawingLayerId_.clear();
@@ -928,6 +933,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                     const QString activeView = result.value(QStringLiteral("drawing_view_id")).toString();
                     if (!activeView.isEmpty() && activeView != semanticDrawingViewId_) {
                         semanticDrawingViewId_ = activeView;
+                        static_cast<void>(drawingWorkspace_->zoomToExtents());
                         static_cast<void>(drawingWorkspace_->executeCommandText(QStringView{u"cancel"}));
                         schemaInspector_->clearInspection();
                     }
@@ -990,6 +996,74 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
     drawingViewsMenu_->addSeparator();
     QAction* create = drawingViewsMenu_->addAction(tr("New Sheet..."));
     connect(create, &QAction::triggered, this, &StudioMainWindow::createDrawingSheet);
+    if (activeSheet >= 0 && activeDrawingScenePayload_.value(QStringLiteral("paper"))
+                                .toObject()
+                                .value(QStringLiteral("viewports"))
+                                .toArray()
+                                .isEmpty()) {
+        auto* addViewport = drawingViewsMenu_->addAction(tr("Add Model Viewport..."));
+        connect(addViewport, &QAction::triggered, this, [this, views]() {
+            QDialog dialog{this};
+            dialog.setWindowTitle(tr("Add Model Viewport"));
+            auto* layout = new QFormLayout{&dialog};
+            auto* models = new QComboBox{&dialog};
+            for (const auto& value : views) {
+                const auto row = value.toObject();
+                if (row.value(QStringLiteral("space")).toString() == QStringLiteral("model")) {
+                    models->addItem(row.value(QStringLiteral("name")).toString(),
+                                    row.value(QStringLiteral("id")).toString());
+                }
+            }
+            layout->addRow(tr("Model view"), models);
+            const auto field = [&](const QString& label, const QString& initial) {
+                auto* edit = new QLineEdit{initial, &dialog};
+                edit->setMaxLength(64);
+                layout->addRow(label, edit);
+                return edit;
+            };
+            auto* margin = field(tr("Frame margin (mm)"), QStringLiteral("10"));
+            auto* scale = field(tr("Paper mm per model unit"), QStringLiteral("1"));
+            auto* rotation = field(tr("Rotation (degrees)"), QStringLiteral("0"));
+            auto* x = field(tr("Origin X from center (mm)"), QStringLiteral("0"));
+            auto* y = field(tr("Origin Y from center (mm)"), QStringLiteral("0"));
+            auto* layers = new QListWidget{&dialog};
+            for (const auto& value : drawingLayers_) {
+                const auto layer = value.toObject();
+                auto* row =
+                    new QListWidgetItem{layer.value(QStringLiteral("name")).toString(), layers};
+                row->setData(Qt::UserRole, layer.value(QStringLiteral("id")).toString());
+                row->setCheckState(layer.value(QStringLiteral("visible")).toBool() ? Qt::Checked
+                                                                                   : Qt::Unchecked);
+            }
+            layout->addRow(tr("Included layers"), layers);
+            auto* buttons =
+                new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
+            layout->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted) {
+                return;
+            }
+            commands::CanonicalEditRequest request;
+            request.commandId = QStringLiteral("viewport.create");
+            for (int i = 0; i < layers->count(); ++i) {
+                if (layers->item(i)->checkState() == Qt::Checked) {
+                    request.semanticIds.append(layers->item(i)->data(Qt::UserRole).toString());
+                }
+            }
+            if (request.semanticIds.isEmpty()) {
+                showDrawingRejection(tr("Choose at least one viewport layer."));
+                return;
+            }
+            request.attributes = {{QStringLiteral("model"), models->currentData().toString()},
+                                  {QStringLiteral("margin"), margin->text().trimmed()},
+                                  {QStringLiteral("scale"), scale->text().trimmed()},
+                                  {QStringLiteral("rotation"), rotation->text().trimmed()},
+                                  {QStringLiteral("offset_x"), x->text().trimmed()},
+                                  {QStringLiteral("offset_y"), y->text().trimmed()}};
+            static_cast<void>(dispatchSemanticEdit(request));
+        });
+    }
     for (const qsizetype offset : {-1, 1}) {
         QAction* move = drawingViewsMenu_->addAction(
             offset < 0 ? tr("Move Sheet Earlier") : tr("Move Sheet Later"));
@@ -1019,6 +1093,38 @@ void StudioMainWindow::createDrawingSheet() {
     width->setMaxLength(64);
     height->setMaxLength(64);
     layout->addRow(tr("Sheet name"), name);
+    if (!drawingSheetSizes_.isEmpty()) {
+        auto* size = new QComboBox{&dialog};
+        auto* orientation = new QComboBox{&dialog};
+        size->addItem(tr("Custom"));
+        for (const auto& value : drawingSheetSizes_) {
+            size->addItem(value.toObject().value(QStringLiteral("name")).toString());
+        }
+        orientation->addItem(tr("Portrait"));
+        orientation->addItem(tr("Landscape"));
+        orientation->setEnabled(false);
+        const auto updateDimensions = [this, size, orientation, width, height]() {
+            const int preset = size->currentIndex() - 1;
+            const bool standard = preset >= 0;
+            orientation->setEnabled(standard);
+            width->setReadOnly(standard);
+            height->setReadOnly(standard);
+            if (standard) {
+                const auto dimensions = drawingSheetSizes_.at(preset).toObject();
+                const bool landscape = orientation->currentIndex() == 1;
+                width->setText(
+                    dimensions.value(landscape ? QStringLiteral("height") : QStringLiteral("width"))
+                        .toString());
+                height->setText(
+                    dimensions.value(landscape ? QStringLiteral("width") : QStringLiteral("height"))
+                        .toString());
+            }
+        };
+        connect(size, &QComboBox::currentIndexChanged, &dialog, updateDimensions);
+        connect(orientation, &QComboBox::currentIndexChanged, &dialog, updateDimensions);
+        layout->addRow(tr("Sheet size"), size);
+        layout->addRow(tr("Orientation"), orientation);
+    }
     layout->addRow(tr("Width (mm)"), width);
     layout->addRow(tr("Height (mm)"), height);
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
@@ -1055,13 +1161,16 @@ QString StudioMainWindow::semanticRevision() const {
 }
 
 bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
-    auto decoded =
-        decodeDrawingScene(payload, themeController_.tokens().textPrimary, plotLineweightPreview_);
+    auto decoded = decodeDrawingScene(payload,
+                                      themeController_.tokens().textPrimary,
+                                      plotLineweightPreview_,
+                                      themeController_.tokens().canvas);
     if (!decoded.scene) {
         QMessageBox::warning(this, tr("Drawing Display"), decoded.error);
         return false;
     }
     drawingWorkspace_->setScene(std::move(decoded.scene));
+    drawingWorkspace_->setRouteNodes(std::move(decoded.routeNodes));
     drawingWorkspace_->setElectricalPortSnaps(std::move(decoded.electricalPorts));
     activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setSemanticItemIds(std::move(decoded.ownerIds));
@@ -1097,6 +1206,23 @@ StudioMainWindow::drawingInspectionIdentity(const QVector<canvas::SceneItemId>& 
         semanticDrawingViewId_.isEmpty()) {
         return std::nullopt;
     }
+    const auto items = activeDrawingScenePayload_.value(QStringLiteral("items")).toArray();
+    for (const auto& value : items) {
+        const auto item = value.toObject();
+        if (item.value(QStringLiteral("item_id")).toString().toULongLong() != selectedIds.first()) {
+            continue;
+        }
+        const auto node = item.value(QStringLiteral("electrical_node")).toString();
+        if (!node.isEmpty()) {
+            return inspector::InspectionIdentity{semanticProjectId_,
+                                                 node,
+                                                 {node},
+                                                 item.value(QStringLiteral("owner_id")).toString(),
+                                                 semanticDrawingViewId_,
+                                                 {},
+                                                 {}};
+        }
+    }
     const auto instances =
         activeDrawingScenePayload_.value(QStringLiteral("symbol_instances")).toArray();
     for (const auto& value : instances) {
@@ -1124,8 +1250,10 @@ void StudioMainWindow::setPlotLineweightPreview(const bool enabled) {
     if (activeDrawingScenePayload_.isEmpty()) {
         return;
     }
-    auto decoded = decodeDrawingScene(
-        activeDrawingScenePayload_, themeController_.tokens().textPrimary, plotLineweightPreview_);
+    auto decoded = decodeDrawingScene(activeDrawingScenePayload_,
+                                      themeController_.tokens().textPrimary,
+                                      plotLineweightPreview_,
+                                      themeController_.tokens().canvas);
     if (!decoded.scene) {
         plotLineweightPreview_ = !enabled;
         if (auto* previewAction = findChild<QAction*>(QStringLiteral("view.plot-lineweights"));
@@ -1254,6 +1382,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("view.switch"),
         QStringLiteral("sheet.create"),
         QStringLiteral("sheet.reorder"),
+        QStringLiteral("viewport.create"),
         QStringLiteral("draw.line"),
         QStringLiteral("draw.polyline"),
         QStringLiteral("draw.rectangle"),
@@ -1757,13 +1886,12 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
     if (!presentationItemIds.isEmpty()) {
         attributes.insert(QStringLiteral("presentation_item_ids"), presentationItemIds);
     }
+    // The Service derives persistent drawing IDs from this key. Command serials restart on open.
     const QJsonObject parameters{
         {QStringLiteral("project_id"), semanticProjectId_},
         {QStringLiteral("base_revision"), semanticRevision_},
         {QStringLiteral("transaction_id"),
-         request.serial == 0 ? QStringLiteral("studio-panel-%1")
-                                   .arg(QUuid::createUuid().toString(QUuid::WithoutBraces))
-                             : QStringLiteral("studio-%1").arg(request.serial)},
+         QStringLiteral("studio-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces))},
         {QStringLiteral("operation"), operation},
         {QStringLiteral("semantic_ids"), semanticIds},
         {QStringLiteral("points"), points},
@@ -1897,7 +2025,8 @@ void StudioMainWindow::updateTheme() {
     if (!activeDrawingScenePayload_.isEmpty()) {
         auto decoded = decodeDrawingScene(activeDrawingScenePayload_,
                                           themeController_.tokens().textPrimary,
-                                          plotLineweightPreview_);
+                                          plotLineweightPreview_,
+                                          themeController_.tokens().canvas);
         if (decoded.scene) {
             drawingWorkspace_->setPresentationScene(std::move(decoded.scene));
         }

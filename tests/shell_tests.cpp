@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "aimora/studio/canvas/painter_scene_renderer.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
 #include "aimora/studio/shell/command_completion.hpp"
 #include "aimora/studio/shell/command_input_focus.hpp"
@@ -90,6 +91,57 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void clippedModelViewportIsReadOnlyAndKeepsPaperSpaceIndependent() {
+        using namespace aimora::studio::canvas;
+        const QJsonObject line{
+            {QStringLiteral("item_id"), QStringLiteral("7")},
+            {QStringLiteral("owner_id"), QStringLiteral("model.line")},
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{-80, 0}, QJsonArray{80, 0}}}};
+        const QJsonObject model{{QStringLiteral("items"), QJsonArray{line}},
+                                {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
+        QJsonObject window{{QStringLiteral("id"), QStringLiteral("viewport.one")},
+                           {QStringLiteral("origin"), QJsonArray{60, 50}},
+                           {QStringLiteral("clip"), QJsonArray{20, 20, 60, 60}},
+                           {QStringLiteral("scale"), 2},
+                           {QStringLiteral("rotation"), 90},
+                           {QStringLiteral("model"), model}};
+        const auto decode = [&]() {
+            const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                                    {QStringLiteral("width"), 100},
+                                    {QStringLiteral("height"), 100},
+                                    {QStringLiteral("viewports"), QJsonArray{window}}};
+            return aimora::studio::shell::decodeDrawingScene(
+                {{QStringLiteral("items"), QJsonArray{}},
+                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                 {QStringLiteral("paper"), paper}},
+                Qt::black);
+        };
+        const auto decoded = decode();
+        QVERIFY2(decoded.scene != nullptr, qPrintable(decoded.error));
+        QVERIFY(decoded.ownerIds.isEmpty());
+        QVERIFY(decoded.electricalPorts.isEmpty());
+        QCOMPARE(decoded.scene->spatialIndex().recordCount(), 0);
+        QVERIFY(decoded.scene->page().has_value());
+        const auto& frames = decoded.scene->page()->viewports;
+        QCOMPARE(frames.size(), 1);
+        QCOMPARE(frames.first().modelToPaper.map(QPointF(5, 0)), QPointF(60, 60));
+        RenderPalette palette;
+        palette.gridVisible = false;
+        const auto image = PainterSceneRenderer{}.renderReferenceImage(
+            *decoded.scene, ViewportState{{50, 50}, 1}, QSize{100, 100}, palette);
+        QVERIFY(image.pixelColor(60, 45).lightness() < 220);
+        QCOMPARE(image.pixelColor(60, 10), QColor{Qt::white});
+        QCOMPARE(image.pixelColor(60, 90), QColor{Qt::white});
+        window.insert(QStringLiteral("scale"), 0);
+        QVERIFY(!decode().scene);
+        window.insert(QStringLiteral("scale"), 1);
+        auto nested = model;
+        nested.insert(QStringLiteral("paper"), QJsonObject{});
+        window.insert(QStringLiteral("model"), nested);
+        QVERIFY(!decode().scene);
+    }
+
     void portablePreferencesRoundTripWithoutMachinePaths() {
         QTemporaryDir root;
         QVERIFY(root.isValid());
@@ -761,12 +813,23 @@ class ShellTests final : public QObject {
             {QStringLiteral("projection_id"), QStringLiteral("drawing.projection.transformer")},
             {QStringLiteral("geometry_id"), QStringLiteral("456")},
             {QStringLiteral("transform"), QJsonArray{0, 1.5, -1.5, 0, 25, 40}}};
-        const auto decoded = aimora::studio::shell::decodeDrawingScene(
-            QJsonObject{{QStringLiteral("items"), QJsonArray{}},
-                        {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
-                        {QStringLiteral("symbol_geometries"), QJsonArray{geometry}},
-                        {QStringLiteral("symbol_instances"), QJsonArray{instance}}},
-            Qt::black);
+        const QJsonObject payload{{QStringLiteral("items"), QJsonArray{}},
+                                  {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                                  {QStringLiteral("symbol_geometries"), QJsonArray{geometry}},
+                                  {QStringLiteral("symbol_instances"), QJsonArray{instance}}};
+        using namespace aimora::studio::themes;
+        for (const auto& theme : {lightThemeTokens(), darkThemeTokens()}) {
+            const auto themed = aimora::studio::shell::decodeDrawingScene(
+                payload, theme.textPrimary, false, theme.canvas);
+            QVERIFY2(themed.scene != nullptr, qPrintable(themed.error));
+            const auto& segments = themed.scene->symbolGeometries().first().detail;
+            const auto& stroke = themed.scene->styles()[segments.styleIndices.first()].stroke;
+            QVERIFY(contrastRatio(stroke, theme.canvas) >= 3.0);
+            const QColor original{QStringLiteral("#1b2630")};
+            QCOMPARE(stroke,
+                     contrastRatio(original, theme.canvas) >= 3.0 ? original : theme.textPrimary);
+        }
+        const auto decoded = aimora::studio::shell::decodeDrawingScene(payload, Qt::black);
         QVERIFY2(decoded.scene != nullptr, qPrintable(decoded.error));
         QCOMPARE(decoded.scene->symbolGeometries().size(), 1);
         QCOMPARE(decoded.scene->symbolInstances().size(), 1);

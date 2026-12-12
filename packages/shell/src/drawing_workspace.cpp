@@ -813,7 +813,8 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
         const bool moving = (submittedCommand_.has_value() ? submittedCommand_->activeCommandId()
                                                            : commandSession_.activeCommandId()) ==
                             QStringLiteral("modify.move");
-        QPen previewPen{tokens_.accent, 1.5, moving ? Qt::SolidLine : Qt::DashLine};
+        QPen previewPen{
+            tokens_.accent, 1.5, moving || previewSession.wiring() ? Qt::SolidLine : Qt::DashLine};
         previewPen.setCosmetic(true);
         painter.setPen(previewPen);
         for (const QLineF& segment : preview.segments) {
@@ -867,7 +868,38 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
 
         const auto scene = sceneSurface_->scene();
         const auto selectedIds = selection_.selectedIds();
+        if (!branchPoints_.isEmpty()) {
+            painter.save();
+            painter.setBrush(tokens_.textPrimary);
+            painter.setPen(Qt::NoPen);
+            const qreal radius = std::clamp(precisionViewport_.zoom * 2.0, 3.0, 8.0);
+            for (const auto& point : branchPoints_) {
+                painter.drawEllipse(
+                    precisionViewport_.pixelPoint(point, pixelExtent), radius, radius);
+            }
+            painter.restore();
+        }
         if (scene != nullptr && selectedIds.size() == 1) {
+            const QString node = routeNodes_.value(selectedIds.first());
+            if (!node.isEmpty()) {
+                // Highlight the whole net while retaining the picked route's own editable grips.
+                painter.save();
+                painter.setPen(QPen{tokens_.accent, 2.5});
+                const QRectF visible{precisionViewport_.scenePoint({}, pixelExtent),
+                                     precisionViewport_.scenePoint(
+                                         {pixelExtent.width(), pixelExtent.height()}, pixelExtent)};
+                const auto& segments = scene->segments();
+                for (const auto& record : scene->spatialIndex().query(visible.normalized())) {
+                    if (record.kind == canvas::SceneItemKind::Segment &&
+                        routeNodes_.value(record.id) == node) {
+                        painter.drawLine(precisionViewport_.pixelPoint(
+                                             segments.starts[record.index], pixelExtent),
+                                         precisionViewport_.pixelPoint(segments.ends[record.index],
+                                                                       pixelExtent));
+                    }
+                }
+                painter.restore();
+            }
             for (const auto& text : scene->texts()) {
                 if (text.id != selectedIds.first() ||
                     !semanticMemberIds_.value(text.id).isEmpty()) {
@@ -942,6 +974,18 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             }
         }
 
+        if (commandSession_.wiring()) {
+            painter.save();
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen{tokens_.textPrimary, 1.5});
+            for (const auto& pin : electricalPortSnaps_) {
+                if (pin.open) {
+                    const auto pixel = precisionViewport_.pixelPoint(pin.point, pixelExtent);
+                    painter.drawRect(QRectF{pixel - QPointF{4, 4}, QSizeF{8, 8}});
+                }
+            }
+            painter.restore();
+        }
         if (pointerAvailable_) {
             const QPointF pointer =
                 precisionViewport_.pixelPoint(pointerSnap_.scenePoint, pixelExtent);
@@ -956,15 +1000,38 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             if (pointerSnap_.snapped()) {
                 painter.setPen(QPen{tokens_.accent, 1.5});
                 painter.drawEllipse(pointer, gripRadiusPixels + 1.0, gripRadiusPixels + 1.0);
-                const QString label = snapIndicatorLabel(pointerSnap_.kind);
+                const QString label =
+                    commandSession_.wiring() &&
+                            pointerSnap_.kind == commands::SnapKind::ElectricalPort
+                        ? pointerSnap_.pinLabel
+                        : snapIndicatorLabel(pointerSnap_.kind);
                 if (!label.isEmpty()) {
                     painter.save();
                     QFont labelFont = painter.font();
                     labelFont.setBold(true);
                     painter.setFont(labelFont);
-                    painter.setPen(QPen{tokens_.accent, 1.0});
-                    painter.drawText(
-                        pointer + QPointF{gripRadiusPixels + 5.0, -gripRadiusPixels - 5.0}, label);
+                    if (commandSession_.wiring() &&
+                        pointerSnap_.kind == commands::SnapKind::ElectricalPort) {
+                        // Keep the pin name away from the leads and equipment caption under the
+                        // cursor.
+                        const auto metrics = painter.fontMetrics();
+                        const auto text = metrics.elidedText(
+                            label, Qt::ElideMiddle, std::max(0, qFloor(pixelExtent.width()) - 32));
+                        const qreal height = metrics.height() + 8;
+                        const qreal top = pointer.y() < pixelExtent.height() / 2
+                                              ? pixelExtent.height() - height - 8
+                                              : 8;
+                        const QRectF badge{
+                            8, top, qreal(metrics.horizontalAdvance(text) + 16), height};
+                        painter.setBrush(tokens_.canvas);
+                        painter.drawRoundedRect(badge, 4, 4);
+                        painter.setPen(tokens_.textPrimary);
+                        painter.drawText(badge, Qt::AlignCenter, text);
+                    } else {
+                        painter.drawText(
+                            pointer + QPointF{gripRadiusPixels + 5.0, -gripRadiusPixels - 5.0},
+                            label);
+                    }
                     painter.restore();
                 }
             }
@@ -982,6 +1049,8 @@ void DrawingWorkspace::setScene(std::shared_ptr<const canvas::RetainedScene> sce
     paragraphResize_.reset();
     editableTextIds_.clear();
     electricalPortSnaps_.clear();
+    routeNodes_.clear();
+    branchPoints_.clear();
     sceneSurface_->setHiddenDrawingOwners({});
     radialGripDrag_.reset();
     sceneSurface_->setScene(std::move(scene));
@@ -1029,6 +1098,10 @@ const themes::ThemeTokens& DrawingWorkspace::themeTokens() const noexcept {
     return tokens_;
 }
 
+void DrawingWorkspace::setRouteNodes(QHash<quint64, QString> nodes) {
+    routeNodes_ = std::move(nodes);
+}
+
 void DrawingWorkspace::setElectricalPortSnaps(QVector<commands::SnapCandidate> ports) {
     ports.erase(std::remove_if(ports.begin(),
                                ports.end(),
@@ -1039,6 +1112,12 @@ void DrawingWorkspace::setElectricalPortSnaps(QVector<commands::SnapCandidate> p
                                           !std::isfinite(candidate.point.y());
                                }),
                 ports.end());
+    branchPoints_.clear();
+    for (const auto& port : ports) {
+        if (port.branch) {
+            branchPoints_.append(port.point);
+        }
+    }
     electricalPortSnaps_ = std::move(ports);
 }
 
@@ -1119,6 +1198,8 @@ void DrawingWorkspace::setCanonicalEditHandler(CanonicalEditHandler handler) {
     commandSemanticIds_.clear();
     lastCompletedCommand_.clear();
     commandSession_.cancel();
+    equipmentToPlace_.clear();
+    showDrawingPrompt({});
     submittedCommand_.reset();
     submittedCommandId_.clear();
 }
@@ -1143,6 +1224,7 @@ void DrawingWorkspace::resolveCanonicalEdit(const bool accepted) {
     } else {
         commandSession_ = *submittedCommand_;
         static_cast<void>(commandSession_.prepareRejectedDestinationRetry());
+        updateDrawingPrompt();
     }
     submittedCommand_.reset();
     submittedCommandId_.clear();
@@ -1151,6 +1233,40 @@ void DrawingWorkspace::resolveCanonicalEdit(const bool accepted) {
 
 void DrawingWorkspace::setCommandInputHandler(std::function<void(const QString&)> handler) {
     commandInputHandler_ = std::move(handler);
+}
+
+void DrawingWorkspace::setDrawingPromptHandler(std::function<void(const QString&)> handler) {
+    drawingPromptHandler_ = std::move(handler);
+}
+
+void DrawingWorkspace::showDrawingPrompt(const QString& message) {
+    if (drawingPrompt_ == message) {
+        return;
+    }
+    drawingPrompt_ = message;
+    if (drawingPromptHandler_) {
+        drawingPromptHandler_(message);
+    }
+}
+
+void DrawingWorkspace::updateDrawingPrompt() {
+    if (!commandSession_.wiring()) {
+        return;
+    }
+    if (commandSession_.wireReady()) {
+        showDrawingPrompt(tr("Wire: both ends selected. Press Enter to connect or Esc to cancel."));
+    } else if (pointerSnap_.ambiguous) {
+        showDrawingPrompt(tr("Wire: two pins are equally close. Move closer to one or zoom in."));
+    } else {
+        const auto step =
+            commandSession_.anchor()
+                ? tr("Wire: pick the other pin or a junction. Click empty space for a bend.")
+                : tr("Wire: pick the first equipment pin or junction.");
+        showDrawingPrompt(pointerSnap_.kind == commands::SnapKind::ElectricalPort
+                              ? step + QStringLiteral("  ") + pointerSnap_.pinLabel +
+                                    (pointerSnap_.open ? tr(" (open)") : QString{})
+                              : step);
+    }
 }
 
 void DrawingWorkspace::setEditRejectionHandler(std::function<void(const QString&)> handler) {
@@ -1267,6 +1383,10 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
             }
             const bool started = commandSession_.begin(QStringView{lastCompletedCommand_}) ==
                                  commands::CommandStartResult::Started;
+            if (started && commandSession_.wiring()) {
+                equipmentToPlace_.clear();
+                updateDrawingPrompt();
+            }
             interactionSurface_->update();
             return started;
         }
@@ -1276,6 +1396,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
         zoomOptionPending_ = false;
         commandSession_.cancel();
         equipmentToPlace_.clear();
+        showDrawingPrompt({});
         interactionSurface_->unsetCursor();
         commandSemanticIds_.clear();
         marqueeActive_ = false;
@@ -1369,6 +1490,8 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("select")) {
         commandSession_.cancel();
+        equipmentToPlace_.clear();
+        showDrawingPrompt({});
         commandSemanticIds_.clear();
         interactionSurface_->update();
         return true;
@@ -1378,6 +1501,8 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("pan")) {
         commandSession_.cancel();
+        equipmentToPlace_.clear();
+        showDrawingPrompt({});
         commandSemanticIds_.clear();
         interactionSurface_->setFocus();
         return true;
@@ -1393,6 +1518,14 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
         return false;
     }
     const auto started = commandSession_.begin(normalized);
+    if (started == commands::CommandStartResult::Started && commandSession_.wiring()) {
+        equipmentToPlace_.clear();
+        interactionSurface_->setCursor(Qt::BlankCursor);
+        if (pointerAvailable_) {
+            updatePointer(pointerPixel_);
+        }
+        updateDrawingPrompt();
+    }
     interactionSurface_->update();
     return started == commands::CommandStartResult::Started;
 }
@@ -1660,6 +1793,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         if (mouseEvent->button() == Qt::LeftButton && !equipmentToPlace_.isEmpty()) {
             updatePointer(mouseEvent->position());
             const QString catalogueId = std::exchange(equipmentToPlace_, {});
+            showDrawingPrompt({});
             interactionSurface_->unsetCursor();
             if (!requestEquipmentPlacement(catalogueId, placeAssembly_, pointerSnap_.scenePoint) &&
                 editRejectionHandler_) {
@@ -1982,11 +2116,23 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 interactionSurface_->update();
                 return true;
             }
+            if (commandSession_.wiring() && pointerSnap_.ambiguous) {
+                updateDrawingPrompt();
+                return true;
+            }
             const bool accepted = commandSession_.acceptPoint(
                 pointerSnap_.scenePoint,
                 pointerSnap_.kind == commands::SnapKind::ElectricalPort ? pointerSnap_.semanticId
                                                                         : QString{});
-            Q_UNUSED(accepted);
+            if (commandSession_.wiring()) {
+                if (!accepted && !pointerSnap_.ambiguous && !commandSession_.wireReady()) {
+                    showDrawingPrompt(commandSession_.anchor()
+                                          ? tr("Wire: choose a different pin.")
+                                          : tr("Wire: no pin selected. Move closer to a pin."));
+                } else {
+                    updateDrawingPrompt();
+                }
+            }
             interactionSurface_->update();
             return true;
         }
@@ -2318,6 +2464,21 @@ void DrawingWorkspace::updatePointer(const QPointF& pixelPoint) {
     }
     const QPointF scenePoint = precisionViewport_.scenePoint(pixelPoint, pixelExtent);
     const qreal toleranceScene = snapSettings_.tolerancePixels / precisionViewport_.zoom;
+    if (commandSession_.wiring()) {
+        pointerSnap_ = snapResolver_.resolveWirePin(
+            scenePoint, precisionViewport_, pixelExtent, electricalPortSnaps_, snapSettings_);
+        if (!pointerSnap_.snapped() && !pointerSnap_.ambiguous && commandSession_.anchor()) {
+            auto bends = snapSettings_;
+            bends.electricalPortEnabled = false;
+            pointerSnap_ = snapResolver_.resolve(
+                scenePoint, commandSession_.anchor(), precisionViewport_, pixelExtent, {}, bends);
+        }
+        if (!commandSession_.wireReady()) {
+            commandSession_.updatePointer(pointerSnap_.scenePoint);
+        }
+        updateDrawingPrompt();
+        return;
+    }
     const auto candidates =
         snapSettings_.objectEnabled           ? nearbySnapCandidates(sceneSurface_->scene(),
                                                            scenePoint,
@@ -2413,6 +2574,9 @@ bool DrawingWorkspace::completeCommand() {
     }
     const bool dispatched = dispatchCanonicalEdit(*request);
     if (dispatched) {
+        if (previousSession.wiring()) {
+            showDrawingPrompt({});
+        }
         if (canonicalEditConfirmationRequired_) {
             submittedCommand_ = previousSession;
             submittedCommandId_ = request->commandId;
@@ -2443,6 +2607,7 @@ void DrawingWorkspace::startEquipmentPlacement(const QString& catalogId, const b
         return;
     }
     equipmentToPlace_ = catalogId;
+    showDrawingPrompt(tr("Click the drawing to place the selected equipment."));
     placeAssembly_ = assembly;
     interactionSurface_->setFocus(Qt::ShortcutFocusReason);
     interactionSurface_->setCursor(Qt::CrossCursor);

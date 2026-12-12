@@ -106,6 +106,9 @@ struct SnapCandidate final {
     QPointF point;
     SnapKind kind{SnapKind::Endpoint};
     QString semanticId;
+    QString pinLabel{};
+    bool open{false};
+    bool branch{false};
 };
 
 struct AlignmentGuide final {
@@ -135,11 +138,19 @@ struct SnapResult final {
     QVector<AlignmentGuide> guides;
     QString semanticId;
 
+    QString pinLabel{};
+    bool ambiguous{false};
+    bool open{false};
     [[nodiscard]] bool snapped() const noexcept;
 };
 
 class SnapResolver final {
   public:
+    [[nodiscard]] SnapResult resolveWirePin(const QPointF& point,
+                                            const PrecisionViewport& viewport,
+                                            const QSizeF& pixelExtent,
+                                            const QVector<SnapCandidate>& ports,
+                                            const SnapSettings& settings) const;
     [[nodiscard]] SnapResult resolve(const QPointF& rawScenePoint,
                                      const std::optional<QPointF>& anchor,
                                      const PrecisionViewport& viewport,
@@ -283,6 +294,8 @@ class DrawingCommandSession final {
 
     [[nodiscard]] bool isActive() const noexcept;
     [[nodiscard]] QString activeCommandId() const;
+    [[nodiscard]] bool wiring() const noexcept;
+    [[nodiscard]] bool wireReady() const noexcept;
     [[nodiscard]] std::optional<QPointF> anchor() const;
     [[nodiscard]] CommandPreview preview() const;
     [[nodiscard]] std::optional<QPointF> translationPreview() const;

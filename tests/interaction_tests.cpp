@@ -45,6 +45,80 @@ class InteractionTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void wirePinPreviewAgreesWithCommitAcrossZoom() {
+        using namespace aimora::studio::commands;
+        for (const auto& factor :
+             {QStringLiteral("0.5x"), QStringLiteral("1x"), QStringLiteral("3x")}) {
+            aimora::studio::shell::DrawingWorkspace workspace;
+            workspace.resize(800, 600);
+            workspace.setScene(makeScene());
+            workspace.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&workspace));
+            QVector<CanonicalEditRequest> requests;
+            QString prompt;
+            workspace.setDrawingPromptHandler([&](const QString& value) { prompt = value; });
+            workspace.setCanonicalEditHandler([&](const auto& request) {
+                requests.append(request);
+                return true;
+            });
+            QVERIFY(workspace.executeCommandText(QStringView{u"zoom"}));
+            QVERIFY(workspace.executeCommandText(QStringView{factor}));
+            auto* surface = workspace.interactionSurface();
+            const auto point = [&](QPoint pixel) {
+                return workspace.precisionViewport().scenePoint(pixel, surface->size());
+            };
+            const QPoint firstPin{260, 240};
+            const QPoint next{272, 240};
+            const QPoint end{420, 300};
+            workspace.setElectricalPortSnaps({{1,
+                                               point(firstPin),
+                                               SnapKind::ElectricalPort,
+                                               QStringLiteral("device.r.in"),
+                                               QStringLiteral("R1 · in"),
+                                               true},
+                                              {2,
+                                               point(next),
+                                               SnapKind::ElectricalPort,
+                                               QStringLiteral("device.l.in"),
+                                               QStringLiteral("L1 · in"),
+                                               true},
+                                              {3,
+                                               point(end),
+                                               SnapKind::ElectricalPort,
+                                               QStringLiteral("device.c.bus"),
+                                               QStringLiteral("C1 · bus"),
+                                               true}});
+            workspace.startEquipmentPlacement(QStringLiteral("asset.resistor"), false);
+            QVERIFY(prompt.contains(QStringLiteral("place")));
+            QVERIFY(workspace.executeCommandText(QStringView{u"wire"}));
+            QVERIFY(prompt.contains(QStringLiteral("Wire")));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{170, 100});
+            QVERIFY(prompt.contains(QStringLiteral("no pin")));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{266, 240});
+            QVERIFY(prompt.contains(QStringLiteral("equally close")));
+            QVERIFY(requests.isEmpty());
+            const QPoint pick = next - QPoint{4, 0};
+            QMouseEvent hover{QEvent::MouseMove, pick, surface->mapToGlobal(pick),
+                              Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+            QApplication::sendEvent(surface, &hover);
+            QVERIFY2(prompt.contains(QStringLiteral("L1 · in")), qPrintable(factor + prompt));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pick);
+            QVERIFY(prompt.contains(QStringLiteral("other pin")));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{420, 240});
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, end + QPoint{4, 0});
+            QVERIFY(prompt.contains(QStringLiteral("Enter")));
+            QVERIFY(workspace.executeCommandText(QStringView{}));
+            QCOMPARE(requests.size(), 1);
+            const auto& request = requests.first();
+            QCOMPARE(request.semanticIds,
+                     (QStringList{QStringLiteral("device.l.in"), QStringLiteral("device.c.bus")}));
+            QCOMPARE(request.points.size(), 3);
+            QCOMPARE(request.points.first(), point(next));
+            QCOMPARE(request.points.last(), point(end));
+            QVERIFY(prompt.isEmpty());
+        }
+    }
+
     void blockDisplayPartsShareOwnerButNeverPresentationIdentity() {
         const QJsonObject first{
             {QStringLiteral("item_id"), QStringLiteral("1")},
