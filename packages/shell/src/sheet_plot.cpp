@@ -284,6 +284,35 @@ PrintPlan planPrint(QSizeF sheetMm, QSizeF printableMm, PrintSizing sizing) {
     return plan;
 }
 
+bool mayClipLabel(const canvas::RetainedScene& scene) {
+    if (!scene.page())
+        return false;
+    const auto paper = scene.page()->bounds;
+    const auto partial = [](const QRectF& box, const QRectF& clip) {
+        // Model and paper coordinates may differ by a rounding unit after projection.
+        constexpr qreal toleranceMm = 1e-7;
+        return clip.intersects(box) &&
+               !clip.adjusted(-toleranceMm, -toleranceMm, toleranceMm, toleranceMm).contains(box);
+    };
+    for (const auto& text : scene.texts())
+        if (!paper.contains(text.bounds))
+            return true;
+    for (const auto& viewport : scene.page()->viewports) {
+        const auto clip = paper.intersected(viewport.clip);
+        for (const auto& text : viewport.model->texts())
+            if (partial(viewport.modelToPaper.mapRect(text.bounds), clip))
+                return true;
+    }
+    return false;
+}
+
+int printTileIndex(qint64 ordinal, int pages, int copies, bool collate, bool reverse) {
+    if (ordinal < 0 || ordinal >= static_cast<qint64>(pages) * copies || pages <= 0 || copies <= 0)
+        return -1;
+    const int page = static_cast<int>(collate ? ordinal % pages : ordinal / copies);
+    return reverse ? pages - 1 - page : page;
+}
+
 QString printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSizing sizing) {
     if (!device.isValid() || !scene.isValid() || !scene.page() || device.fullPage())
         return message("Choose a valid printer, printable area and paper sheet.");
@@ -303,26 +332,27 @@ QString printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSi
     const auto clip = plan.printableMm * pixelsPerMm;
     const auto pages = plan.rows * plan.columns;
     bool started = false;
-    for (int copy = 0; copy < copies; ++copy) {
-        for (int i = 0; i < pages; ++i) {
-            const int index = device.pageOrder() == QPrinter::LastPageFirst ? pages - 1 - i : i;
-            if (started && !device.newPage()) {
-                device.abort();
-                return message(
-                    "Printing stopped before all pages were sent. Check the printer queue.");
-            }
-            started = true;
-            painter.save();
-            painter.setClipRect(QRectF{QPointF{}, clip});
-            if (sizing == PrintSizing::Tile)
-                painter.translate(-(index % plan.columns) * clip.width(),
-                                  -(index / plan.columns) * clip.height());
-            else
-                painter.translate((clip.width() - paper.width()) / 2,
-                                  (clip.height() - paper.height()) / 2);
-            paintSheet(painter, scene, paper);
-            painter.restore();
+    for (qint64 ordinal = 0; ordinal < static_cast<qint64>(pages) * copies; ++ordinal) {
+        const int index = printTileIndex(ordinal,
+                                         pages,
+                                         copies,
+                                         device.collateCopies(),
+                                         device.pageOrder() == QPrinter::LastPageFirst);
+        if (started && !device.newPage()) {
+            device.abort();
+            return message("Printing stopped before all pages were sent. Check the printer queue.");
         }
+        started = true;
+        painter.save();
+        painter.setClipRect(QRectF{QPointF{}, clip});
+        if (sizing == PrintSizing::Tile)
+            painter.translate(-(index % plan.columns) * clip.width(),
+                              -(index / plan.columns) * clip.height());
+        else
+            painter.translate((clip.width() - paper.width()) / 2,
+                              (clip.height() - paper.height()) / 2);
+        paintSheet(painter, scene, paper);
+        painter.restore();
     }
     if (!painter.end() || device.printerState() == QPrinter::Error ||
         device.printerState() == QPrinter::Aborted)

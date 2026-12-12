@@ -19,6 +19,8 @@ struct PrintPlan final {
 [[nodiscard]] QString
 printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSizing sizing);
 void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF area);
+[[nodiscard]] bool mayClipLabel(const canvas::RetainedScene& scene);
+[[nodiscard]] int printTileIndex(qint64 ordinal, int pages, int copies, bool collate, bool reverse);
 struct SheetPdf final {
     QByteArray bytes;
     QString error;

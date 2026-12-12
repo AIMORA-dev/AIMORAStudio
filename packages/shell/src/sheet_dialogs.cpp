@@ -299,7 +299,7 @@ void plotSheets(QWidget* parent,
                     .arg(index + 1));
             return;
         }
-        if (decoded.possibleTitleOverlap)
+        if (decoded.possibleTitleOverlap || mayClipLabel(*decoded.scene))
             overlaps.append(QString::number(index + 1));
         remaining -= decoded.scene->statistics().estimatedBytes;
         if (remaining < 0) {
@@ -316,7 +316,7 @@ void plotSheets(QWidget* parent,
         QMessageBox::warning(
             parent,
             title,
-            trSheet("The title may overlap drawing geometry on sheets %1. Continue?")
+            trSheet("Check for clipped labels or title overlap on sheets %1. Continue?")
                 .arg(overlaps.join(QStringLiteral(", "))),
             QMessageBox::Ok | QMessageBox::Cancel,
             QMessageBox::Cancel) != QMessageBox::Ok)
@@ -451,6 +451,8 @@ void previewSheet(QWidget* parent,
             issues.append(next.error);
         if (!next.unsupportedOwnerIds.isEmpty())
             issues.append(trSheet("Some objects have no supported display."));
+        if (next.scene && mayClipLabel(*next.scene))
+            issues.append(trSheet("A label may be clipped. Check the paper or viewport boundary."));
         if (next.possibleTitleOverlap)
             issues.append(trSheet("Drawing geometry may overlap the title block."));
         if (!next.indexWarning.isEmpty())

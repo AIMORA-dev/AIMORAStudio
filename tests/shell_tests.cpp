@@ -144,6 +144,50 @@ class ShellTests final : public QObject {
         QCOMPARE(caption.fontFamily, face.family());
         QVERIFY(caption.bounds.contains(QFontMetricsF{face}.boundingRect(label)));
     }
+    void plotWindowLabelWarning() {
+        using namespace aimora::studio::shell;
+        const QJsonObject text{{QStringLiteral("item_id"), QStringLiteral("41")},
+                               {QStringLiteral("owner_id"), QStringLiteral("caption")},
+                               {QStringLiteral("kind"), QStringLiteral("text")},
+                               {QStringLiteral("text"), QStringLiteral("Cable")},
+                               {QStringLiteral("font_point_size"), 10},
+                               {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
+        const QJsonObject model{{QStringLiteral("items"), QJsonArray{text}},
+                                {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
+        const auto check = [&](int y, bool clipped) {
+            const QJsonObject window{{QStringLiteral("id"), QStringLiteral("window")},
+                                     {QStringLiteral("origin"), QJsonArray{30, y}},
+                                     {QStringLiteral("clip"), QJsonArray{0, 0, 100, 100}},
+                                     {QStringLiteral("scale"), 1.5},
+                                     {QStringLiteral("rotation"), 90},
+                                     {QStringLiteral("model"), model}};
+            const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                                    {QStringLiteral("width"), 100},
+                                    {QStringLiteral("height"), 100},
+                                    {QStringLiteral("viewports"), QJsonArray{window}}};
+            const auto view =
+                decodePlotScene({{QStringLiteral("items"), QJsonArray{}},
+                                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                                 {QStringLiteral("paper"), paper}});
+            QVERIFY2(view.scene, qPrintable(view.error));
+            QCOMPARE(mayClipLabel(*view.scene), clipped);
+        };
+        check(10, false);
+        check(85, true);
+        check(130, false);
+    }
+
+    void printCopyOrdering() {
+        using aimora::studio::shell::printTileIndex;
+        for (int i = 0; i < 6; ++i) {
+            QCOMPARE(printTileIndex(i, 3, 2, true, false), i % 3);
+            QCOMPARE(printTileIndex(i, 3, 2, false, false), i / 2);
+            QCOMPARE(printTileIndex(i, 3, 2, false, true), 2 - i / 2);
+            QCOMPARE(printTileIndex(i, 3, 2, true, true), 2 - i % 3);
+        }
+        QCOMPARE(printTileIndex(6, 3, 2, true, false), -1);
+    }
+
     void vectorSheetPlot() {
         const auto page = [](const QString& text, int width = 420) {
             const QJsonObject artwork{
@@ -219,6 +263,15 @@ class ShellTests final : public QObject {
         QFile local{target};
         QVERIFY(local.open(QIODevice::ReadOnly));
         QCOMPARE(local.readAll().count("/Type /Page\n"), 2);
+        local.close();
+        printer.setCopyCount(2);
+        printer.setCollateCopies(false);
+        if (!printer.supportsMultipleCopies() && printer.copyCount() == 2) {
+            const auto copies = printSheet(printer, *drawing.scene, PrintSizing::Tile);
+            QVERIFY2(copies.isEmpty(), qPrintable(copies));
+            QVERIFY(local.open(QIODevice::ReadOnly));
+            QCOMPARE(local.readAll().count("/Type /Page\n"), 4);
+        }
         const auto missing = page(QStringLiteral("\uFFFF"));
         QVERIFY(missing.scene);
         QVERIFY(!plotSheetPdf(*missing.scene, revision, view).error.isEmpty());
