@@ -642,6 +642,7 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         result.unsupportedOwnerIds.append(owner);
         owners.insert(owner);
     }
+    std::shared_ptr<const canvas::RetainedScene> legend;
     QRectF titleBounds;
     QRectF indexBounds;
     if (payload.contains(QStringLiteral("paper"))) {
@@ -762,6 +763,27 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 transform,
                 nested.scene});
         }
+        const auto key =
+            paper.value(QStringLiteral("index")).toObject().value(QStringLiteral("key"));
+        if (!key.isUndefined()) {
+            const auto payloadKey = key.toObject();
+            if (!indexBounds.isValid() || payloadKey.contains(QStringLiteral("paper")) ||
+                !payloadKey.value(QStringLiteral("items")).toArray().isEmpty() ||
+                payloadKey.value(QStringLiteral("symbol_instances")).toArray().isEmpty()) {
+                return fail(QStringLiteral("Invalid symbol legend."));
+            }
+            const auto nested =
+                decodeDrawingScene(payloadKey, foreground, plotLineweightPreview, surface);
+            if (!nested.scene || !nested.electricalPorts.isEmpty() ||
+                !nested.unsupportedOwnerIds.isEmpty() ||
+                count + nested.scene->symbolInstances().size() > 4096 ||
+                bytes + nested.scene->statistics().estimatedBytes >
+                    canvas::SceneLimits{}.maximumBytes) {
+                return fail(QStringLiteral("Invalid or oversized symbol legend."));
+            }
+            legend = nested.scene;
+            page.viewports.append(canvas::ModelViewport{indexBounds, QTransform{}, legend});
+        }
         document.page = std::move(page);
     }
     const auto compiled = canvas::RetainedSceneCompiler{}.compile(document);
@@ -775,6 +797,9 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         if (!result.scene->spatialIndex().query(bounds).isEmpty())
             return true;
         for (const auto& viewport : result.scene->page()->viewports) {
+            // The legend illustrates its own cells without becoming an editable model.
+            if (viewport.model == legend)
+                continue;
             const auto area = viewport.clip.intersected(bounds);
             if (area.isEmpty())
                 continue;

@@ -886,6 +886,29 @@ class ShellTests final : public QObject {
                                   {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
                                   {QStringLiteral("symbol_geometries"), QJsonArray{geometry}},
                                   {QStringLiteral("symbol_instances"), QJsonArray{instance}}};
+        const QJsonObject legend{
+            {QStringLiteral("rules"), QJsonArray{QJsonArray{0, 10, 90, 10, 0.35}}},
+            {QStringLiteral("cells"),
+             QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{0, 10, 90, 70}},
+                                    {QStringLiteral("text"), QString{}}}}},
+            {QStringLiteral("key"), payload}};
+        const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                                {QStringLiteral("width"), 100},
+                                {QStringLiteral("height"), 100},
+                                {QStringLiteral("viewports"), QJsonArray{}},
+                                {QStringLiteral("index"), legend}};
+        const auto illustrated = aimora::studio::shell::decodeDrawingScene(
+            {{QStringLiteral("items"), QJsonArray{}},
+             {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+             {QStringLiteral("paper"), paper}},
+            Qt::black);
+        QVERIFY2(illustrated.scene, qPrintable(illustrated.error));
+        QVERIFY(illustrated.indexWarning.isEmpty());
+        QVERIFY(illustrated.ownerIds.isEmpty());
+        QCOMPARE(illustrated.scene->spatialIndex().recordCount(), 0);
+        const auto& sample = illustrated.scene->page()->viewports.first().model;
+        QCOMPARE(sample->symbolInstances().size(), 1);
+        QCOMPARE(sample->symbolGeometries().first().key, quint64{456});
         using namespace aimora::studio::themes;
         for (const auto& theme : {lightThemeTokens(), darkThemeTokens()}) {
             const auto themed = aimora::studio::shell::decodeDrawingScene(
