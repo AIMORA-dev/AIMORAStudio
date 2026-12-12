@@ -10,6 +10,7 @@
 #include <QFont>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -234,6 +235,9 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     rootLayout->setSpacing(8);
 
     state_->identityLabel = new QLabel{tr("No Selection"), this};
+    state_->identityLabel->setTextFormat(Qt::PlainText);
+    state_->identityLabel->setWordWrap(true);
+    state_->identityLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     QFont identityFont = state_->identityLabel->font();
     identityFont.setBold(true);
     state_->identityLabel->setFont(identityFont);
@@ -257,7 +261,7 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     scrollArea->setWidget(state_->sectionContainer);
     rootLayout->addWidget(scrollArea, 1);
 
-    auto* actions = new QHBoxLayout;
+    auto* actions = new QGridLayout;
     state_->applyButton = new QPushButton{tr("Apply"), this};
     state_->revertButton = new QPushButton{tr("Revert"), this};
     state_->reloadButton = new QPushButton{tr("Reload"), this};
@@ -268,13 +272,11 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     state_->reloadButton->setObjectName(QStringLiteral("aimora.inspector.reload"));
     state_->undoButton->setObjectName(QStringLiteral("aimora.inspector.undo"));
     state_->redoButton->setObjectName(QStringLiteral("aimora.inspector.redo"));
-    for (QPushButton* button : {state_->undoButton,
-                                state_->redoButton,
-                                state_->reloadButton,
-                                state_->revertButton,
-                                state_->applyButton}) {
-        actions->addWidget(button);
-    }
+    actions->addWidget(state_->undoButton, 0, 0);
+    actions->addWidget(state_->redoButton, 0, 1);
+    actions->addWidget(state_->reloadButton, 0, 2);
+    actions->addWidget(state_->revertButton, 1, 0);
+    actions->addWidget(state_->applyButton, 1, 1, 1, 2);
     rootLayout->addLayout(actions);
 
     connect(state_->applyButton, &QPushButton::clicked, this, &SchemaInspectorWidget::submitCommit);
@@ -404,15 +406,19 @@ void SchemaInspectorWidget::renderDocument() {
     clearLayout(state_->sectionLayout);
     if (!state_->document.has_value()) {
         state_->identityLabel->setText(tr("No Selection"));
+        state_->identityLabel->setToolTip({});
         state_->sectionLayout->addStretch(1);
         updateActions();
         return;
     }
     const InspectionDocument& document = *state_->document;
+    const auto name = document.values.value(QStringLiteral("asset.name")).value.toString();
+    state_->identityLabel->setToolTip(document.identity.assetId);
     state_->identityLabel->setText(
         document.selectionCount > 1
             ? tr("%1 items - %2").arg(document.selectionCount).arg(document.identity.equipmentClass)
-            : tr("%1 - %2").arg(document.identity.assetId, document.identity.equipmentClass));
+            : tr("%1 · %2").arg(name.isEmpty() ? document.identity.assetId : name,
+                                document.identity.equipmentClass));
 
     QList<const InspectionSection*> sections;
     for (const InspectionSection& section : document.sections) {
@@ -528,6 +534,8 @@ void SchemaInspectorWidget::renderDocument() {
             } else if (field.readOnly) {
                 auto* valueLabel = new QLabel{editorContainer};
                 valueLabel->setTextFormat(Qt::PlainText);
+                valueLabel->setWordWrap(true);
+                valueLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 valueLabel->setText(value.mixed ? tr("Mixed values")
                                                 : inspectionJsonText(value.value));
                 valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse |
@@ -581,7 +589,14 @@ void SchemaInspectorWidget::renderDocument() {
                 binding.editor->setAccessibleDescription(details);
             }
             state_->editors.insert(field.path, binding);
-            form->addRow(field.label, editorContainer);
+            if (field.readOnly && binding.editor->sizeHint().width() > 220) {
+                auto* caption = new QLabel{field.label, group};
+                caption->setBuddy(binding.editor);
+                form->addRow(caption);
+                form->addRow(editorContainer);
+            } else {
+                form->addRow(field.label, editorContainer);
+            }
         }
         state_->sectionLayout->addWidget(group);
     }

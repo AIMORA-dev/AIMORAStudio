@@ -2,9 +2,10 @@
 #include "aimora/studio/catalog/catalog_library.hpp"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
-#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,13 +19,13 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QResource>
+#include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
-
 #include <algorithm>
 #include <utility>
 
@@ -47,6 +48,8 @@ enum CatalogRole {
     KindRole,
     SearchRole,
     PlacementAvailableRole,
+    GroupRole,
+    LabelRole,
 };
 
 [[nodiscard]] QIcon symbolPreview(const QJsonObject& placement, const QColor& color) {
@@ -259,20 +262,19 @@ class CatalogEntryModel final : public QStandardItemModel {
             item->setEditable(false);
             item->setData(entry.id, IdRole);
             item->setData(entry.scope, ScopeRole);
+            item->setData(entry.label.toLower(), LabelRole);
             item->setData(entry.category, CategoryRole);
+            item->setData(entry.category + QLatin1Char(' ') + entry.label, GroupRole);
             item->setData(entry.kind, KindRole);
-            item->setData(
-                QStringLiteral("%1 %2 %3 %4 %5")
-                    .arg(
-                        entry.id,
-                        entry.label,
-                        entry.description,
-                        entry.equipmentClass,
-                        entry.keywords.join(QLatin1Char(' '))
-                    )
-                    .toLower(),
-                SearchRole
-            );
+            item->setData(QStringLiteral("%1 %2 %3 %4 %5 %6")
+                              .arg(entry.id,
+                                   entry.label,
+                                   entry.description,
+                                   entry.equipmentClass,
+                                   entry.category,
+                                   entry.keywords.join(QLatin1Char(' ')))
+                              .toLower(),
+                          SearchRole);
             appendRow(item);
         }
     }
@@ -308,11 +310,34 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
   public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
 
-    void setSearch(const QString& search) {
+    void setAvailableOnly(bool enabled) {
         beginFilterChange();
-        searchTerms_ =
-            search.toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        availableOnly_ = enabled;
         endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
+
+    void setSearch(const QString& search) {
+        phrase_ = search.simplified().toLower();
+        searchTerms_ = phrase_.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        invalidate();
+    }
+
+    bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
+        if (!phrase_.isEmpty()) {
+            const auto rank = [this](const QModelIndex& index) {
+                const auto label = index.data(LabelRole).toString();
+                if (label == phrase_)
+                    return 0;
+                if (label.startsWith(phrase_))
+                    return 1;
+                return label.contains(phrase_) ? 2 : 3;
+            };
+            const int a = rank(left);
+            const int b = rank(right);
+            if (a != b)
+                return a < b;
+        }
+        return QSortFilterProxyModel::lessThan(left, right);
     }
 
     void setScope(QString scope) {
@@ -333,6 +358,8 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
         const QModelIndex& sourceParent
     ) const override {
         const QModelIndex index = sourceModel()->index(sourceRow, 0, sourceParent);
+        if (availableOnly_ && !index.data(PlacementAvailableRole).toBool())
+            return false;
         if(!scope_.isEmpty() && index.data(ScopeRole).toString() != scope_) {
             return false;
         }
@@ -351,6 +378,8 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
     }
 
   private:
+    QString phrase_;
+    bool availableOnly_{false};
     QStringList searchTerms_;
     QString scope_;
     QString category_;
@@ -483,6 +512,7 @@ struct CatalogLibraryWidget::State {
     QLineEdit* search{nullptr};
     QComboBox* scope{nullptr};
     QComboBox* category{nullptr};
+    QCheckBox* availableOnly{nullptr};
     QListView* entries{nullptr};
     QLabel* details{nullptr};
     QLabel* status{nullptr};
@@ -506,26 +536,35 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
     state_->search->setAccessibleName(tr("Search equipment library"));
     layout->addWidget(state_->search);
 
-    auto* filters = new QFormLayout;
+    auto* filters = new QHBoxLayout;
     state_->scope = new QComboBox{this};
     state_->scope->setObjectName(QStringLiteral("aimora.catalog.scope"));
     state_->scope->setAccessibleName(tr("Collection scope"));
     state_->category = new QComboBox{this};
     state_->category->setObjectName(QStringLiteral("aimora.catalog.category"));
     state_->category->setAccessibleName(tr("Equipment category"));
-    filters->addRow(tr("Collection"), state_->scope);
-    filters->addRow(tr("Category"), state_->category);
+    filters->addWidget(state_->scope);
+    filters->addWidget(state_->category);
     layout->addLayout(filters);
 
     state_->sourceModel = new CatalogEntryModel{this};
     state_->filterModel = new CatalogFilterModel{this};
     state_->filterModel->setSourceModel(state_->sourceModel);
     state_->filterModel->setSortCaseSensitivity(Qt::CaseInsensitive);
+    state_->filterModel->setSortRole(GroupRole);
     state_->filterModel->sort(0);
+    state_->availableOnly = new QCheckBox{tr("Available to place here"), this};
+    state_->availableOnly->setEnabled(false);
+    layout->addWidget(state_->availableOnly);
+    connect(state_->availableOnly, &QCheckBox::toggled, this, [this](bool checked) {
+        state_->filterModel->setAvailableOnly(checked);
+        updateStatus();
+    });
 
     state_->entries = new QListView{this};
     state_->entries->setObjectName(QStringLiteral("aimora.catalog.entries"));
     state_->entries->setModel(state_->filterModel);
+    state_->entries->setMinimumHeight(7 * fontMetrics().height());
     state_->entries->setIconSize(QSize{42, 30});
     state_->entries->setSelectionMode(QAbstractItemView::SingleSelection);
     state_->entries->setDragEnabled(true);
@@ -535,10 +574,18 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
 
     state_->details = new QLabel{this};
     state_->details->setObjectName(QStringLiteral("aimora.catalog.details"));
+    state_->details->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    state_->details->setTextFormat(Qt::PlainText);
     state_->details->setWordWrap(true);
     state_->details->setTextInteractionFlags(Qt::TextSelectableByKeyboard);
     state_->details->setAccessibleName(tr("Selected catalog entry details"));
-    layout->addWidget(state_->details);
+    auto* description = new QScrollArea{this};
+    description->setFrameShape(QFrame::NoFrame);
+    description->setWidgetResizable(true);
+    description->setMinimumHeight(4 * fontMetrics().lineSpacing());
+    description->setMaximumHeight(7 * fontMetrics().lineSpacing());
+    description->setWidget(state_->details);
+    layout->addWidget(description);
 
     state_->place = new QPushButton{tr("Place in drawing"), this};
     state_->place->setObjectName(QStringLiteral("aimora.catalog.place"));
@@ -555,6 +602,7 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
 
     connect(state_->search, &QLineEdit::textChanged, this, [this](const QString& text) {
         state_->filterModel->setSearch(text);
+        state_->entries->scrollToTop();
         updateStatus();
     });
     connect(
@@ -678,6 +726,8 @@ QString CatalogLibraryWidget::statusMessage() const {
 }
 
 void CatalogLibraryWidget::setSearchQuery(const QString& query) {
+    if (query.isEmpty())
+        state_->availableOnly->setChecked(false);
     state_->search->setText(query);
 }
 
@@ -709,16 +759,27 @@ bool CatalogLibraryWidget::selectEntry(const QString& catalogId) {
 
 void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
     state_->placement = equipment;
+    state_->availableOnly->setEnabled(!equipment.isEmpty());
+    if (equipment.isEmpty())
+        state_->availableOnly->setChecked(false);
     for (int row = 0; row < state_->sourceModel->rowCount(); ++row) {
         QStandardItem* item = state_->sourceModel->item(row);
         const QJsonObject entry = equipment.value(item->data(IdRole).toString()).toObject();
         const bool available = entry.value(QStringLiteral("available")).toBool();
         const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled, QPalette::Text);
         item->setData(available, PlacementAvailableRole);
+        const auto& definition = state_->document->entries.at(row);
+        const auto category = definition.category;
+        const auto availability = available ? tr("Place") : tr("View only");
+        item->setText(QStringLiteral("%1\n%2 · %3").arg(definition.label, category, availability));
+        item->setData(
+            QStringLiteral("%1 %2 %3").arg(available ? 0 : 1).arg(category, definition.label),
+            GroupRole);
         item->setIcon(symbolPreview(entry, color));
         item->setToolTip(entry.value(QStringLiteral("reason")).toString());
     }
     updateSelection();
+    updateStatus();
 }
 
 void CatalogLibraryWidget::updateSelection() {
@@ -754,13 +815,20 @@ void CatalogLibraryWidget::updateSelection() {
         placement.value(QStringLiteral("available")).toBool();
     if (!available) {
         const QString reason = placement.value(QStringLiteral("reason")).toString();
-        state_->details->setText(state_->details->text() + QLatin1Char('\n') +
-            (reason.isEmpty() ? tr("Open a compatible circuit drawing to place equipment.") : reason));
+        state_->details->setText((reason.isEmpty()
+                                      ? tr("Open a compatible circuit drawing to place equipment.")
+                                      : reason) +
+                                 QLatin1Char('\n') + state_->details->text());
     }
     state_->place->setEnabled(available);
 }
 
 void CatalogLibraryWidget::updateStatus() {
+    if (state_->availableOnly->isChecked() && state_->filterModel->rowCount() == 0) {
+        state_->status->setText(tr("No matches. Clear the placement filter to see all models."));
+        state_->status->setWordWrap(true);
+        return;
+    }
     state_->status->setText(
         tr("%1 of %2 entries")
             .arg(state_->filterModel->rowCount())

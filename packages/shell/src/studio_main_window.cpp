@@ -436,6 +436,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             updateTransientStudy(result);
             updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
             if (transientSetup_.value(QStringLiteral("transient_settings")).isObject()) {
+                panel(u"panel.project-browser")->show();
                 static_cast<void>(drawingWorkspace_->zoomToExtents());
             }
             semanticDrawingViewId_ = result.value(QStringLiteral("drawing_view_id")).toString();
@@ -566,11 +567,17 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     QAction* run = commandAction(QStringView{u"study.run-transient"});
     run->setEnabled(ready && pendingTransientStudy_.isEmpty() && projectClient_ != nullptr &&
         projectClient_->capabilities().contains(QStringLiteral("study.transient")));
-    run->setToolTip(transientSetup_.value(QStringLiteral("transient_readiness")).toString());
+    const auto reason = transientSetup_.value(QStringLiteral("transient_readiness")).toString();
+    run->setToolTip(!pendingTransientStudy_.isEmpty() ? tr("Running transient study…")
+                    : !reason.isEmpty()               ? reason
+                    : run->isEnabled()                ? tr("Ready to run.")
+                                                      : tr("Transient study unavailable."));
     commandAction(QStringView{u"study.transient-setup"})->setEnabled(
         transientSetup_.value(QStringLiteral("transient_settings")).isObject());
     QAction* results = commandAction(QStringView{u"results.last-transient"});
     const QString revision = lastTransientResult_.value(QStringLiteral("revision")).toString();
+    results->setIconText(!revision.isEmpty() && revision != semanticRevision_ ? tr("Stale results")
+                                                                              : tr("Results"));
     results->setText(!revision.isEmpty() && revision != semanticRevision_
         ? tr("Last Transient Result (Stale)") : tr("Last Transient Result"));
 }
@@ -596,7 +603,7 @@ void StudioMainWindow::runTransientStudy() {
         QJsonObject{{QStringLiteral("project_id"), semanticProjectId_},
                     {QStringLiteral("base_revision"), semanticRevision_}});
     if (!pendingTransientStudy_.isEmpty()) {
-        commandAction(QStringView{u"study.run-transient"})->setEnabled(false);
+        updateTransientStudy(transientSetup_);
         statusBar()->showMessage(tr("Running transient study…"));
     }
 }

@@ -2,6 +2,7 @@
 #include "aimora/studio/catalog/catalog_library.hpp"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -11,7 +12,6 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QtTest>
-
 #include <memory>
 
 using namespace aimora::studio::catalog;
@@ -32,6 +32,7 @@ class CatalogTests final : public QObject {
     void searchesFiltersAndRequestsStableIds();
     void publishesStableDragPayload();
     void rejectsDuplicateEntries();
+    void searchesByNameBeforeDescriptionAndTracksAvailability();
 };
 
 void CatalogTests::parsesCompleteBundledCatalog() {
@@ -102,6 +103,29 @@ void CatalogTests::publishesStableDragPayload() {
         payload.object().value(QStringLiteral("kind")).toString(),
         QStringLiteral("equipment")
     );
+}
+
+void CatalogTests::searchesByNameBeforeDescriptionAndTracksAvailability() {
+    CatalogLibraryWidget widget;
+    const auto source = QStringLiteral("aimora://catalog/system/power.source@1.0.0");
+    const auto cable = QStringLiteral("aimora://catalog/system/network.cable@1.0.0");
+    const QJsonObject available{{QStringLiteral("available"), true}};
+    widget.setPlacementContext({{cable, available}});
+    widget.setSearchQuery(QStringLiteral("Power source"));
+    QVERIFY(widget.visibleEntryIds().contains(cable));
+    QCOMPARE(widget.visibleEntryIds().value(0), source);
+    QVERIFY(widget.selectEntry(source));
+    auto* place = widget.findChild<QPushButton*>(QStringLiteral("aimora.catalog.place"));
+    QVERIFY(place && !place->isEnabled());
+    auto* check = widget.findChild<QCheckBox*>();
+    QVERIFY(check);
+    check->setChecked(true);
+    QCOMPARE(widget.visibleEntryIds(), QStringList{cable});
+    widget.setPlacementContext({{source, available}});
+    QCOMPARE(widget.visibleEntryIds(), QStringList{source});
+    widget.setPlacementContext({});
+    QVERIFY(!check->isChecked());
+    QVERIFY(!check->isEnabled());
 }
 
 void CatalogTests::rejectsDuplicateEntries() {

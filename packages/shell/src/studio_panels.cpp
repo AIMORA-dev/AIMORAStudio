@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-#include "aimora/studio/shell/studio_shell.hpp"
-#include "aimora/studio/shell/command_input_focus.hpp"
 #include "aimora/studio/shell/command_completion.hpp"
+#include "aimora/studio/shell/command_input_focus.hpp"
+#include "aimora/studio/shell/studio_shell.hpp"
 
 #include <QAction>
 #include <QDynamicPropertyChangeEvent>
 #include <QEvent>
+#include <QGridLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPair>
 #include <QSignalBlocker>
 #include <QStatusBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 
@@ -91,9 +94,15 @@ void StudioMainWindow::createPanels() {
     projectBrowser_ = new QTreeWidget;
     projectBrowser_->setHeaderLabels({tr("Equipment"), tr("Model")});
     projectBrowser_->setAccessibleName(tr("Canonical project equipment"));
-    StudioDockWidget* projectPanel = addPanel(
-        QStringLiteral("panel.project-browser"), tr("Project Browser"),
-        Qt::LeftDockWidgetArea, projectBrowser_);
+    auto* browser = new QWidget;
+    auto* tools = new QGridLayout{browser};
+    tools->setContentsMargins(6, 6, 6, 6);
+    tools->addWidget(projectBrowser_, 1, 0, 1, 3);
+    tools->setRowStretch(1, 1);
+    StudioDockWidget* projectPanel = addPanel(QStringLiteral("panel.project-browser"),
+                                              tr("Project Browser"),
+                                              Qt::LeftDockWidgetArea,
+                                              browser);
     connect(projectBrowser_, &QTreeWidget::currentItemChanged, this,
         [this](QTreeWidgetItem* item, QTreeWidgetItem*) {
             if (item == nullptr) {
@@ -139,6 +148,43 @@ void StudioMainWindow::createPanels() {
     );
     inspectorAction->setCheckable(true);
     viewMenu->insertAction(panelInsertionAnchor, inspectorAction);
+
+    const auto button =
+        [tools,
+         browser](QAction* action, const QString& caption, int row, int column, int span = 1) {
+            auto* control = new QToolButton{browser};
+            action->setIconText(caption);
+            control->setDefaultAction(action);
+            control->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            control->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            tools->addWidget(control, row, column, 1, span);
+        };
+    button(catalogAction, tr("Equipment Library"), 0, 0, 2);
+    button(inspectorAction, tr("Inspector"), 0, 2);
+    button(this->commandAction(u"electrical.connect"), tr("Wire"), 2, 0);
+    button(this->commandAction(u"draw.line"), tr("Guide"), 2, 1);
+    button(this->commandAction(u"output.preview"), tr("Plot"), 2, 2);
+    auto* study = new QLabel{tr("Series RLC transient"), browser};
+    QFont heading = study->font();
+    heading.setBold(true);
+    study->setFont(heading);
+    tools->addWidget(study, 3, 0, 1, 3);
+    auto* state = new QLabel{browser};
+    state->setTextFormat(Qt::PlainText);
+    state->setWordWrap(true);
+    state->setAccessibleName(tr("Transient study readiness"));
+    tools->addWidget(state, 4, 0, 1, 3);
+    auto* run = this->commandAction(u"study.run-transient");
+    auto* results = this->commandAction(u"results.last-transient");
+    button(this->commandAction(u"study.transient-setup"), tr("Setup"), 5, 0);
+    button(run, tr("Run"), 5, 1);
+    button(results, tr("Results"), 5, 2);
+    const auto refresh = [state, run]() {
+        state->setText(run->toolTip());
+        state->setAccessibleDescription(run->toolTip());
+    };
+    connect(run, &QAction::changed, state, refresh);
+    refresh();
 
     auto* blockContents = new BlockContentsTree;
     blockContents->setAccessibleName(tr("Shared Block Contents"));
