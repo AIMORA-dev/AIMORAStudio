@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/shell/command_completion.hpp"
 #include "aimora/studio/shell/command_input_focus.hpp"
+#include "aimora/studio/shell/equipment_browser.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 
 #include <QAction>
@@ -92,7 +93,7 @@ void StudioMainWindow::createPanels() {
     QAction* panelInsertionAnchor = viewMenu->actions().front();
 
     projectBrowser_ = new QTreeWidget;
-    projectBrowser_->setHeaderLabels({tr("Equipment"), tr("Model")});
+    populateEquipmentBrowser(*projectBrowser_, {});
     projectBrowser_->setAccessibleName(tr("Canonical project equipment"));
     auto* browser = new QWidget;
     auto* tools = new QGridLayout{browser};

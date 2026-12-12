@@ -561,6 +561,12 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
         updateStatus();
     });
 
+    state_->status = new QLabel{this};
+    state_->status->setObjectName(QStringLiteral("aimora.catalog.status"));
+    state_->status->setTextFormat(Qt::PlainText);
+    state_->status->setWordWrap(true);
+    layout->addWidget(state_->status);
+
     state_->entries = new QListView{this};
     state_->entries->setObjectName(QStringLiteral("aimora.catalog.entries"));
     state_->entries->setModel(state_->filterModel);
@@ -594,11 +600,6 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
         tr("Requests placement using the selected stable Julia catalog ID.")
     );
     layout->addWidget(state_->place);
-
-    state_->status = new QLabel{this};
-    state_->status->setObjectName(QStringLiteral("aimora.catalog.status"));
-    state_->status->setAccessibleName(tr("Equipment library status"));
-    layout->addWidget(state_->status);
 
     connect(state_->search, &QLineEdit::textChanged, this, [this](const QString& text) {
         state_->filterModel->setSearch(text);
@@ -824,16 +825,38 @@ void CatalogLibraryWidget::updateSelection() {
 }
 
 void CatalogLibraryWidget::updateStatus() {
-    if (state_->availableOnly->isChecked() && state_->filterModel->rowCount() == 0) {
+    const int count = state_->filterModel->rowCount();
+    if (state_->availableOnly->isChecked() && count == 0) {
         state_->status->setText(tr("No matches. Clear the placement filter to see all models."));
-        state_->status->setWordWrap(true);
         return;
     }
+    if (count > 0 && state_->placement.has_value()) {
+        bool viewOnly = true;
+        QString reason;
+        for (int row = 0; row < count; ++row) {
+            const auto index = state_->filterModel->index(row, 0);
+            if (index.data(PlacementAvailableRole).toBool()) {
+                viewOnly = false;
+                break;
+            }
+            const auto detail = index.data(Qt::ToolTipRole).toString();
+            if (row == 0) {
+                reason = detail;
+            } else if (reason != detail) {
+                reason.clear();
+            }
+        }
+        if (viewOnly) {
+            if (reason.isEmpty()) {
+                reason = tr("These models cannot be placed in this drawing.");
+            }
+            state_->status->setText(
+                tr("View only (%1). %2 Select a result for details.").arg(count).arg(reason));
+            return;
+        }
+    }
     state_->status->setText(
-        tr("%1 of %2 entries")
-            .arg(state_->filterModel->rowCount())
-            .arg(entryCount())
-    );
+        tr("%1 of %2 entries").arg(state_->filterModel->rowCount()).arg(entryCount()));
 }
 
 void CatalogLibraryWidget::requestSelectedPlacement() {

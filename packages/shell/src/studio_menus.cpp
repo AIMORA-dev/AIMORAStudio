@@ -106,7 +106,8 @@ void StudioMainWindow::createMenus() {
         QStringLiteral("file.export-dxf"), tr("Export DXF..."), QStringLiteral("File"));
     exchange->setEnabled(false);
     exchange->setStatusTip(
-        tr("Export independent lines in the current model view as editable DXF."));
+        tr("Export editable model-space lines, polylines, circles, arcs, ellipses and unstyled, "
+           "unbound single-line ASCII labels. Electrical networks are excluded."));
     menu(QStringView{u"file"})->addAction(exchange);
 
 #ifdef Q_OS_MACOS

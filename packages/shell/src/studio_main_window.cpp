@@ -7,6 +7,7 @@
 #include "aimora/studio/shell/drawing_appearance_dialog.hpp"
 #include "aimora/studio/shell/drawing_layer_dialog.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/equipment_browser.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 #include "sheet_dialogs.hpp"
 
@@ -540,19 +541,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
 }
 
 void StudioMainWindow::updateProjectBrowser(const QJsonArray& rows) {
-    const QSignalBlocker blocker{projectBrowser_};
-    projectBrowser_->clear();
-    for (const QJsonValue value : rows) {
-        const QJsonObject row = value.toObject();
-        const QString name = row.value(QStringLiteral("name")).toString();
-        const QString model = row.value(QStringLiteral("model")).toString();
-        if (name.isEmpty() || model.isEmpty()) {
-            continue;
-        }
-        auto* item = new QTreeWidgetItem{projectBrowser_, {name, model}};
-        item->setData(0, Qt::UserRole, row.value(QStringLiteral("owner_id")).toString());
-        item->setToolTip(0, row.value(QStringLiteral("owner_id")).toString());
-    }
+    populateEquipmentBrowser(*projectBrowser_, rows);
 }
 
 void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {

@@ -189,10 +189,11 @@ void exportDxf(QWidget* parent,
             const auto unsupported = result.value(QStringLiteral("unsupported"));
             const auto count = result.value(QStringLiteral("line_count")).toInt(-1);
             const auto curves = result.value(QStringLiteral("curve_count")).toInt(-1);
+            const auto labels = result.value(QStringLiteral("text_count")).toInt(-1);
             const auto paths = result.value(QStringLiteral("polyline_count")).toInt(-1);
             if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
                 result.value(QStringLiteral("view")).toString() != view || !unsupported.isArray() ||
-                count < 0 || paths < 0 || curves < 0) {
+                count < 0 || paths < 0 || curves < 0 || labels < 0) {
                 report(trSheet("The drawing or export response changed. Reopen Export DXF."));
                 return;
             }
@@ -201,14 +202,18 @@ void exportDxf(QWidget* parent,
                 for (const auto& item : skipped)
                     items->addItem(item.toString());
                 items->show();
-                report(trSheet("Unsupported items: %1. Use independent, unstyled lines, "
-                               "polylines, circles, arcs or ellipses on visible printable layers. "
-                               "No file was written.")
-                           .arg(skipped.size()));
+                report(
+                    trSheet(
+                        "Unsupported items: %1. Use independent, unstyled lines, "
+                        "polylines, curves or plain ASCII labels on visible printable layers. "
+                        "Labels need one line, up to 255 characters, without bindings, "
+                        "edge spaces, markup or CAD controls. Electrical items cannot be exported. "
+                        "No file was written.")
+                        .arg(skipped.size()));
                 return;
             }
-            if (count == 0 && paths == 0 && curves == 0) {
-                report(trSheet("Draw a line, polyline or curve in model space before exporting."));
+            if (count == 0 && paths == 0 && curves == 0 && labels == 0) {
+                report(trSheet("Draw geometry or a plain label in model space before exporting."));
                 return;
             }
             bytes = result.value(QStringLiteral("dxf")).toString().toUtf8();
@@ -216,12 +221,18 @@ void exportDxf(QWidget* parent,
                 report(trSheet("No DXF data was returned."));
                 return;
             }
-            report(trSheet("Editable lines: %1. Polylines: %2. Curves: %3. Units: millimetres. "
+            report(trSheet("Editable lines: %1. Polylines: %2. Curves: %3. Labels: %4. "
+                           "Units: millimetres. "
                            "Drawing Y is reversed for DXF. Layer names and AIMORA identities "
                            "are included.")
                        .arg(count)
                        .arg(paths)
-                       .arg(curves));
+                       .arg(curves)
+                       .arg(labels) +
+                   (labels > 0 ? trSheet(" Single-line ASCII TEXT uses a left baseline and nominal "
+                                         "10 pt height. The reader supplies the Standard font. "
+                                         "Glyphs and spacing may vary.")
+                               : QString{}));
             save->setEnabled(true);
         });
     QObject::connect(&client, &protocol::ServiceClient::disconnected, &dialog, &QDialog::reject);

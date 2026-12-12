@@ -6,6 +6,7 @@
 #include "aimora/studio/shell/compact_window_chrome.hpp"
 #include "aimora/studio/shell/drawing_appearance_dialog.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
+#include "aimora/studio/shell/equipment_browser.hpp"
 #include "aimora/studio/shell/interface_scale.hpp"
 #include "aimora/studio/shell/local_service_configuration.hpp"
 #include "aimora/studio/shell/portable_preferences.hpp"
@@ -605,6 +606,71 @@ class ShellTests final : public QObject {
         QCOMPARE(QApplication::clipboard()->text(), canonicalPath);
         QVERIFY(window.isWindowModified());
         QCOMPARE(workspace->sceneSurface()->scene(), scene);
+    }
+
+    void equipmentBrowserPreservesDesignatorsAndExposesModelIdentity() {
+        QTreeWidget tree;
+        tree.resize(256, 200);
+        const auto row = [](const QString& id, const QString& model, const QString& name = {}) {
+            return QJsonObject{{QStringLiteral("owner_id"), id},
+                               {QStringLiteral("model"), model},
+                               {QStringLiteral("name"), name.isEmpty() ? id : name}};
+        };
+        const QJsonArray rows{
+            row(QStringLiteral("device.source"), QStringLiteral("asset.step_voltage_source")),
+            row(QStringLiteral("device.series"), QStringLiteral("asset.series_rl_branch")),
+            row(QStringLiteral("device.capacitor"), QStringLiteral("asset.shunt_capacitor")),
+            row(QStringLiteral("device.cable"),
+                QStringLiteral("asset.cable"),
+                QStringLiteral("W1"))};
+        aimora::studio::shell::populateEquipmentBrowser(tree, rows);
+        tree.show();
+        QCoreApplication::processEvents();
+        const QStringList names{QStringLiteral("Step voltage source"),
+                                QStringLiteral("Series R–L branch"),
+                                QStringLiteral("Shunt capacitor"),
+                                QStringLiteral("W1")};
+        QCOMPARE(tree.topLevelItemCount(), 4);
+        QCOMPARE(tree.columnCount(), 1);
+        for (int i = 0; i < tree.topLevelItemCount(); ++i) {
+            auto* item = tree.topLevelItem(i);
+            QCOMPARE(item->text(0), names.at(i));
+            QVERIFY(tree.fontMetrics().horizontalAdvance(item->text(0)) <
+                    tree.visualItemRect(item).width());
+            const auto source = rows.at(i).toObject();
+            const auto id = source.value(QStringLiteral("owner_id")).toString();
+            QCOMPARE(item->data(0, Qt::UserRole).toString(), id);
+            QVERIFY(item->toolTip(0).contains(id));
+            QVERIFY(item->toolTip(0).contains(source.value(QStringLiteral("model")).toString()));
+        }
+        tree.setCurrentItem(tree.topLevelItem(1));
+        QSignalSpy changed{&tree, &QTreeWidget::currentItemChanged};
+        aimora::studio::shell::populateEquipmentBrowser(tree, {});
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(tree.topLevelItemCount(), 0);
+    }
+
+    void dxfHelpDescribesEditableModelSpace() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QSettings settings{directory.filePath(QStringLiteral("exchange.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        auto* action = window.commandAction(QStringView{u"file.export-dxf"});
+        QVERIFY(action != nullptr);
+        const auto tip = action->statusTip();
+        for (auto term : {u"model-space",
+                          u"lines",
+                          u"polylines",
+                          u"circles",
+                          u"arcs",
+                          u"ellipses",
+                          u"single-line ASCII labels",
+                          u"Electrical networks are excluded"}) {
+            QVERIFY(tip.contains(QStringView{term}));
+        }
     }
 
     void connectedPathIsThePrimaryDrawingAction() {

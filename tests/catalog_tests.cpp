@@ -2,10 +2,12 @@
 #include "aimora/studio/catalog/catalog_library.hpp"
 
 #include <QAbstractItemView>
+#include <QAccessible>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPushButton>
@@ -31,6 +33,7 @@ class CatalogTests final : public QObject {
     void parsesCompleteBundledCatalog();
     void searchesFiltersAndRequestsStableIds();
     void publishesStableDragPayload();
+    void explainsViewOnlySearchResults();
     void rejectsDuplicateEntries();
     void searchesByNameBeforeDescriptionAndTracksAvailability();
 };
@@ -126,6 +129,38 @@ void CatalogTests::searchesByNameBeforeDescriptionAndTracksAvailability() {
     widget.setPlacementContext({});
     QVERIFY(!check->isChecked());
     QVERIFY(!check->isEnabled());
+}
+
+void CatalogTests::explainsViewOnlySearchResults() {
+    CatalogLibraryWidget widget;
+    widget.setSearchQuery(QStringLiteral("Transformer"));
+    const auto matches = widget.visibleEntryIds();
+    QVERIFY(!matches.isEmpty());
+    const auto reason = QStringLiteral("Placement unavailable for this model.");
+    QJsonObject context;
+    for (const auto& id : matches) {
+        context.insert(
+            id,
+            QJsonObject{{QStringLiteral("available"), false}, {QStringLiteral("reason"), reason}});
+    }
+    widget.setPlacementContext(context);
+    widget.resize(280, 620);
+    widget.show();
+    QCoreApplication::processEvents();
+    auto* status = widget.findChild<QLabel*>(QStringLiteral("aimora.catalog.status"));
+    auto* entries = widget.findChild<QAbstractItemView*>(QStringLiteral("aimora.catalog.entries"));
+    QVERIFY(status && entries);
+    QVERIFY(status->geometry().bottom() < entries->geometry().top());
+    QVERIFY(widget.statusMessage().contains(reason));
+    auto* accessible = QAccessible::queryAccessibleInterface(status);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->text(QAccessible::Name), widget.statusMessage());
+    QVERIFY(widget.statusMessage().contains(QStringLiteral("Select a result")));
+    context.insert(matches.first(), QJsonObject{{QStringLiteral("available"), true}});
+    widget.setPlacementContext(context);
+    QVERIFY(!widget.statusMessage().contains(QStringLiteral("View only")));
+    widget.setSearchQuery(QStringLiteral("nonexistent match"));
+    QVERIFY(!widget.statusMessage().contains(reason));
 }
 
 void CatalogTests::rejectsDuplicateEntries() {
