@@ -94,6 +94,35 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void paperInkAndLineweights() {
+        using namespace aimora::studio::shell;
+        const QJsonObject line{
+            {QStringLiteral("item_id"), QStringLiteral("41")},
+            {QStringLiteral("owner_id"), QStringLiteral("wire.ink")},
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("stroke_color"), QStringLiteral("#483299")},
+            {QStringLiteral("stroke_width"), 0.3},
+            {QStringLiteral("plot_lineweight"), 0.7},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}, QJsonArray{10, 0}}}};
+        const QJsonObject payload{{QStringLiteral("items"), QJsonArray{line}},
+                                  {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
+        const QColor color{QStringLiteral("#483299")};
+        const int gray = qGray(color.rgb());
+        for (const auto ink : {PlotInk::Color, PlotInk::Grayscale, PlotInk::Monochrome}) {
+            for (const auto usePlot : {false, true}) {
+                const auto view = decodeDrawingScene(payload, Qt::black, usePlot, Qt::white, ink);
+                QVERIFY2(view.scene, qPrintable(view.error));
+                const auto& segment = view.scene->segments();
+                QCOMPARE(segment.styleIndices.size(), 1);
+                const auto& style = view.scene->styles()[segment.styleIndices.first()];
+                QCOMPARE(style.strokeWidth, usePlot ? 0.7 : 0.3);
+                const QColor expected = ink == PlotInk::Color        ? color
+                                        : ink == PlotInk::Monochrome ? QColor{Qt::black}
+                                                                     : QColor{gray, gray, gray};
+                QCOMPARE(style.stroke, expected);
+            }
+        }
+    }
     void vectorSheetPlot() {
         const auto page = [](const QString& text, int width = 420) {
             const QJsonObject artwork{

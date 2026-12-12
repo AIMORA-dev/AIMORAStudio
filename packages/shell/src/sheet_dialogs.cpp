@@ -13,6 +13,7 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,6 +25,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSlider>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -35,11 +37,40 @@ QString trSheet(const char* label) {
     return QCoreApplication::translate("DrawingSheet", label);
 }
 
+class StyleControls final : public QWidget {
+  public:
+    explicit StyleControls(QWidget* parent)
+        : QWidget{parent}, ink{new QComboBox{this}},
+          lineweights{new QCheckBox{trSheet("Use plot lineweights"), this}} {
+        auto* layout = new QHBoxLayout{this};
+        layout->setContentsMargins(0, 0, 0, 0);
+        ink->setAccessibleName(trSheet("Plot style"));
+        ink->addItem(trSheet("Color"), static_cast<int>(PlotInk::Color));
+        ink->addItem(trSheet("Grayscale"), static_cast<int>(PlotInk::Grayscale));
+        ink->addItem(trSheet("Monochrome"), static_cast<int>(PlotInk::Monochrome));
+        layout->addWidget(new QLabel{trSheet("Plot style"), this});
+        layout->addWidget(ink);
+        lineweights->setChecked(true);
+        layout->addWidget(lineweights);
+        layout->addStretch();
+    }
+    PlotStyle value() const {
+        return {static_cast<PlotInk>(ink->currentData().toInt()), lineweights->isChecked()};
+    }
+    QComboBox* ink;
+    QCheckBox* lineweights;
+};
+
 class PaperPreview final : public QWidget {
   public:
     explicit PaperPreview(std::shared_ptr<const canvas::RetainedScene> scene, QWidget* parent)
         : QWidget{parent}, scene_{std::move(scene)} {
         setAccessibleName(trSheet("Paper preview"));
+    }
+
+    void setScene(std::shared_ptr<const canvas::RetainedScene> scene) {
+        scene_ = std::move(scene);
+        update();
     }
 
   protected:
@@ -122,16 +153,20 @@ std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& pa
                        {QStringLiteral("notes"), rows}};
 }
 
-void exportSheetSet(QWidget* parent,
-                    protocol::ServiceClient& client,
-                    const QString& project,
-                    const QString& revision,
-                    const QJsonArray& sheets,
-                    const std::function<bool()>& current) {
+static void previewSheet(
+    QWidget*, const QJsonObject&, const QString&, const QString&, const std::function<bool()>&);
+void plotSheets(QWidget* parent,
+                protocol::ServiceClient& client,
+                const QString& project,
+                const QString& revision,
+                const QJsonArray& sheets,
+                const QString& previewView,
+                const std::function<bool()>& current) {
     if (sheets.isEmpty())
         return;
     QDialog dialog{parent};
-    const auto title = trSheet("Export Sheet Set");
+    const bool single = !previewView.isEmpty();
+    const auto title = single ? trSheet("Preparing Print Preview") : trSheet("Export Sheet Set");
     dialog.setWindowTitle(title);
     auto* form = new QFormLayout{&dialog};
     auto* first = new QComboBox{&dialog};
@@ -144,11 +179,25 @@ void exportSheetSet(QWidget* parent,
         last->addItem(label);
     }
     last->setCurrentIndex(last->count() - 1);
+    if (single) {
+        int selected = -1;
+        for (int i = 0; i < first->count(); ++i)
+            if (sheets.at(i).toObject().value(QStringLiteral("id")).toString() == previewView)
+                selected = i;
+        if (selected < 0) {
+            QMessageBox::warning(
+                parent, title, trSheet("The active paper view is missing from this document."));
+            return;
+        }
+        first->setCurrentIndex(selected);
+        last->setCurrentIndex(selected);
+    }
     form->addRow(trSheet("First sheet"), first);
     form->addRow(trSheet("Last sheet"), last);
-    auto* status = new QLabel{
-        trSheet("Use each sheet’s paper size and plot lineweights. Lettering uses DejaVu Sans."),
-        &dialog};
+    auto* style = new StyleControls{&dialog};
+    form->addRow(style);
+    auto* status =
+        new QLabel{trSheet("Use each sheet’s paper size. Lettering uses DejaVu Sans."), &dialog};
     status->setTextFormat(Qt::PlainText);
     form->addRow(status);
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
@@ -157,7 +206,7 @@ void exportSheetSet(QWidget* parent,
     QString request;
     QJsonArray rows;
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+    const auto submit = [&]() {
         if (!current()) {
             status->setText(trSheet("Reopen the sheet set after the project is ready."));
             return;
@@ -180,7 +229,8 @@ void exportSheetSet(QWidget* parent,
         last->setEnabled(false);
         buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
         status->setText(trSheet("Preparing sheets…"));
-    });
+    };
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, submit);
     QObject::connect(&client,
                      &Client::responseReceived,
                      &dialog,
@@ -210,18 +260,40 @@ void exportSheetSet(QWidget* parent,
                      });
     QObject::connect(&client, &Client::disconnected, &dialog, &QDialog::reject);
     QObject::connect(&client, &QObject::destroyed, &dialog, &QDialog::reject);
+    if (single) {
+        form->setRowVisible(first, false);
+        form->setRowVisible(last, false);
+        form->setRowVisible(style, false);
+        buttons->button(QDialogButtonBox::Ok)->hide();
+        QTimer::singleShot(0, &dialog, submit);
+    }
     if (dialog.exec() != QDialog::Accepted || !current())
         return;
+    if (single) {
+        const auto row = rows.first().toObject();
+        if (row.value(QStringLiteral("position")).toInteger() != first->currentIndex() + 1 ||
+            row.value(QStringLiteral("view")).toString() != previewView) {
+            QMessageBox::warning(parent, title, trSheet("The service returned a different sheet."));
+            return;
+        }
+        previewSheet(
+            parent, row.value(QStringLiteral("scene")).toObject(), revision, previewView, current);
+        return;
+    }
     QList<std::shared_ptr<const canvas::RetainedScene>> retained;
     QList<PlotPage> pages;
+    const auto settings = style->value();
     QStringList overlaps;
     qsizetype remaining = canvas::SceneLimits{}.maximumBytes;
     for (const auto& value : rows) {
         const auto row = value.toObject();
         const auto index = first->currentIndex() + pages.size();
         const auto view = sheets.at(index).toObject().value(QStringLiteral("id")).toString();
-        auto decoded = decodeDrawingScene(
-            row.value(QStringLiteral("scene")).toObject(), Qt::black, true, Qt::white);
+        auto decoded = decodeDrawingScene(row.value(QStringLiteral("scene")).toObject(),
+                                          Qt::black,
+                                          settings.lineweights,
+                                          Qt::white,
+                                          settings.ink);
         if (row.value(QStringLiteral("position")).toInteger() != index + 1 ||
             row.value(QStringLiteral("view")).toString() != view || !decoded.scene ||
             !decoded.scene->page() || !decoded.unsupportedOwnerIds.isEmpty() ||
@@ -255,19 +327,14 @@ void exportSheetSet(QWidget* parent,
             QMessageBox::Ok | QMessageBox::Cancel,
             QMessageBox::Cancel) != QMessageBox::Ok)
         return;
-    savePdf(parent, plotSheetSetPdf(pages, revision), current);
+    savePdf(parent, plotSheetSetPdf(pages, revision, settings), current);
 }
-void previewSheet(QWidget* parent,
-                  const QJsonObject& payload,
-                  const QString& revision,
-                  const QString& view,
-                  const std::function<bool()>& current) {
+static void previewSheet(QWidget* parent,
+                         const QJsonObject& payload,
+                         const QString& revision,
+                         const QString& view,
+                         const std::function<bool()>& current) {
     const auto title = trSheet("Print Preview");
-    if (!payload.contains(QStringLiteral("paper"))) {
-        QMessageBox::information(
-            parent, title, trSheet("Choose a paper sheet in View → Drawing Views first."));
-        return;
-    }
     auto decoded = decodeDrawingScene(payload, Qt::black, true, Qt::white);
     if (!decoded.scene || !decoded.scene->page()) {
         QMessageBox::warning(parent, title, decoded.error);
@@ -281,20 +348,12 @@ void previewSheet(QWidget* parent,
     auto* heading = new QLabel{
         trSheet("Current sheet   %1 × %2 mm").arg(bounds.width()).arg(bounds.height()), &dialog};
     layout->addWidget(heading);
-    QStringList warnings;
-    if (!decoded.unsupportedOwnerIds.isEmpty())
-        warnings.append(trSheet("Some objects have no supported display."));
-    if (decoded.possibleTitleOverlap)
-        warnings.append(trSheet("Drawing geometry may overlap the title block."));
-    if (!decoded.indexWarning.isEmpty())
-        warnings.append(decoded.indexWarning);
-    if (!warnings.isEmpty()) {
-        auto* warning = new QLabel{&dialog};
-        warning->setTextFormat(Qt::PlainText);
-        warning->setText(warnings.join(QStringLiteral(" ")));
-        warning->setWordWrap(true);
-        layout->addWidget(warning);
-    }
+    auto* style = new StyleControls{&dialog};
+    layout->addWidget(style);
+    auto* warning = new QLabel{&dialog};
+    warning->setTextFormat(Qt::PlainText);
+    warning->setWordWrap(true);
+    layout->addWidget(warning);
     auto* scroll = new QScrollArea{&dialog};
     auto* page = new PaperPreview{decoded.scene, scroll};
     scroll->setWidget(page);
@@ -315,92 +374,112 @@ void previewSheet(QWidget* parent,
     });
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Close, &dialog};
     auto* print = buttons->addButton(trSheet("Print..."), QDialogButtonBox::ActionRole);
-    print->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
-    QObject::connect(
-        print, &QPushButton::clicked, &dialog, [&dialog, scene = decoded.scene, current]() {
-            const auto label = trSheet("Print");
-            if (QPrinterInfo::availablePrinterNames().isEmpty()) {
-                QMessageBox::information(
-                    &dialog,
-                    label,
-                    trSheet("No printers are configured. Use Export PDF or add a system printer."));
-                return;
-            }
-            QPrinter device{QPrinter::HighResolution};
-            device.setDocName(trSheet("AIMORA drawing"));
-            const auto sheet = scene->page()->bounds.size();
-            const auto portrait = sheet.width() > sheet.height() ? sheet.transposed() : sheet;
-            device.setPageSize(QPageSize{portrait, QPageSize::Millimeter});
-            device.setPageOrientation(sheet.width() > sheet.height() ? QPageLayout::Landscape
-                                                                     : QPageLayout::Portrait);
-            QPrintDialog native{&device, &dialog};
-            native.setOptions(QAbstractPrintDialog::PrintShowPageSize |
-                              QAbstractPrintDialog::PrintCollateCopies);
-            if (native.exec() != QDialog::Accepted)
-                return;
-            if (device.outputFormat() != QPrinter::NativeFormat ||
-                !device.outputFileName().isEmpty()) {
-                QMessageBox::warning(&dialog, label, trSheet("Use Export PDF for file output."));
-                return;
-            }
-            device.setFullPage(false);
-            QDialog options{&dialog};
-            options.setWindowTitle(trSheet("Confirm print scale"));
-            auto* form = new QFormLayout{&options};
-            auto* mode = new QComboBox{&options};
-            mode->addItem(trSheet("Actual size (1:1)"), static_cast<int>(PrintSizing::Actual));
-            mode->addItem(trSheet("Fit to printable area"), static_cast<int>(PrintSizing::Fit));
-            mode->addItem(trSheet("Tile at 1:1 across pages"), static_cast<int>(PrintSizing::Tile));
-            form->addRow(trSheet("Scale"), mode);
-            const auto area = device.pageLayout().paintRect(QPageLayout::Millimeter).size();
-            form->addRow(new QLabel{
-                trSheet("Printable area %1 × %2 mm").arg(area.width()).arg(area.height()),
-                &options});
-            auto* details = new QLabel{&options};
-            form->addRow(details);
-            auto* confirm =
-                new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &options};
-            confirm->button(QDialogButtonBox::Ok)->setText(label);
-            form->addRow(confirm);
-            auto sizing = [mode]() {
-                return static_cast<PrintSizing>(mode->currentData().toInt());
-            };
-            const auto update = [&]() {
-                const auto plan = planPrint(sheet, area, sizing());
-                confirm->button(QDialogButtonBox::Ok)->setEnabled(plan.error.isEmpty());
-                details->setText(plan.error.isEmpty()
-                                     ? trSheet("%1% · %2 across × %3 down · %4 copies")
-                                           .arg(100 * plan.scale, 0, 'f', 2)
-                                           .arg(plan.columns)
-                                           .arg(plan.rows)
-                                           .arg(device.copyCount())
-                                     : plan.error);
-            };
-            QObject::connect(mode, &QComboBox::currentIndexChanged, &options, update);
-            update();
-            QObject::connect(confirm, &QDialogButtonBox::accepted, &options, &QDialog::accept);
-            QObject::connect(confirm, &QDialogButtonBox::rejected, &options, &QDialog::reject);
-            if (options.exec() != QDialog::Accepted)
-                return;
-            if (!current()) {
-                QMessageBox::warning(
-                    &dialog, label, trSheet("Reopen Print Preview for the current drawing."));
-                return;
-            }
-            const auto error = printSheet(device, *scene, sizing());
-            if (!error.isEmpty())
-                QMessageBox::warning(&dialog, label, error);
-        });
+    QObject::connect(print, &QPushButton::clicked, &dialog, [&dialog, &decoded, current]() {
+        const auto scene = decoded.scene;
+        const auto label = trSheet("Print");
+        if (QPrinterInfo::availablePrinterNames().isEmpty()) {
+            QMessageBox::information(
+                &dialog,
+                label,
+                trSheet("No printers are configured. Use Export PDF or add a system printer."));
+            return;
+        }
+        QPrinter device{QPrinter::HighResolution};
+        device.setDocName(trSheet("AIMORA drawing"));
+        const auto sheet = scene->page()->bounds.size();
+        const auto portrait = sheet.width() > sheet.height() ? sheet.transposed() : sheet;
+        device.setPageSize(QPageSize{portrait, QPageSize::Millimeter});
+        device.setPageOrientation(sheet.width() > sheet.height() ? QPageLayout::Landscape
+                                                                 : QPageLayout::Portrait);
+        QPrintDialog native{&device, &dialog};
+        native.setOptions(QAbstractPrintDialog::PrintShowPageSize |
+                          QAbstractPrintDialog::PrintCollateCopies);
+        if (native.exec() != QDialog::Accepted)
+            return;
+        if (device.outputFormat() != QPrinter::NativeFormat || !device.outputFileName().isEmpty()) {
+            QMessageBox::warning(&dialog, label, trSheet("Use Export PDF for file output."));
+            return;
+        }
+        device.setFullPage(false);
+        QDialog options{&dialog};
+        options.setWindowTitle(trSheet("Confirm print scale"));
+        auto* form = new QFormLayout{&options};
+        auto* mode = new QComboBox{&options};
+        mode->addItem(trSheet("Actual size (1:1)"), static_cast<int>(PrintSizing::Actual));
+        mode->addItem(trSheet("Fit to printable area"), static_cast<int>(PrintSizing::Fit));
+        mode->addItem(trSheet("Tile at 1:1 across pages"), static_cast<int>(PrintSizing::Tile));
+        form->addRow(trSheet("Scale"), mode);
+        const auto area = device.pageLayout().paintRect(QPageLayout::Millimeter).size();
+        form->addRow(new QLabel{
+            trSheet("Printable area %1 × %2 mm").arg(area.width()).arg(area.height()), &options});
+        auto* details = new QLabel{&options};
+        form->addRow(details);
+        auto* confirm =
+            new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &options};
+        confirm->button(QDialogButtonBox::Ok)->setText(label);
+        form->addRow(confirm);
+        auto sizing = [mode]() { return static_cast<PrintSizing>(mode->currentData().toInt()); };
+        const auto update = [&]() {
+            const auto plan = planPrint(sheet, area, sizing());
+            confirm->button(QDialogButtonBox::Ok)->setEnabled(plan.error.isEmpty());
+            details->setText(plan.error.isEmpty() ? trSheet("%1% · %2 across × %3 down · %4 copies")
+                                                        .arg(100 * plan.scale, 0, 'f', 2)
+                                                        .arg(plan.columns)
+                                                        .arg(plan.rows)
+                                                        .arg(device.copyCount())
+                                                  : plan.error);
+        };
+        QObject::connect(mode, &QComboBox::currentIndexChanged, &options, update);
+        update();
+        QObject::connect(confirm, &QDialogButtonBox::accepted, &options, &QDialog::accept);
+        QObject::connect(confirm, &QDialogButtonBox::rejected, &options, &QDialog::reject);
+        if (options.exec() != QDialog::Accepted)
+            return;
+        if (!current()) {
+            QMessageBox::warning(
+                &dialog, label, trSheet("Reopen Print Preview for the current drawing."));
+            return;
+        }
+        const auto error = printSheet(device, *scene, sizing());
+        if (!error.isEmpty())
+            QMessageBox::warning(&dialog, label, error);
+    });
     auto* pdf = buttons->addButton(trSheet("Export PDF..."), QDialogButtonBox::ActionRole);
-    pdf->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
     layout->addWidget(
         new QLabel{trSheet("Preview and PDF use DejaVu Sans for all lettering."), &dialog});
-    QObject::connect(pdf,
-                     &QPushButton::clicked,
-                     &dialog,
-                     [&dialog, scene = decoded.scene, revision, view, current]() {
-                         savePdf(&dialog, plotSheetPdf(*scene, revision, view), current);
-                     });
+    QObject::connect(
+        pdf, &QPushButton::clicked, &dialog, [&dialog, &decoded, revision, view, current, style]() {
+            savePdf(&dialog, plotSheetPdf(*decoded.scene, revision, view, style->value()), current);
+        });
+    const auto showScene = [&](DrawingSceneDecodeResult next) {
+        QStringList issues;
+        if (!next.scene || !next.scene->page())
+            issues.append(next.error);
+        if (!next.unsupportedOwnerIds.isEmpty())
+            issues.append(trSheet("Some objects have no supported display."));
+        if (next.possibleTitleOverlap)
+            issues.append(trSheet("Drawing geometry may overlap the title block."));
+        if (!next.indexWarning.isEmpty())
+            issues.append(next.indexWarning);
+        warning->setText(issues.join(QStringLiteral(" ")));
+        warning->setVisible(!issues.isEmpty());
+        const bool allowed = next.scene && next.scene->page() &&
+                             next.unsupportedOwnerIds.isEmpty() && next.indexWarning.isEmpty();
+        print->setEnabled(allowed);
+        pdf->setEnabled(allowed);
+        if (next.scene && next.scene->page()) {
+            decoded = std::move(next);
+            page->setScene(decoded.scene);
+        }
+    };
+    showScene(std::move(decoded));
+    const auto refresh = [&]() {
+        const auto settings = style->value();
+        showScene(
+            decodeDrawingScene(payload, Qt::black, settings.lineweights, Qt::white, settings.ink));
+    };
+    QObject::connect(style->ink, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(style->lineweights, &QCheckBox::toggled, &dialog, refresh);
     layout->addWidget(buttons);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.exec();

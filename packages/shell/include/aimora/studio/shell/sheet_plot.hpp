@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
+#include "aimora/studio/shell/drawing_scene_transport.hpp"
 
 #include <functional>
 class QPrinter;
@@ -22,11 +23,18 @@ struct SheetPdf final {
     QByteArray bytes;
     QString error;
 };
+struct PlotStyle final {
+    PlotInk ink{PlotInk::Color};
+    bool lineweights{true};
+};
 struct PlotPage final {
     std::reference_wrapper<const canvas::RetainedScene> scene;
     QString view;
 };
-[[nodiscard]] SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision);
 [[nodiscard]] SheetPdf
-plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const QString& view);
+plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision, PlotStyle style = {});
+[[nodiscard]] SheetPdf plotSheetPdf(const canvas::RetainedScene& scene,
+                                    const QString& revision,
+                                    const QString& view,
+                                    PlotStyle style = {});
 } // namespace aimora::studio::shell

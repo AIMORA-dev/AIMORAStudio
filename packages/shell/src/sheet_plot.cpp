@@ -327,11 +327,13 @@ QString printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSi
     return {};
 }
 
-SheetPdf
-plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const QString& view) {
-    return plotSheetSetPdf({{std::cref(scene), view}}, revision);
+SheetPdf plotSheetPdf(const canvas::RetainedScene& scene,
+                      const QString& revision,
+                      const QString& view,
+                      PlotStyle style) {
+    return plotSheetSetPdf({{std::cref(scene), view}}, revision, style);
 }
-SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision) {
+SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision, PlotStyle style) {
     if (pages.isEmpty())
         return {{}, message("Choose at least one paper sheet.")};
     QList<QSizeF> sizes;
@@ -370,11 +372,17 @@ SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision) 
     {
         QPdfWriter writer{&buffer};
         writer.setDocumentId(QUuid{QStringLiteral("8bbff543-822a-4a80-8117-d8bb93de577a")});
-        QJsonObject manifest{{QStringLiteral("revision"), revision},
-                             {QStringLiteral("paper_scale"), 1},
-                             {QStringLiteral("font"), family},
-                             {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
-                             {QStringLiteral("lineweights"), QStringLiteral("plot")}};
+        QJsonObject manifest{
+            {QStringLiteral("revision"), revision},
+            {QStringLiteral("paper_scale"), 1},
+            {QStringLiteral("font"), family},
+            {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
+            {QStringLiteral("ink"),
+             style.ink == PlotInk::Monochrome  ? QStringLiteral("monochrome")
+             : style.ink == PlotInk::Grayscale ? QStringLiteral("grayscale")
+                                               : QStringLiteral("color")},
+            {QStringLiteral("lineweights"),
+             style.lineweights ? QStringLiteral("plot") : QStringLiteral("drawing")}};
         if (rows.size() == 1) {
             const auto row = rows.first().toObject();
             for (auto it = row.begin(); it != row.end(); ++it)

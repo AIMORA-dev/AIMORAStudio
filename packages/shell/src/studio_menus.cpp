@@ -906,47 +906,45 @@ void StudioMainWindow::createMenus() {
             [this]() { showTransientStudy(lastTransientResult_); });
     auto* preview = registerAction(
         QStringLiteral("output.preview"), tr("Print Preview..."), QStringLiteral("Output"));
-    connect(preview, &QAction::triggered, this, [this]() {
-        const auto revision = semanticRevision_;
-        const auto view = semanticDrawingViewId_;
-        const auto snapshot = activeDrawingScenePayload_;
-        previewSheet(this,
-                     snapshot,
-                     revision,
-                     view,
-                     [this, revision, view, snapshot, project = semanticProjectId_]() {
-                         return projectClient_ && projectClient_->isReady() &&
-                                pendingProjectOpen_.isEmpty() &&
-                                pendingSemanticRequests_.isEmpty() && !revision.isEmpty() &&
-                                !view.isEmpty() && semanticRevision_ == revision &&
-                                semanticDrawingViewId_ == view && semanticProjectId_ == project &&
-                                snapshot == activeDrawingScenePayload_;
-                     });
-    });
     menu(QStringView{u"output"})->addAction(preview);
     auto* sheets = registerAction(QStringLiteral("output.sheets"),
                                   tr("Export Sheet Set as PDF..."),
                                   QStringLiteral("Output"));
     sheets->setEnabled(false);
     menu(QStringView{u"output"})->addAction(sheets);
-    connect(sheets, &QAction::triggered, this, [this, sheets]() {
+    const auto plot = [this, sheets](bool single) {
         const auto revision = semanticRevision_;
         const auto project = semanticProjectId_;
-        const auto current = [this, revision, project]() {
+        const auto view = semanticDrawingViewId_;
+        if (single && !activeDrawingScenePayload_.contains(QStringLiteral("paper"))) {
+            QMessageBox::information(this,
+                                     tr("Print Preview"),
+                                     tr("Choose a paper sheet in View → Drawing Views first."));
+            return;
+        }
+        const auto current = [this, revision, project, view]() {
             return projectClient_ && projectClient_->isReady() && pendingProjectOpen_.isEmpty() &&
-                   pendingSemanticRequests_.isEmpty() && semanticRevision_ == revision &&
+                   pendingSemanticRequests_.isEmpty() && !revision.isEmpty() && !view.isEmpty() &&
+                   semanticRevision_ == revision && semanticDrawingViewId_ == view &&
                    semanticProjectId_ == project;
         };
         if (!current()) {
             QMessageBox::warning(
                 this,
-                tr("Export Sheet Set"),
+                tr("Drawing Output"),
                 tr("Wait for the project service to finish the current operation."));
             return;
         }
-        exportSheetSet(
-            this, *projectClient_, project, revision, sheets->data().toJsonArray(), current);
-    });
+        plotSheets(this,
+                   *projectClient_,
+                   project,
+                   revision,
+                   sheets->data().toJsonArray(),
+                   single ? view : QString{},
+                   current);
+    };
+    connect(preview, &QAction::triggered, this, [plot]() { plot(true); });
+    connect(sheets, &QAction::triggered, this, [plot]() { plot(false); });
     QAction* aliasesAction = registerAction(
         QStringLiteral("tools.command-aliases"), tr("Command Aliases..."), QStringLiteral("Tools"));
     connect(aliasesAction, &QAction::triggered, this, &StudioMainWindow::showCommandAliases);

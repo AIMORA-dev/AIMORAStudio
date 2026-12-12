@@ -11,6 +11,7 @@
 
 namespace aimora::studio::shell {
 
+enum class PlotInk { Color, Grayscale, Monochrome };
 struct DrawingSceneDecodeResult final {
     std::shared_ptr<const canvas::RetainedScene> scene;
     QHash<quint64, QString> ownerIds;
@@ -27,6 +28,7 @@ struct DrawingSceneDecodeResult final {
 [[nodiscard]] DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                                           const QColor& foreground,
                                                           bool plotLineweightPreview = false,
-                                                          const QColor& background = {});
+                                                          const QColor& background = {},
+                                                          PlotInk ink = PlotInk::Color);
 
 } // namespace aimora::studio::shell

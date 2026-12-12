@@ -11,16 +11,12 @@ namespace aimora::studio::protocol {
 class ServiceClient;
 }
 namespace aimora::studio::shell {
-void exportSheetSet(QWidget* parent,
-                    protocol::ServiceClient& client,
-                    const QString& project,
-                    const QString& revision,
-                    const QJsonArray& sheets,
-                    const std::function<bool()>& current);
+void plotSheets(QWidget* parent,
+                protocol::ServiceClient& client,
+                const QString& project,
+                const QString& revision,
+                const QJsonArray& sheets,
+                const QString& previewView,
+                const std::function<bool()>& current);
 [[nodiscard]] std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& paper);
-void previewSheet(QWidget* parent,
-                  const QJsonObject& payload,
-                  const QString& revision,
-                  const QString& view,
-                  const std::function<bool()>& current);
 } // namespace aimora::studio::shell

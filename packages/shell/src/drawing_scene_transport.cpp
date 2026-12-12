@@ -19,7 +19,8 @@ namespace aimora::studio::shell {
 DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                             const QColor& foreground,
                                             const bool plotLineweightPreview,
-                                            const QColor& background) {
+                                            const QColor& background,
+                                            PlotInk ink) {
     const auto fail = [](const QString& error) {
         DrawingSceneDecodeResult result;
         result.error = error;
@@ -744,7 +745,7 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 return fail(QStringLiteral("Paper display item limit exceeded."));
             }
             const auto nested =
-                decodeDrawingScene(model, foreground, plotLineweightPreview, surface);
+                decodeDrawingScene(model, foreground, plotLineweightPreview, surface, ink);
             if (!nested.scene) {
                 return fail(nested.error);
             }
@@ -773,7 +774,7 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 return fail(QStringLiteral("Invalid symbol legend."));
             }
             const auto nested =
-                decodeDrawingScene(payloadKey, foreground, plotLineweightPreview, surface);
+                decodeDrawingScene(payloadKey, foreground, plotLineweightPreview, surface, ink);
             if (!nested.scene || !nested.electricalPorts.isEmpty() ||
                 !nested.unsupportedOwnerIds.isEmpty() ||
                 count + nested.scene->symbolInstances().size() > 4096 ||
@@ -785,6 +786,12 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             page.viewports.append(canvas::ModelViewport{indexBounds, QTransform{}, legend});
         }
         document.page = std::move(page);
+    }
+    if (ink != PlotInk::Color) {
+        for (auto& appearance : document.styles) {
+            const auto gray = ink == PlotInk::Monochrome ? 0 : qGray(appearance.stroke.rgb());
+            appearance.stroke = QColor{gray, gray, gray, appearance.stroke.alpha()};
+        }
     }
     const auto compiled = canvas::RetainedSceneCompiler{}.compile(document);
     if (!compiled.succeeded()) {
