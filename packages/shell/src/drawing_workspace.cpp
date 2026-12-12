@@ -1845,10 +1845,10 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
             if (!hits.isEmpty() && !selection_.contains(hits.front())) {
                 selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
-                if (inspectionSelectionHandler_) {
-                    inspectionSelectionHandler_(selection_.selectedIds(), false);
-                }
             }
+            // Opening a dock here can refit the scene before grip hit testing.
+            // Inspect clicks on release, once we know this was not a drag.
+            inspectionPressPending_ = !hits.isEmpty();
         }
         if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
             selection_.size() > 0 && canonicalEditHandler_) {

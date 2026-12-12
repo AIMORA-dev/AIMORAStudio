@@ -45,6 +45,36 @@ class InteractionTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void firstGripDragKeepsTheViewportUntilRelease() {
+        aimora::studio::shell::DrawingWorkspace workspace;
+        workspace.resize(800, 600);
+        workspace.setScene(makeScene());
+        workspace.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&workspace));
+        auto* surface = workspace.interactionSurface();
+        QVector<aimora::studio::commands::CanonicalEditRequest> edits;
+        workspace.setCanonicalEditHandler([&](const auto& request) {
+            edits.append(request);
+            return true;
+        });
+        int inspections = 0;
+        workspace.setInspectionSelectionHandler([&](const auto&, bool) {
+            ++inspections;
+            workspace.resize(500, 600);
+        });
+        const auto start = workspace.precisionViewport()
+                               .pixelPoint(QPointF{-40, 0}, surface->size())
+                               .toPoint();
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(inspections, 0);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, start + QPoint{0, 30});
+        QCOMPARE(edits.size(), 1);
+        QVERIFY(edits.first().attributes.contains(QStringLiteral("endpoint_index")));
+        QCOMPARE(inspections, 0);
+        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(inspections, 1);
+    }
+
     void wirePinPreviewAgreesWithCommitAcrossZoom() {
         using namespace aimora::studio::commands;
         for (const auto& factor :
