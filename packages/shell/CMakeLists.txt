@@ -37,6 +37,7 @@ target_link_libraries(
         AIMORA::StudioThemes
         Qt6::Core
         Qt6::Gui
+        Qt6::PrintSupport
         Qt6::Widgets
 )
 

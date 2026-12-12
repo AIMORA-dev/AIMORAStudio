@@ -31,6 +31,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPair>
+#include <QPrinter>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -146,6 +147,28 @@ class ShellTests final : public QObject {
         QVERIFY(book.bytes.contains("/MediaBox [0 0 1190.551181 841.889764]"));
         QVERIFY(!plotSheetSetPdf({pages.first(), pages.first()}, revision).error.isEmpty());
         QCOMPARE(book.bytes, plotSheetSetPdf(pages, revision).bytes);
+        const QSizeF a3{420, 297};
+        const QSizeF a4{210, 297};
+        QVERIFY(!planPrint(a3, a4, PrintSizing::Actual).error.isEmpty());
+        QCOMPARE(planPrint(a3, a4, PrintSizing::Fit).scale, 0.5);
+        QCOMPARE(planPrint(a3, a4, PrintSizing::Tile).columns, 2);
+        QCOMPARE(planPrint(a3, a4, PrintSizing::Tile).rows, 1);
+        QVERIFY(!planPrint(a3, {1, 1}, PrintSizing::Tile).error.isEmpty());
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QPrinter printer{QPrinter::HighResolution};
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        const auto target = directory.filePath(QStringLiteral("local-device.pdf"));
+        printer.setOutputFileName(target);
+        QVERIFY(printer.setPageSize(QPageSize{QPageSize::A4}));
+        QVERIFY(printer.setPageMargins(QMarginsF{}, QPageLayout::Millimeter));
+        QVERIFY(!printSheet(printer, *drawing.scene, PrintSizing::Actual).isEmpty());
+        QVERIFY(!QFile::exists(target));
+        const auto printed = printSheet(printer, *drawing.scene, PrintSizing::Tile);
+        QVERIFY2(printed.isEmpty(), qPrintable(printed));
+        QFile local{target};
+        QVERIFY(local.open(QIODevice::ReadOnly));
+        QCOMPARE(local.readAll().count("/Type /Page\n"), 2);
         const auto missing = page(QStringLiteral("\uFFFF"));
         QVERIFY(missing.scene);
         QVERIFY(!plotSheetPdf(*missing.scene, revision, view).error.isEmpty());

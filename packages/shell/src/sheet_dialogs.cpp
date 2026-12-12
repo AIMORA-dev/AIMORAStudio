@@ -17,6 +17,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPrintDialog>
+#include <QPrinter>
+#include <QPrinterInfo>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
@@ -311,6 +314,83 @@ void previewSheet(QWidget* parent,
                                             : (bounds.size() * (scale * percent / 100.0)).toSize());
     });
     auto* buttons = new QDialogButtonBox{QDialogButtonBox::Close, &dialog};
+    auto* print = buttons->addButton(trSheet("Print..."), QDialogButtonBox::ActionRole);
+    print->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
+    QObject::connect(
+        print, &QPushButton::clicked, &dialog, [&dialog, scene = decoded.scene, current]() {
+            const auto label = trSheet("Print");
+            if (QPrinterInfo::availablePrinterNames().isEmpty()) {
+                QMessageBox::information(
+                    &dialog,
+                    label,
+                    trSheet("No printers are configured. Use Export PDF or add a system printer."));
+                return;
+            }
+            QPrinter device{QPrinter::HighResolution};
+            device.setDocName(trSheet("AIMORA drawing"));
+            const auto sheet = scene->page()->bounds.size();
+            const auto portrait = sheet.width() > sheet.height() ? sheet.transposed() : sheet;
+            device.setPageSize(QPageSize{portrait, QPageSize::Millimeter});
+            device.setPageOrientation(sheet.width() > sheet.height() ? QPageLayout::Landscape
+                                                                     : QPageLayout::Portrait);
+            QPrintDialog native{&device, &dialog};
+            native.setOptions(QAbstractPrintDialog::PrintShowPageSize |
+                              QAbstractPrintDialog::PrintCollateCopies);
+            if (native.exec() != QDialog::Accepted)
+                return;
+            if (device.outputFormat() != QPrinter::NativeFormat ||
+                !device.outputFileName().isEmpty()) {
+                QMessageBox::warning(&dialog, label, trSheet("Use Export PDF for file output."));
+                return;
+            }
+            device.setFullPage(false);
+            QDialog options{&dialog};
+            options.setWindowTitle(trSheet("Confirm print scale"));
+            auto* form = new QFormLayout{&options};
+            auto* mode = new QComboBox{&options};
+            mode->addItem(trSheet("Actual size (1:1)"), static_cast<int>(PrintSizing::Actual));
+            mode->addItem(trSheet("Fit to printable area"), static_cast<int>(PrintSizing::Fit));
+            mode->addItem(trSheet("Tile at 1:1 across pages"), static_cast<int>(PrintSizing::Tile));
+            form->addRow(trSheet("Scale"), mode);
+            const auto area = device.pageLayout().paintRect(QPageLayout::Millimeter).size();
+            form->addRow(new QLabel{
+                trSheet("Printable area %1 × %2 mm").arg(area.width()).arg(area.height()),
+                &options});
+            auto* details = new QLabel{&options};
+            form->addRow(details);
+            auto* confirm =
+                new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &options};
+            confirm->button(QDialogButtonBox::Ok)->setText(label);
+            form->addRow(confirm);
+            auto sizing = [mode]() {
+                return static_cast<PrintSizing>(mode->currentData().toInt());
+            };
+            const auto update = [&]() {
+                const auto plan = planPrint(sheet, area, sizing());
+                confirm->button(QDialogButtonBox::Ok)->setEnabled(plan.error.isEmpty());
+                details->setText(plan.error.isEmpty()
+                                     ? trSheet("%1% · %2 across × %3 down · %4 copies")
+                                           .arg(100 * plan.scale, 0, 'f', 2)
+                                           .arg(plan.columns)
+                                           .arg(plan.rows)
+                                           .arg(device.copyCount())
+                                     : plan.error);
+            };
+            QObject::connect(mode, &QComboBox::currentIndexChanged, &options, update);
+            update();
+            QObject::connect(confirm, &QDialogButtonBox::accepted, &options, &QDialog::accept);
+            QObject::connect(confirm, &QDialogButtonBox::rejected, &options, &QDialog::reject);
+            if (options.exec() != QDialog::Accepted)
+                return;
+            if (!current()) {
+                QMessageBox::warning(
+                    &dialog, label, trSheet("Reopen Print Preview for the current drawing."));
+                return;
+            }
+            const auto error = printSheet(device, *scene, sizing());
+            if (!error.isEmpty())
+                QMessageBox::warning(&dialog, label, error);
+        });
     auto* pdf = buttons->addButton(trSheet("Export PDF..."), QDialogButtonBox::ActionRole);
     pdf->setEnabled(decoded.unsupportedOwnerIds.isEmpty() && decoded.indexWarning.isEmpty());
     layout->addWidget(

@@ -3,7 +3,20 @@
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
 
 #include <functional>
+class QPrinter;
 namespace aimora::studio::shell {
+enum class PrintSizing { Actual, Fit, Tile };
+struct PrintPlan final {
+    QSizeF sheetMm;
+    QSizeF printableMm;
+    qreal scale{1.0};
+    int columns{1};
+    int rows{1};
+    QString error;
+};
+[[nodiscard]] PrintPlan planPrint(QSizeF sheetMm, QSizeF printableMm, PrintSizing sizing);
+[[nodiscard]] QString
+printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSizing sizing);
 void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF area);
 struct SheetPdf final {
     QByteArray bytes;

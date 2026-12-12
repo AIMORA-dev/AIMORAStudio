@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPdfWriter>
+#include <QPrinter>
 #include <QRawFont>
 #include <QUuid>
 #include <cmath>
@@ -244,6 +245,88 @@ void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF ar
         painter, scene, {bounds.center(), factor}, area, palette));
     painter.restore();
 }
+PrintPlan planPrint(QSizeF sheetMm, QSizeF printableMm, PrintSizing sizing) {
+    PrintPlan plan;
+    plan.sheetMm = sheetMm;
+    plan.printableMm = printableMm;
+    const auto valid = [](QSizeF mm) {
+        return mm.width() > 0 && mm.height() > 0 && std::isfinite(mm.width()) &&
+               std::isfinite(mm.height());
+    };
+    if (!valid(sheetMm) || !valid(printableMm)) {
+        plan.error = message("No printable area is available.");
+        return plan;
+    }
+    const auto across = sheetMm.width() / printableMm.width();
+    const auto down = sheetMm.height() / printableMm.height();
+    const auto factor = std::max(across, down);
+    if (!std::isfinite(factor) || factor <= 0 || !std::isfinite(1 / factor)) {
+        plan.error = message("Invalid print scale.");
+        return plan;
+    }
+    if (sizing == PrintSizing::Fit)
+        plan.scale = 1 / factor;
+    else if (sizing == PrintSizing::Actual && factor > 1.0) {
+        plan.error =
+            message("The sheet would be clipped at 1:1. Select larger paper, fit or tile.");
+        return plan;
+    } else if (sizing == PrintSizing::Tile) {
+        if (std::ceil(across) * std::ceil(down) > 256) {
+            plan.error = message("More than 256 tiles. Choose larger paper.");
+            return plan;
+        }
+        plan.columns = std::max(1, qCeil(across));
+        plan.rows = std::max(1, qCeil(down));
+    }
+    return plan;
+}
+
+QString printSheet(QPrinter& device, const canvas::RetainedScene& scene, PrintSizing sizing) {
+    if (!device.isValid() || !scene.isValid() || !scene.page() || device.fullPage())
+        return message("Choose a valid printer, printable area and paper sheet.");
+    if (!printable(scene))
+        return message("DejaVu Sans is missing or cannot print every character on this sheet.");
+    const auto plan = planPrint(scene.page()->bounds.size(),
+                                device.pageLayout().paintRect(QPageLayout::Millimeter).size(),
+                                sizing);
+    if (!plan.error.isEmpty())
+        return plan.error;
+    QPainter painter;
+    if (!painter.begin(&device))
+        return message("The printer could not start the job.");
+    const auto copies = device.supportsMultipleCopies() ? 1 : std::max(1, device.copyCount());
+    const auto pixelsPerMm = device.resolution() / 25.4;
+    const auto paper = plan.sheetMm * (plan.scale * pixelsPerMm);
+    const auto clip = plan.printableMm * pixelsPerMm;
+    const auto pages = plan.rows * plan.columns;
+    bool started = false;
+    for (int copy = 0; copy < copies; ++copy) {
+        for (int i = 0; i < pages; ++i) {
+            const int index = device.pageOrder() == QPrinter::LastPageFirst ? pages - 1 - i : i;
+            if (started && !device.newPage()) {
+                device.abort();
+                return message(
+                    "Printing stopped before all pages were sent. Check the printer queue.");
+            }
+            started = true;
+            painter.save();
+            painter.setClipRect(QRectF{QPointF{}, clip});
+            if (sizing == PrintSizing::Tile)
+                painter.translate(-(index % plan.columns) * clip.width(),
+                                  -(index / plan.columns) * clip.height());
+            else
+                painter.translate((clip.width() - paper.width()) / 2,
+                                  (clip.height() - paper.height()) / 2);
+            paintSheet(painter, scene, paper);
+            painter.restore();
+        }
+    }
+    if (!painter.end() || device.printerState() == QPrinter::Error ||
+        device.printerState() == QPrinter::Aborted)
+        return message("The printer did not confirm the job. Check the printer queue.");
+    return {};
+}
+
 SheetPdf
 plotSheetPdf(const canvas::RetainedScene& scene, const QString& revision, const QString& view) {
     return plotSheetSetPdf({{std::cref(scene), view}}, revision);
