@@ -16,6 +16,7 @@
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFileInfo>
 #include <QFont>
 #include <QInputDialog>
@@ -429,6 +430,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 static_cast<void>(drawingWorkspace_->zoomToExtents());
             }
             semanticDrawingViewId_ = result.value(QStringLiteral("drawing_view_id")).toString();
+            updateDrawingViews(result.value(QStringLiteral("drawing_views")).toArray(),
+                               result.value(QStringLiteral("can_edit_sheets")).toBool());
             schemaInspector_->clearInspection();
             drawingLayers_ = result.value(QStringLiteral("drawing_layers")).toArray();
             setProperty("aimoraDrawingBlocks",
@@ -770,6 +773,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     semanticProjectId_ = std::move(projectId);
     semanticRevision_ = std::move(baseRevision);
     pendingSemanticRequests_.clear();
+    updateDrawingViews({}, false);
     drawingLayers_ = {};
     currentDrawingLayerId_.clear();
     commandAction(QStringView{u"layer.current"})->setEnabled(false);
@@ -920,6 +924,22 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                     static_cast<void>(applyDrawingScene(
                         result.value(QStringLiteral("drawing_scene")).toObject()));
                 }
+                if (result.contains(QStringLiteral("drawing_views"))) {
+                    const QString activeView = result.value(QStringLiteral("drawing_view_id")).toString();
+                    if (!activeView.isEmpty() && activeView != semanticDrawingViewId_) {
+                        semanticDrawingViewId_ = activeView;
+                        static_cast<void>(drawingWorkspace_->executeCommandText(QStringView{u"cancel"}));
+                        schemaInspector_->clearInspection();
+                    }
+                    updateDrawingViews(result.value(QStringLiteral("drawing_views")).toArray(),
+                                       result.value(QStringLiteral("can_edit_sheets")).toBool());
+                }
+                if (result.contains(QStringLiteral("equipment_library"))) {
+                    catalogLibrary_->setPlacementContext(result.value(QStringLiteral("equipment_library")).toObject());
+                    commandAction(QStringView{u"electrical.connect"})->setEnabled(
+                        result.value(QStringLiteral("edit_operations")).toArray().contains(
+                            QStringLiteral("conductor.connect")));
+                }
                 if (result.value(QStringLiteral("measurement_text")).isString()) {
                     const QString measurement =
                         result.value(QStringLiteral("measurement_text")).toString();
@@ -934,6 +954,87 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                                          : errorMessage);
             }
         });
+}
+
+void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool canEditSheets) {
+    drawingViewsMenu_->clear();
+    drawingViewsMenu_->setEnabled(canEditSheets || views.size() > 1);
+    QStringList sheetIds;
+    qsizetype activeSheet = -1;
+    for (const auto& value : views) {
+        const QJsonObject view = value.toObject();
+        const QString id = view.value(QStringLiteral("id")).toString();
+        QAction* action = drawingViewsMenu_->addAction(view.value(QStringLiteral("name")).toString());
+        action->setCheckable(true);
+        const bool current = id == semanticDrawingViewId_;
+        const QString sheet = view.value(QStringLiteral("sheet_id")).toString();
+        if (!sheet.isEmpty()) {
+            if (current) {
+                activeSheet = sheetIds.size();
+            }
+            sheetIds.append(sheet);
+        }
+        action->setChecked(current);
+        action->setEnabled(!current);
+        connect(action, &QAction::triggered, this, [this, action, id]() {
+            action->setChecked(false);
+            commands::CanonicalEditRequest request;
+            request.commandId = QStringLiteral("view.switch");
+            request.attributes.insert(QStringLiteral("view_id"), id);
+            static_cast<void>(dispatchSemanticEdit(request));
+        });
+    }
+    if (!canEditSheets) {
+        return;
+    }
+    drawingViewsMenu_->addSeparator();
+    QAction* create = drawingViewsMenu_->addAction(tr("New Sheet..."));
+    connect(create, &QAction::triggered, this, &StudioMainWindow::createDrawingSheet);
+    for (const qsizetype offset : {-1, 1}) {
+        QAction* move = drawingViewsMenu_->addAction(
+            offset < 0 ? tr("Move Sheet Earlier") : tr("Move Sheet Later"));
+        const qsizetype destination = activeSheet + offset;
+        const bool available = activeSheet >= 0 && destination >= 0 && destination < sheetIds.size();
+        move->setEnabled(available);
+        if (available) {
+            QStringList order = sheetIds;
+            order.swapItemsAt(activeSheet, destination);
+            connect(move, &QAction::triggered, this, [this, order]() {
+                commands::CanonicalEditRequest request;
+                request.commandId = QStringLiteral("sheet.reorder");
+                request.semanticIds = order;
+                static_cast<void>(dispatchSemanticEdit(request));
+            });
+        }
+    }
+}
+
+void StudioMainWindow::createDrawingSheet() {
+    QDialog dialog{this};
+    dialog.setWindowTitle(tr("New Drawing Sheet"));
+    auto* layout = new QFormLayout{&dialog};
+    auto* name = new QLineEdit{&dialog};
+    auto* width = new QLineEdit{QStringLiteral("420"), &dialog};
+    auto* height = new QLineEdit{QStringLiteral("297"), &dialog};
+    width->setMaxLength(64);
+    height->setMaxLength(64);
+    layout->addRow(tr("Sheet name"), name);
+    layout->addRow(tr("Width (mm)"), width);
+    layout->addRow(tr("Height (mm)"), height);
+    auto* buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
+    layout->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    name->setFocus();
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    commands::CanonicalEditRequest request;
+    request.commandId = QStringLiteral("sheet.create");
+    request.attributes = {{QStringLiteral("name"), name->text().trimmed()},
+                          {QStringLiteral("width"), width->text().trimmed()},
+                          {QStringLiteral("height"), height->text().trimmed()}};
+    static_cast<void>(dispatchSemanticEdit(request));
 }
 
 void StudioMainWindow::showDrawingRejection(const QString& explanation) {
@@ -1077,6 +1178,8 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         semanticProjectId_.trimmed().isEmpty() || semanticRevision_.trimmed().isEmpty() ||
         (request.semanticIds.isEmpty() && request.commandId != QStringLiteral("layout.initial") &&
          request.commandId != QStringLiteral("layout.full") &&
+         request.commandId != QStringLiteral("view.switch") &&
+         request.commandId != QStringLiteral("sheet.create") &&
          request.commandId != QStringLiteral("draw.line") &&
          request.commandId != QStringLiteral("draw.polyline") &&
          request.commandId != QStringLiteral("draw.rectangle") &&
@@ -1148,6 +1251,9 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("layout.full"),
         QStringLiteral("layout.local"),
         QStringLiteral("layout.incremental"),
+        QStringLiteral("view.switch"),
+        QStringLiteral("sheet.create"),
+        QStringLiteral("sheet.reorder"),
         QStringLiteral("draw.line"),
         QStringLiteral("draw.polyline"),
         QStringLiteral("draw.rectangle"),

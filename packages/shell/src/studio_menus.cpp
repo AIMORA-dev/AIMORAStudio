@@ -48,6 +48,10 @@ void StudioMainWindow::createMenus() {
         menus_.insert(id, created);
     }
 
+    drawingViewsMenu_ = menu(QStringView{u"view"})->addMenu(tr("Drawing Views"));
+    drawingViewsMenu_->setObjectName(QStringLiteral("menu.drawing-views"));
+    drawingViewsMenu_->setEnabled(false);
+
     QAction* newProject = registerAction(
         QStringLiteral("file.new"), tr("New Project"), QStringLiteral("File"), QKeySequence::New);
     newProject->setEnabled(false);

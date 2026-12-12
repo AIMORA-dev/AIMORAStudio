@@ -266,6 +266,8 @@ class StudioMainWindow final : public QMainWindow {
     void updateTransientStudy(const QJsonObject& result);
     void showTransientSetup();
     void updateProjectBrowser(const QJsonArray& rows);
+    void updateDrawingViews(const QJsonArray& views, bool canEditSheets);
+    void createDrawingSheet();
 
     [[nodiscard]] QMenu* menu(QStringView menuId) const;
     [[nodiscard]] QAction* registerAction(QString id,
@@ -295,6 +297,7 @@ class StudioMainWindow final : public QMainWindow {
     catalog::CatalogLibraryWidget* catalogLibrary_{nullptr};
     inspector::SchemaInspectorWidget* schemaInspector_{nullptr};
     QLineEdit* commandLine_{nullptr};
+    QMenu* drawingViewsMenu_{nullptr};
     QJsonObject activeDrawingScenePayload_;
     bool plotLineweightPreview_{false};
     QActionGroup* themeActionGroup_{nullptr};
