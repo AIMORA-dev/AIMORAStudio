@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/canvas/paragraph_layout.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
+#include "drawing_bounds.hpp"
 
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
@@ -1578,32 +1579,13 @@ bool DrawingWorkspace::zoomToDrawingBounds(const bool selectedOnly) {
     if (scene == nullptr) {
         return false;
     }
-    QRectF extent;
-    bool hasExtent = false;
-    const auto includeBounds = [&extent, &hasExtent](const QRectF& bounds) {
-        extent = hasExtent ? extent.united(bounds) : bounds;
-        hasExtent = true;
-    };
-    for (qsizetype index = 0; index < scene->segments().bounds.size(); ++index) {
-        if (!selectedOnly || selection_.contains(scene->segments().ids[index])) {
-            includeBounds(scene->segments().bounds[index]);
-        }
-    }
-    for (const auto& instance : scene->symbolInstances()) {
-        if (!selectedOnly || selection_.contains(instance.id)) {
-            includeBounds(instance.bounds);
-        }
-    }
-    for (const auto& text : scene->texts()) {
-        if (!selectedOnly || selection_.contains(text.id)) {
-            includeBounds(text.bounds);
-        }
-    }
-    if (!selectedOnly && !hasExtent && scene->page().has_value()) {
-        includeBounds(scene->page()->bounds);
-    }
+    const auto extent =
+        selectedOnly
+            ? drawingBounds(*scene,
+                            [this](canvas::SceneItemId id) { return selection_.contains(id); })
+            : drawingBounds(*scene);
     const auto previous = precisionViewport_;
-    if (!hasExtent || !precisionViewport_.fitBounds(extent, interactionSurface_->size())) {
+    if (!extent || !precisionViewport_.fitBounds(*extent, interactionSurface_->size())) {
         return false;
     }
     rememberZoomView(previous);

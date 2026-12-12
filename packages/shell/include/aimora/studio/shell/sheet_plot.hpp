@@ -27,6 +27,8 @@ struct PlotStyle final {
     PlotInk ink{PlotInk::Color};
     bool lineweights{true};
 };
+[[nodiscard]] DrawingSceneDecodeResult decodePlotScene(const QJsonObject& payload,
+                                                       PlotStyle style = {});
 struct PlotPage final {
     std::reference_wrapper<const canvas::RetainedScene> scene;
     QString view;

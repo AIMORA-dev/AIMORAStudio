@@ -224,6 +224,9 @@ from Tavmjong Bah. For further information, contact: tavmjong @ free
 </rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>
 <?xpacket end="w"?>)xmp";
 } // namespace
+DrawingSceneDecodeResult decodePlotScene(const QJsonObject& payload, PlotStyle style) {
+    return decodeDrawingScene(payload, Qt::black, style.lineweights, Qt::white, style.ink, family);
+}
 void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF area) {
     if (!scene.page())
         return;
@@ -359,8 +362,19 @@ SheetPdf plotSheetSetPdf(const QList<PlotPage>& pages, const QString& revision, 
                 message("The sheet exceeds the supported PDF page range of 1 to 14400 points.")};
 
         sizes.append(points);
+        QJsonArray transforms;
+        for (const auto& region : scene.page()->viewports) {
+            const auto& t = region.modelToPaper;
+            const auto& clip = region.clip;
+            transforms.append(
+                QJsonObject{{QStringLiteral("clip_mm"),
+                             QJsonArray{clip.x(), clip.y(), clip.width(), clip.height()}},
+                            {QStringLiteral("transform"),
+                             QJsonArray{t.m11(), t.m12(), t.m21(), t.m22(), t.dx(), t.dy()}}});
+        }
         rows.append(
             QJsonObject{{QStringLiteral("view"), view},
+                        {QStringLiteral("regions"), transforms},
                         {QStringLiteral("paper_width_mm"), scene.page()->bounds.width()},
                         {QStringLiteral("paper_height_mm"), scene.page()->bounds.height()}});
     }

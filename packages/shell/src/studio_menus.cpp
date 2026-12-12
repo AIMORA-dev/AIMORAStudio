@@ -916,12 +916,6 @@ void StudioMainWindow::createMenus() {
         const auto revision = semanticRevision_;
         const auto project = semanticProjectId_;
         const auto view = semanticDrawingViewId_;
-        if (single && !activeDrawingScenePayload_.contains(QStringLiteral("paper"))) {
-            QMessageBox::information(this,
-                                     tr("Print Preview"),
-                                     tr("Choose a paper sheet in View → Drawing Views first."));
-            return;
-        }
         const auto current = [this, revision, project, view]() {
             return projectClient_ && projectClient_->isReady() && pendingProjectOpen_.isEmpty() &&
                    pendingSemanticRequests_.isEmpty() && !revision.isEmpty() && !view.isEmpty() &&
@@ -933,6 +927,10 @@ void StudioMainWindow::createMenus() {
                 this,
                 tr("Drawing Output"),
                 tr("Wait for the project service to finish the current operation."));
+            return;
+        }
+        if (single && !activeDrawingScenePayload_.contains(QStringLiteral("paper"))) {
+            plotModel(this, *projectClient_, project, revision, view, current);
             return;
         }
         plotSheets(this,

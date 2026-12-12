@@ -153,8 +153,6 @@ std::optional<QJsonObject> editSheetIndex(QWidget* parent, const QJsonObject& pa
                        {QStringLiteral("notes"), rows}};
 }
 
-static void previewSheet(
-    QWidget*, const QJsonObject&, const QString&, const QString&, const std::function<bool()>&);
 void plotSheets(QWidget* parent,
                 protocol::ServiceClient& client,
                 const QString& project,
@@ -168,7 +166,6 @@ void plotSheets(QWidget* parent,
     const bool single = !previewView.isEmpty();
     const auto title = single ? trSheet("Preparing Print Preview") : trSheet("Export Sheet Set");
     dialog.setWindowTitle(title);
-    auto* form = new QFormLayout{&dialog};
     auto* first = new QComboBox{&dialog};
     auto* last = new QComboBox{&dialog};
     for (const auto& record : sheets) {
@@ -192,6 +189,7 @@ void plotSheets(QWidget* parent,
         first->setCurrentIndex(selected);
         last->setCurrentIndex(selected);
     }
+    auto* form = new QFormLayout{&dialog};
     form->addRow(trSheet("First sheet"), first);
     form->addRow(trSheet("Last sheet"), last);
     auto* style = new StyleControls{&dialog};
@@ -289,11 +287,7 @@ void plotSheets(QWidget* parent,
         const auto row = value.toObject();
         const auto index = first->currentIndex() + pages.size();
         const auto view = sheets.at(index).toObject().value(QStringLiteral("id")).toString();
-        auto decoded = decodeDrawingScene(row.value(QStringLiteral("scene")).toObject(),
-                                          Qt::black,
-                                          settings.lineweights,
-                                          Qt::white,
-                                          settings.ink);
+        auto decoded = decodePlotScene(row.value(QStringLiteral("scene")).toObject(), settings);
         if (row.value(QStringLiteral("position")).toInteger() != index + 1 ||
             row.value(QStringLiteral("view")).toString() != view || !decoded.scene ||
             !decoded.scene->page() || !decoded.unsupportedOwnerIds.isEmpty() ||
@@ -329,13 +323,13 @@ void plotSheets(QWidget* parent,
         return;
     savePdf(parent, plotSheetSetPdf(pages, revision, settings), current);
 }
-static void previewSheet(QWidget* parent,
-                         const QJsonObject& payload,
-                         const QString& revision,
-                         const QString& view,
-                         const std::function<bool()>& current) {
+void previewSheet(QWidget* parent,
+                  const QJsonObject& payload,
+                  const QString& revision,
+                  const QString& view,
+                  const std::function<bool()>& current) {
     const auto title = trSheet("Print Preview");
-    auto decoded = decodeDrawingScene(payload, Qt::black, true, Qt::white);
+    auto decoded = decodePlotScene(payload);
     if (!decoded.scene || !decoded.scene->page()) {
         QMessageBox::warning(parent, title, decoded.error);
         return;
@@ -475,8 +469,7 @@ static void previewSheet(QWidget* parent,
     showScene(std::move(decoded));
     const auto refresh = [&]() {
         const auto settings = style->value();
-        showScene(
-            decodeDrawingScene(payload, Qt::black, settings.lineweights, Qt::white, settings.ink));
+        showScene(decodePlotScene(payload, settings));
     };
     QObject::connect(style->ink, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(style->lineweights, &QCheckBox::toggled, &dialog, refresh);

@@ -123,6 +123,27 @@ class ShellTests final : public QObject {
             }
         }
     }
+    void plotExtentsUsePublicationFont() {
+        const auto label = QStringLiteral("Series R–L · 5 mH, 1.5811 Ω");
+        const QJsonObject text{
+            {QStringLiteral("item_id"), QStringLiteral("41")},
+            {QStringLiteral("owner_id"), QStringLiteral("caption")},
+            {QStringLiteral("kind"), QStringLiteral("text")},
+            {QStringLiteral("text"), label},
+            {QStringLiteral("font_family"), QStringLiteral("DejaVu Sans Condensed")},
+            {QStringLiteral("font_point_size"), 12},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
+        const auto plot = aimora::studio::shell::decodePlotScene(
+            {{QStringLiteral("items"), QJsonArray{text}},
+             {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}});
+        QVERIFY2(plot.scene, qPrintable(plot.error));
+        QCOMPARE(plot.scene->texts().size(), 1);
+        const auto& caption = plot.scene->texts().front();
+        QFont face{QStringLiteral("DejaVu Sans")};
+        face.setPixelSize(16);
+        QCOMPARE(caption.fontFamily, face.family());
+        QVERIFY(caption.bounds.contains(QFontMetricsF{face}.boundingRect(label)));
+    }
     void vectorSheetPlot() {
         const auto page = [](const QString& text, int width = 420) {
             const QJsonObject artwork{

@@ -29,6 +29,7 @@ struct DrawingSceneDecodeResult final {
                                                           const QColor& foreground,
                                                           bool plotLineweightPreview = false,
                                                           const QColor& background = {},
-                                                          PlotInk ink = PlotInk::Color);
+                                                          PlotInk ink = PlotInk::Color,
+                                                          const QString& plotFont = {});
 
 } // namespace aimora::studio::shell

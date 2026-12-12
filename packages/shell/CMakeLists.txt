@@ -10,6 +10,7 @@ add_library(
     src/studio_main_window.cpp
     src/sheet_dialogs.cpp
     src/sheet_plot.cpp
+    src/model_plot_dialog.cpp
     src/studio_menus.cpp
     src/studio_panels.cpp
     src/workspace_settings.cpp

@@ -5,8 +5,17 @@
 #include <QFontMetricsF>
 #include <QPainter>
 #include <QTextLayout>
+#include <algorithm>
 
 namespace aimora::studio::canvas {
+inline QFont plotTextFont(const QString& family, qreal points, bool bold, bool italic) {
+    QFont font{family};
+    font.setPixelSize(std::max(1, qRound(points * 96.0 / 72.0)));
+    font.setBold(bold);
+    font.setItalic(italic);
+    return font;
+}
+
 // Shared presentation layout; canonical content and width remain Julia-owned.
 inline QRectF layoutParagraph(const QString& text,
                               const QFont& font,

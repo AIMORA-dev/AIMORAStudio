@@ -175,12 +175,11 @@ static void paintRecords(QPainter& painter,
             QFont font{text.fontFamily};
             if (palette.plotFont.isEmpty()) {
                 font.setPointSizeF(text.pointSize);
+                font.setBold(text.bold);
+                font.setItalic(text.italic);
             } else {
-                font.setFamily(palette.plotFont);
-                font.setPixelSize(std::max(1, qRound(text.pointSize * 96.0 / 72.0)));
+                font = plotTextFont(palette.plotFont, text.pointSize, text.bold, text.italic);
             }
-            font.setBold(text.bold);
-            font.setItalic(text.italic);
             painter.setFont(font);
             painter.setPen(scene.styles()[text.styleIndex].stroke);
             static_cast<void>(

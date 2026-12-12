@@ -20,7 +20,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                             const QColor& foreground,
                                             const bool plotLineweightPreview,
                                             const QColor& background,
-                                            PlotInk ink) {
+                                            PlotInk ink,
+                                            const QString& plotFont) {
     const auto fail = [](const QString& error) {
         DrawingSceneDecodeResult result;
         result.error = error;
@@ -213,6 +214,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             font.setPointSizeF(text.pointSize);
             font.setBold(text.bold);
             font.setItalic(text.italic);
+            if (!plotFont.isEmpty())
+                font = canvas::plotTextFont(plotFont, text.pointSize, text.bold, text.italic);
             text.fontFamily = font.family();
             const auto notation = canvas::parseMathAnnotation(text.text, font);
             if (!notation.error.isEmpty()) {
@@ -228,6 +231,9 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             }
             text.bounds =
                 canvas::layoutParagraph(text.text, font, text.paragraphWidth, text.position);
+            // Preserve a pixel for fractional glyph bearings at the clipping edge.
+            if (!plotFont.isEmpty() && text.bounds.isValid())
+                text.bounds.adjust(-1, -1, 1, 1);
             document.texts.append(text);
         } else if (kind == QStringLiteral("circle")) {
             if (points.size() != 2) {
@@ -744,8 +750,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             if (count > 4096 || pointCount > 100000) {
                 return fail(QStringLiteral("Paper display item limit exceeded."));
             }
-            const auto nested =
-                decodeDrawingScene(model, foreground, plotLineweightPreview, surface, ink);
+            const auto nested = decodeDrawingScene(
+                model, foreground, plotLineweightPreview, surface, ink, plotFont);
             if (!nested.scene) {
                 return fail(nested.error);
             }
@@ -773,8 +779,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                 payloadKey.value(QStringLiteral("symbol_instances")).toArray().isEmpty()) {
                 return fail(QStringLiteral("Invalid symbol legend."));
             }
-            const auto nested =
-                decodeDrawingScene(payloadKey, foreground, plotLineweightPreview, surface, ink);
+            const auto nested = decodeDrawingScene(
+                payloadKey, foreground, plotLineweightPreview, surface, ink, plotFont);
             if (!nested.scene || !nested.electricalPorts.isEmpty() ||
                 !nested.unsupportedOwnerIds.isEmpty() ||
                 count + nested.scene->symbolInstances().size() > 4096 ||
