@@ -166,7 +166,8 @@ void exportDxf(QWidget* parent,
                                             {{QStringLiteral("project_id"), project},
                                              {QStringLiteral("base_revision"), revision},
                                              {QStringLiteral("dxf_view"), view},
-                                             {QStringLiteral("dxf_layer_states"), true}});
+                                             {QStringLiteral("dxf_layer_states"), true},
+                                             {QStringLiteral("dxf_blocks"), true}});
     if (request.isEmpty()) {
         QMessageBox::warning(
             parent, dialog.windowTitle(), trSheet("The service could not accept this export."));
@@ -192,13 +193,15 @@ void exportDxf(QWidget* parent,
             const auto curves = result.value(QStringLiteral("curve_count")).toInt(-1);
             const auto labels = result.value(QStringLiteral("text_count")).toInt(-1);
             const auto paths = result.value(QStringLiteral("polyline_count")).toInt(-1);
+            const auto blocks = result.value(QStringLiteral("block_count")).toInt(-1);
+            const auto inserts = result.value(QStringLiteral("insert_count")).toInt(-1);
             const auto hidden = result.value(QStringLiteral("hidden_layer_count")).toInt(-1);
             const auto nonprinting =
                 result.value(QStringLiteral("nonprinting_layer_count")).toInt(-1);
             if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
                 result.value(QStringLiteral("view")).toString() != view || !unsupported.isArray() ||
                 count < 0 || paths < 0 || curves < 0 || labels < 0 || hidden < 0 ||
-                nonprinting < 0) {
+                nonprinting < 0 || blocks < 0 || inserts < 0) {
                 report(trSheet("The drawing or export response changed. Reopen Export DXF."));
                 return;
             }
@@ -209,13 +212,18 @@ void exportDxf(QWidget* parent,
                 items->show();
                 report(
                     trSheet(
-                        "Unsupported items: %1. Use independent lines, polylines, curves or "
-                        "plain ASCII labels. Geometry supports line patterns and standard DXF "
+                        "Unsupported items: %1. Use lines, polylines, curves or "
+                        "plain ASCII labels. Use only unnested blocks without rotation, scaling "
+                        "or mirroring. Geometry supports line patterns and standard DXF "
                         "plot weights. Remove custom colors and screen widths. "
                         "Labels need one line, up to 255 characters, without bindings, "
                         "edge spaces, markup or CAD controls. Electrical items cannot be exported. "
                         "No file was written.")
                         .arg(skipped.size()));
+                return;
+            }
+            if (blocks > inserts || (blocks == 0 && inserts != 0)) {
+                report(trSheet("Invalid block counts. Reopen Export DXF."));
                 return;
             }
             if (count == 0 && paths == 0 && curves == 0 && labels == 0) {
@@ -229,6 +237,7 @@ void exportDxf(QWidget* parent,
             }
             report(trSheet(
                        "Editable lines: %1. Polylines: %2. Curves: %3. Labels: %4. "
+                       "Blocks: %7. Insertions: %8. Block members count once per definition. "
                        "Units: millimetres. "
                        "Drawing Y is reversed for DXF. Layer names and AIMORA identities "
                        "are included. Hidden layers included: %5. Nonprinting layers included: %6.")
@@ -237,7 +246,9 @@ void exportDxf(QWidget* parent,
                        .arg(curves)
                        .arg(labels)
                        .arg(hidden)
-                       .arg(nonprinting) +
+                       .arg(nonprinting)
+                       .arg(blocks)
+                       .arg(inserts) +
                    (labels > 0 ? trSheet(" Single-line ASCII TEXT uses a left baseline and nominal "
                                          "10 pt height. The reader supplies the Standard font. "
                                          "Glyphs and spacing may vary.")

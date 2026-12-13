@@ -107,7 +107,8 @@ void StudioMainWindow::createMenus() {
     exchange->setEnabled(false);
     exchange->setStatusTip(
         tr("Export editable model-space lines, polylines, circles, arcs, ellipses and unstyled, "
-           "unbound single-line ASCII labels. Electrical networks are excluded."));
+           "unbound single-line ASCII labels, including shared blocks placed by translation. "
+           "Electrical networks are excluded."));
     menu(QStringView{u"file"})->addAction(exchange);
 
 #ifdef Q_OS_MACOS
