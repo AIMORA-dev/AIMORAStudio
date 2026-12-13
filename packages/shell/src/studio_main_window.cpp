@@ -150,8 +150,10 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
         commandLine_->setText(text);
         commandLine_->setFocus(Qt::ShortcutFocusReason);
     });
-    drawingWorkspace_->setDrawingPromptHandler(
-        [this](const QString& prompt) { statusBar()->showMessage(prompt); });
+    drawingWorkspace_->setDrawingPromptHandler([this](const QString& prompt) {
+        statusBar()->showMessage(prompt);
+        schemaInspector_->setTransformBlocker(drawingWorkspace_->equipmentTransformBlocker());
+    });
     drawingWorkspace_->setEditRejectionHandler(
         [this](const QString& explanation) { showDrawingRejection(explanation); });
     QAction* cancelAction = registerAction(QStringLiteral("edit.cancel"),
@@ -163,8 +165,121 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
         commandLine_->clear();
         drawingWorkspace_->interactionSurface()->setFocus(Qt::ShortcutFocusReason);
     });
-    drawingWorkspace_->setQuickInsertHandler(
-        [this](const QPoint& point) { catalogLibrary_->showQuickInsert(point); });
+    drawingWorkspace_->setQuickInsertHandler([this](const QPoint& point, const QString& seed) {
+        const auto aliases =
+            seed.isEmpty() ? QStringList{} : drawingWorkspace_->commandAliases().keys();
+        catalogLibrary_->showQuickInsert(point, seed, aliases);
+    });
+    connect(catalogLibrary_,
+            &catalog::CatalogLibraryWidget::quickPreviewChanged,
+            drawingWorkspace_,
+            &DrawingWorkspace::previewQuickInsert);
+    connect(catalogLibrary_,
+            &catalog::CatalogLibraryWidget::quickInsertClosed,
+            drawingWorkspace_,
+            &DrawingWorkspace::closeQuickInsert);
+    connect(catalogLibrary_,
+            &catalog::CatalogLibraryWidget::quickPlacementRequested,
+            drawingWorkspace_,
+            &DrawingWorkspace::placeQuickEquipment);
+    connect(catalogLibrary_,
+            &catalog::CatalogLibraryWidget::canvasCommandRequested,
+            this,
+            [this](const QString& text) {
+                commandLine_->setText(text);
+                QMetaObject::invokeMethod(commandLine_, "returnPressed");
+            });
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::equipmentTransformRequested,
+            this,
+            [this](bool scale) {
+                const auto* doc = schemaInspector_->document();
+                const auto identity =
+                    drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
+                if (!doc || !identity || identity->assetId != doc->identity.assetId ||
+                    identity->projectionId != doc->identity.projectionId ||
+                    identity->viewId != doc->identity.viewId ||
+                    identity->projectId != doc->identity.projectId) {
+                    showDrawingRejection(
+                        tr("Select the equipment again to refresh the Inspector."));
+                    return;
+                }
+                drawingWorkspace_->editEquipmentTransform(scale);
+            });
+    connect(
+        schemaInspector_,
+        &inspector::SchemaInspectorWidget::pendingModelChanged,
+        this,
+        [this](const QString& projection, const QJsonObject& option) {
+            if (activeDrawingScenePayload_.isEmpty())
+                return;
+            // Only the presentation changes. Committed pins and routes stay authoritative.
+            auto payload = activeDrawingScenePayload_;
+            QVector<QPointF> pendingPins;
+            if (!option.isEmpty()) {
+                auto instances = payload.value(QStringLiteral("symbol_instances")).toArray();
+                auto geometries = payload.value(QStringLiteral("symbol_geometries")).toArray();
+                const auto key = option.value(QStringLiteral("geometry_id")).toString();
+                if (key.isEmpty() || projection.isEmpty())
+                    return;
+                bool matched = false;
+                for (qsizetype i = 0; i < instances.size(); ++i) {
+                    auto item = instances.at(i).toObject();
+                    if (item.value(QStringLiteral("projection_id")).toString() != projection)
+                        continue;
+                    const auto matrix =
+                        option.value(QStringLiteral("projection_transform")).toArray();
+                    if (matrix.size() != 6 ||
+                        !std::all_of(matrix.cbegin(), matrix.cend(), [](const auto& value) {
+                            return value.isDouble();
+                        }))
+                        return;
+                    const QTransform transform(matrix.at(0).toDouble(),
+                                               matrix.at(1).toDouble(),
+                                               matrix.at(2).toDouble(),
+                                               matrix.at(3).toDouble(),
+                                               matrix.at(4).toDouble(),
+                                               matrix.at(5).toDouble());
+                    for (const auto point :
+                         option.value(QStringLiteral("terminal_points")).toArray()) {
+                        const auto xy = point.toArray();
+                        if (xy.size() != 2 || !xy.at(0).isDouble() || !xy.at(1).isDouble())
+                            return;
+                        pendingPins.append(
+                            transform.map(QPointF(xy.at(0).toDouble(), xy.at(1).toDouble())));
+                    }
+                    item.insert(QStringLiteral("transform"), matrix);
+                    item.insert(QStringLiteral("geometry_id"), key);
+                    instances.replace(i, item);
+                    matched = true;
+                    break;
+                }
+                if (!matched)
+                    return;
+                if (std::none_of(geometries.cbegin(), geometries.cend(), [&](const auto& geometry) {
+                        return geometry.toObject()
+                                   .value(QStringLiteral("geometry_id"))
+                                   .toString() == key;
+                    })) {
+                    geometries.append(QJsonObject{
+                        {QStringLiteral("geometry_id"), key},
+                        {QStringLiteral("symbol_id"), option.value(QStringLiteral("symbol_id"))},
+                        {QStringLiteral("content_sha256"),
+                         option.value(QStringLiteral("content_sha256"))},
+                        {QStringLiteral("primitives"), option.value(QStringLiteral("geometry"))}});
+                }
+                payload.insert(QStringLiteral("symbol_instances"), instances);
+                payload.insert(QStringLiteral("symbol_geometries"), geometries);
+            }
+            auto decoded = decodeDrawingScene(payload,
+                                              themeController_.tokens().textPrimary,
+                                              plotLineweightPreview_,
+                                              themeController_.tokens().canvas);
+            if (decoded.scene) {
+                drawingWorkspace_->setPresentationScene(std::move(decoded.scene));
+                drawingWorkspace_->setPendingEquipmentPins(std::move(pendingPins));
+            }
+        });
     schemaInspector_->setModelIconProvider(
         [this](const QJsonObject& model) { return catalogLibrary_->modelPreview(model); });
     drawingWorkspace_->setModelDropHandler(
@@ -269,7 +384,9 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                 return;
             }
             updateBrowserSelection(identity->assetId);
-            schemaInspector_->inspect(*identity);
+            schemaInspector_->setTransformBlocker(drawingWorkspace_->equipmentTransformBlocker());
+            const auto* row = projectBrowser_->currentItem();
+            schemaInspector_->inspect(*identity, row ? row->text(0) : QString{});
             if (StudioDockWidget* inspectorDock = panel(QStringView{u"panel.inspector"});
                 inspectorDock != nullptr) {
                 inspectorDock->show();
@@ -362,6 +479,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
     closeAfterProjectSave_ = false;
     pendingTransientStudy_.clear();
     catalogLibrary_->setPlacementContext({});
+    drawingWorkspace_->setEquipmentContext({});
     transientSetup_ = {};
     lastTransientResult_ = {};
     updateTransientStudy({});
@@ -457,6 +575,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                     result.value(QStringLiteral("equipment_catalog")).toObject()));
             }
             catalogLibrary_->setPlacementContext(result.value(QStringLiteral("equipment_library")).toObject());
+            drawingWorkspace_->setEquipmentContext(
+                result.value(QStringLiteral("equipment_library")).toObject());
             bindSemanticEditService(client, projectId, revision);
             pendingTransientStudy_.clear();
             lastTransientResult_ = {};
@@ -967,6 +1087,11 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                             result.value(QStringLiteral("drawing_scene")).toObject()))
                         activeDrawingScenePayload_ = {};
                 }
+                const auto equipmentId =
+                    result.value(QStringLiteral("selected_equipment_id")).toString();
+                if (!equipmentId.isEmpty() && !activeDrawingScenePayload_.isEmpty())
+                    static_cast<void>(
+                        drawingWorkspace_->replaceSelectionForSemanticIds({equipmentId}));
                 if (result.contains(QStringLiteral("drawing_views"))) {
                     const QString activeView = result.value(QStringLiteral("drawing_view_id")).toString();
                     if (!activeView.isEmpty() && activeView != semanticDrawingViewId_) {
@@ -980,6 +1105,8 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                 }
                 if (result.contains(QStringLiteral("equipment_library"))) {
                     catalogLibrary_->setPlacementContext(result.value(QStringLiteral("equipment_library")).toObject());
+                    drawingWorkspace_->setEquipmentContext(
+                        result.value(QStringLiteral("equipment_library")).toObject());
                     commandAction(QStringView{u"electrical.connect"})->setEnabled(
                         result.value(QStringLiteral("edit_operations")).toArray().contains(
                             QStringLiteral("conductor.connect")));
@@ -1367,10 +1494,10 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
         QMessageBox::warning(this, tr("Drawing Display"), decoded.error);
         return false;
     }
+    activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setScene(std::move(decoded.scene));
     drawingWorkspace_->setRouteNodes(std::move(decoded.routeNodes));
     drawingWorkspace_->setElectricalPortSnaps(std::move(decoded.electricalPorts));
-    activeDrawingScenePayload_ = payload;
     drawingWorkspace_->setSemanticItemIds(std::move(decoded.ownerIds));
     drawingWorkspace_->setSemanticMemberIds(std::move(decoded.memberIds));
     drawingWorkspace_->setEditableTextIds(std::move(decoded.editableTextIds));
@@ -1400,8 +1527,17 @@ bool StudioMainWindow::applyDrawingScene(const QJsonObject& payload) {
                                   : QString{};
         statusBar()->showMessage(previous + decoded.indexWarning);
     }
-    if (!unsupportedOwners.isEmpty() || decoded.possibleTitleOverlap ||
-        !decoded.indexWarning.isEmpty()) {
+    const bool displayWarning = !unsupportedOwners.isEmpty() || decoded.possibleTitleOverlap ||
+                                !decoded.indexWarning.isEmpty();
+    setProperty("aimoraCrossedLabel", decoded.crossedLabel);
+    if (!decoded.crossedLabel.isEmpty()) {
+        const auto previous =
+            displayWarning ? statusBar()->currentMessage() + QStringLiteral(" ") : QString{};
+        statusBar()->showMessage(
+            previous + tr("A wire may cross “%1”. Move the equipment or label to clear the wire.")
+                           .arg(decoded.crossedLabel));
+    }
+    if (displayWarning || !decoded.crossedLabel.isEmpty()) {
         setProperty("aimoraDrawingDisplayWarning", statusBar()->currentMessage());
     } else {
         setProperty("aimoraDrawingDisplayWarning", QString{});

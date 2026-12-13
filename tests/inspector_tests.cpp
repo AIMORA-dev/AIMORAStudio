@@ -2,6 +2,7 @@
 #include "aimora/studio/inspector/inspection_document.hpp"
 #include "aimora/studio/inspector/schema_inspector_widget.hpp"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGroupBox>
@@ -120,6 +121,7 @@ class InspectorTests final : public QObject {
     void parsesSchemaAndBuildsDeterministicTransaction();
     void rendersNativeEditorsAndStagesLocally();
     void rejectsUnstableTableRows();
+    void editsTableCellsByPointerAndKeyboard();
     void stagesPlacementInputsWithoutChangingSelection();
     void previewsWindingInputsAndReverts();
 };
@@ -152,6 +154,13 @@ void InspectorTests::rendersNativeEditorsAndStagesLocally() {
     QVERIFY(widget.setDocument(inspectionFixture()));
     QCOMPARE(widget.findChildren<QGroupBox*>().size(), 2);
     QCOMPARE(widget.findChildren<QTableView*>().size(), 2);
+    for (const auto* table : widget.findChildren<QTableView*>()) {
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->columnCount(), 3);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("row.1"));
+        QCOMPARE(table->model()->index(0, 1).data().toString(), QStringLiteral("1"));
+        QCOMPARE(table->model()->index(0, 2).data().toString(), QStringLiteral("2"));
+    }
     QVERIFY(widget.findChild<QCheckBox*>(QStringLiteral("aimora.inspector.field.general.enabled")));
     auto* voltage =
         widget.findChild<QLineEdit*>(QStringLiteral("aimora.inspector.field.ratings.voltage"));
@@ -168,6 +177,68 @@ void InspectorTests::rendersNativeEditorsAndStagesLocally() {
                  .value(QStringLiteral("path"))
                  .toString(),
              QStringLiteral("ratings.voltage"));
+}
+
+void InspectorTests::editsTableCellsByPointerAndKeyboard() {
+    SchemaInspectorWidget widget;
+    auto fixture = inspectionFixture();
+    auto fields = fixture.value(QStringLiteral("values")).toObject();
+    const QString key = QStringLiteral("ratings.rows");
+    fields.insert(key,
+                  value(QJsonArray{QJsonObject{{QStringLiteral("row_id"), QStringLiteral("load-1")},
+                                               {QStringLiteral("primary"), QString{}},
+                                               {QStringLiteral("secondary"), QString{}},
+                                               {QStringLiteral("tertiary"), QString{}}}}));
+    fixture.insert(QStringLiteral("values"), fields);
+    QVERIFY(widget.setDocument(fixture));
+    QAction history(&widget);
+    history.setShortcut(QKeySequence{Qt::Key_F2});
+    widget.addAction(&history);
+    QSignalSpy opened(&history, &QAction::triggered);
+    widget.resize(280, 800);
+    widget.show();
+    widget.activateWindow();
+    QTRY_VERIFY(widget.isActiveWindow());
+    auto* table =
+        widget.findChild<QTableView*>(QStringLiteral("aimora.inspector.field.ratings.rows"));
+    QVERIFY(table && table->isVisible());
+    QCOMPARE(table->model()->columnCount(), 4);
+    for (int col = 1; col <= 3; ++col) {
+        const auto cell = table->model()->index(0, col);
+        const auto point = table->visualRect(cell).center();
+        QVERIFY(cell.flags().testFlag(Qt::ItemIsEditable));
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        if (col == 2)
+            QTest::keyClick(table, Qt::Key_F2);
+        else
+            QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        QCOMPARE(opened.count(), 0);
+        QTRY_VERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()) &&
+                    table->isAncestorOf(QApplication::focusWidget()));
+        auto* entry = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        QCOMPARE(table->indexAt(entry->mapTo(table->viewport(), entry->rect().center())), cell);
+        const auto text = QString::number(col);
+        QTest::keyClicks(entry, text);
+        if (col < 3)
+            QTest::keyClick(entry, Qt::Key_Return);
+        else
+            widget.findChild<QLineEdit*>(QStringLiteral("aimora.inspector.field.general.name"))
+                ->setFocus();
+        QTRY_COMPARE(cell.data().toString(), text);
+    }
+    QTest::keyClick(&widget, Qt::Key_F2);
+    QCOMPARE(opened.count(), 1);
+    const auto edits = widget.pendingCommitRequest().value(QStringLiteral("edits")).toArray();
+    QCOMPARE(edits.size(), 1);
+    QCOMPARE(edits.first()
+                 .toObject()
+                 .value(QStringLiteral("value"))
+                 .toArray()
+                 .first()
+                 .toObject()
+                 .value(QStringLiteral("tertiary"))
+                 .toString(),
+             QStringLiteral("3"));
 }
 
 void InspectorTests::stagesPlacementInputsWithoutChangingSelection() {
@@ -195,6 +266,28 @@ void InspectorTests::stagesPlacementInputsWithoutChangingSelection() {
     selector->setCurrentIndex(0);
     QVERIFY(!widget.findChild<QLineEdit*>(key));
     QVERIFY(changes.last().last().toJsonObject().isEmpty());
+    const QJsonObject resistance{{QStringLiteral("field"), QStringLiteral("resistance")},
+                                 {QStringLiteral("label"), QStringLiteral("Resistance")},
+                                 {QStringLiteral("default"), QStringLiteral("1.5811")}};
+    const QJsonArray resistorModels{
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("Linear resistor")},
+                    {QStringLiteral("required"), QJsonArray{resistance}}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("Linear resistor with power rating")},
+                    {QStringLiteral("aliases"), QJsonArray{QStringLiteral("rated resistor")}}}};
+    widget.showPlacementModels(resistorModels, QStringLiteral("Linear resistor"));
+    selector = widget.findChild<QComboBox*>(QStringLiteral("aimora.placement.model"));
+    QVERIFY(selector);
+    QCOMPARE(selector->currentIndex(), 0);
+    QCOMPARE(changes.last()
+                 .last()
+                 .toJsonObject()
+                 .value(QStringLiteral("nameplate.resistance"))
+                 .toString(),
+             QStringLiteral("1.5811"));
+    widget.showPlacementModels(resistorModels, QStringLiteral("Rated resistor"));
+    selector = widget.findChild<QComboBox*>(QStringLiteral("aimora.placement.model"));
+    QVERIFY(selector);
+    QCOMPARE(selector->currentIndex(), 1);
     widget.clearPlacementModels();
     QVERIFY(!widget.findChild<QComboBox*>(QStringLiteral("aimora.placement.model")));
     QCOMPARE(widget.pendingCommitRequest(), original);

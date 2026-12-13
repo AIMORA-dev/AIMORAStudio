@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "aimora/studio/inspector/schema_inspector_widget.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
 #include "aimora/studio/renderer/scene_surface.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
@@ -23,24 +24,33 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QLineF>
 #include <QList>
 #include <QListView>
+#include <QMap>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPixmap>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextEdit>
 #include <QTimer>
+#include <QToolButton>
 #include <QTransform>
 #include <QTreeWidget>
+#include <QWheelEvent>
+#include <QWindow>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -56,6 +66,439 @@ using aimora::studio::protocol::generated::Method;
 
 class JuliaDraftingIntegrationTests final : public QObject {
     Q_OBJECT
+
+  private:
+    static void
+    captureWindow(QWidget& window, const QString& series, int frame, const QString& name) {
+        const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
+        if (output.isEmpty())
+            return;
+        QCoreApplication::processEvents();
+        const auto file = QStringLiteral("%1-%2-%3.png")
+                              .arg(series)
+                              .arg(frame, 2, 10, QLatin1Char('0'))
+                              .arg(name);
+        const auto origin = window.mapToGlobal(QPoint{});
+        const auto image =
+            window.screen()->grabWindow(0, origin.x(), origin.y(), window.width(), window.height());
+        QVERIFY(image.save(QDir(output).filePath(file)));
+    }
+
+    static void windingTables(QWidget& window, bool populate) {
+        const QMap<QString, QMap<QString, QString>> expected{
+            {QStringLiteral("loading"),
+             {{QStringLiteral("primary"), QStringLiteral("0.63")},
+              {QStringLiteral("secondary"), QStringLiteral("0.53")},
+              {QStringLiteral("tertiary"), QStringLiteral("0.1")}}},
+            {QStringLiteral("saturation"),
+             {{QStringLiteral("current_A"), QStringLiteral("1.5")},
+              {QStringLiteral("line_kV"), QStringLiteral("11")}}},
+            {QStringLiteral("tap_schedule"),
+             {{QStringLiteral("position"), QStringLiteral("-1")},
+              {QStringLiteral("signed_ratio"), QStringLiteral("0.975")}}}};
+        auto* jump = window.findChild<QComboBox*>(QStringLiteral("aimora.inspector.jump"));
+        QVERIFY(jump && jump->isVisible());
+        for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+            const auto path = QStringLiteral("nameplate.") + it.key();
+            const auto row = jump->findData(path);
+            QVERIFY(row >= 0);
+            jump->setCurrentIndex(row);
+            emit jump->activated(row);
+            auto* table =
+                window.findChild<QTableView*>(QStringLiteral("aimora.inspector.field.") + path);
+            QVERIFY(table && table->isVisible());
+            auto* model = table->model();
+            QCOMPARE(model->rowCount(), 1);
+            QCOMPARE(model->columnCount(), 1 + it.value().size());
+            QSet<QString> seen;
+            for (int col = 1; col < model->columnCount(); ++col) {
+                const auto cell = model->index(0, col);
+                const auto header = model->headerData(col, Qt::Horizontal).toString();
+                QVERIFY(it.value().contains(header));
+                QVERIFY(!seen.contains(header));
+                seen.insert(header);
+                const auto text = it.value().value(header);
+                if (!populate) {
+                    QCOMPARE(cell.data().toString(), text);
+                    continue;
+                }
+                QVERIFY(cell.data().toString().isEmpty());
+                table->setFocus();
+                table->setCurrentIndex(cell);
+                table->scrollTo(cell);
+                QCOMPARE(table->currentIndex(), cell);
+                QVERIFY(cell.flags().testFlag(Qt::ItemIsEditable));
+                const auto point = table->visualRect(cell).center();
+                QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                auto* history =
+                    window.findChild<QAction*>(QStringLiteral("aimora.command-history"));
+                QVERIFY(history);
+                QSignalSpy opened(history, &QAction::triggered);
+                if (col == 2)
+                    QTest::keyClick(table, Qt::Key_F2);
+                else
+                    QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                QCOMPARE(opened.count(), 0);
+                qInfo() << path << header << cell << "active" << window.isActiveWindow() << "focus"
+                        << QApplication::focusWidget() << "editors"
+                        << table->findChildren<QLineEdit*>();
+                QTRY_VERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()) &&
+                            table->isAncestorOf(QApplication::focusWidget()));
+                auto* entry = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+                QCOMPARE(table->indexAt(entry->mapTo(table->viewport(), entry->rect().center())),
+                         cell);
+                QTest::keyClicks(entry, text);
+                QCOMPARE(entry->text(), text);
+                if (it.key() != QStringLiteral("tap_schedule") || col + 1 < model->columnCount()) {
+                    QTest::keyClick(entry, Qt::Key_Return);
+                    QTRY_COMPARE(cell.data().toString(), text);
+                } else {
+                    QVERIFY(cell.data().toString().isEmpty());
+                    QVERIFY(entry->hasFocus());
+                }
+            }
+        }
+    }
+
+    static void exerciseFeeder(aimora::studio::shell::StudioMainWindow& window,
+                               ServiceClient& client,
+                               const QString& path,
+                               bool industrial) {
+        auto* workspace = window.drawingWorkspace();
+        auto* surface = workspace->interactionSurface();
+        QSignalSpy replies(&client, &ServiceClient::responseReceived);
+        const auto latest = [&]() {
+            for (auto it = replies.crbegin(); it != replies.crend(); ++it) {
+                const auto data = it->at(2).toJsonObject();
+                if (data.contains(QStringLiteral("drawing_scene")))
+                    return data;
+            }
+            return QJsonObject{};
+        };
+        const auto activateView = [&](const QString& name) {
+            for (auto* action : window.findChildren<QAction*>()) {
+                if (action->text() == name && action->isEnabled()) {
+                    action->trigger();
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (industrial) {
+            QVERIFY(activateView(QStringLiteral("Panel LP-2 outgoing ways · model")));
+            QTRY_COMPARE_WITH_TIMEOUT(latest().value(QStringLiteral("drawing_view_id")).toString(),
+                                      QStringLiteral("model.panel"),
+                                      180000);
+        }
+        const auto pixel = [&](QPointF position) {
+            return workspace->precisionViewport().pixelPoint(position, surface->size()).toPoint();
+        };
+        int frame = 0;
+        const auto capture = [&](const QString& name) {
+            captureWindow(window,
+                          industrial ? QStringLiteral("panel") : QStringLiteral("blank"),
+                          ++frame,
+                          name);
+        };
+        const auto port = [&](const QString& label) {
+            const auto scene = latest().value(QStringLiteral("drawing_scene")).toObject();
+            for (const auto instance : scene.value(QStringLiteral("symbol_instances")).toArray())
+                for (const auto pin :
+                     instance.toObject().value(QStringLiteral("electrical_ports")).toArray())
+                    if (pin.toObject().value(QStringLiteral("label")).toString() == label)
+                        return pin.toObject();
+            return QJsonObject{};
+        };
+        const auto position = [](const QJsonObject& pin) {
+            const auto xy = pin.value(QStringLiteral("point")).toArray();
+            return QPointF(xy.at(0).toDouble(), xy.at(1).toDouble());
+        };
+        const auto place = [&](QPointF target,
+                               const QString& name,
+                               const QString& terminal,
+                               QPointF offset,
+                               bool mouse) {
+            const auto where = pixel(target);
+            QVERIFY(surface->rect().contains(where));
+            const auto before = window.semanticRevision();
+            const auto count = workspace->dispatchedCanonicalEditCount();
+            // QTest's QWidget overload warps the system cursor and may return
+            // before a native motion event arrives. Deliver the move via QPA.
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            if (mouse)
+                QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, where);
+            else
+                QTest::keyClicks(surface, name.left(1));
+            QTRY_VERIFY(QApplication::activePopupWidget());
+            auto* popup = QApplication::activePopupWidget();
+            auto* search = popup->findChild<QLineEdit*>();
+            auto* list = popup->findChild<QListView*>();
+            QVERIFY(search && list);
+            QCOMPARE(search->text(), mouse ? QString{} : name.left(1));
+            QTest::keyClicks(search, mouse ? name : name.mid(1));
+            QTRY_VERIFY(list->currentIndex().isValid());
+            const auto item = list->visualRect(list->currentIndex()).center();
+            QTest::mouseMove(list->viewport(), item);
+            capture(name + QStringLiteral("-preview"));
+            if (mouse)
+                QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, item);
+            else
+                QTest::keyClick(search, Qt::Key_Return);
+            QTRY_VERIFY(!QApplication::activePopupWidget());
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+            QCOMPARE(workspace->dispatchedCanonicalEditCount(), count + 1);
+            QVERIFY(!port(terminal).isEmpty());
+            qInfo() << name << "pin" << position(port(terminal)) << "requested" << target + offset;
+            QVERIFY(QLineF(position(port(terminal)), target + offset).length() < 1.5);
+            capture(name);
+        };
+        const QPointF base = industrial ? QPointF{320, 510} : QPointF{0, -100};
+        const auto breaker = QStringLiteral("Q1 · outgoing");
+        const auto from = QStringLiteral("W1 · from");
+        const auto to = QStringLiteral("W1 · to");
+        const auto load = QStringLiteral("L1 · supply");
+        const auto spare = QStringLiteral("Q35 · outgoing");
+        const auto verticalFrom = QStringLiteral("W2 · from");
+        const auto verticalTo = QStringLiteral("W2 · to");
+        const auto verticalLoad = QStringLiteral("L2 · supply");
+        const auto repeatVertical = [&](int y, int turns, const QString& pin) {
+            const auto before = window.semanticRevision();
+            // The existing way lies halfway between two 10-unit snap columns.
+            const auto where = pixel({580.0, turns == 1 ? 350.0 : 440.0});
+            QVERIFY(surface->rect().contains(where));
+            QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
+            for (int i = 0; i < turns; ++i)
+                QTest::keyClick(surface, Qt::Key_R);
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, where);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+            QVERIFY(port(pin).value(QStringLiteral("open")).toBool());
+            const QPointF target(575, y - 10);
+            const auto offset = target - position(port(pin));
+            qInfo() << pin << "grid pin" << position(port(pin)) << "move by" << offset;
+            if (!offset.isNull()) {
+                const auto placed = window.semanticRevision();
+                const auto move = [&] {
+                    return window.findChild<QPushButton*>(
+                        QStringLiteral("aimora.inspector.moveBy"));
+                };
+                auto* heading =
+                    window.findChild<QLabel*>(QStringLiteral("aimora.inspector.identity"));
+                QVERIFY(heading);
+                const auto tag = pin.section(QLatin1Char(' '), 0, 0) + QLatin1Char(' ');
+                // The new form can be visible before the scroll area lays out its
+                // rows. Require a real pointer target for this selection.
+                const auto ready = [&] {
+                    auto* button = move();
+                    if (!heading->text().startsWith(tag) || !button || !button->isEnabled() ||
+                        !button->isVisible() ||
+                        !button->visibleRegion().contains(button->rect().center()))
+                        return false;
+                    return window.childAt(button->mapTo(&window, button->rect().center())) ==
+                           button;
+                };
+                QTRY_VERIFY_WITH_TIMEOUT(ready(), 120000);
+                const auto buttonPoint = [&] {
+                    return move()->mapTo(&window, move()->rect().center());
+                };
+                QTest::mouseMove(window.windowHandle(), buttonPoint());
+                QTRY_VERIFY_WITH_TIMEOUT(ready(), 120000);
+                capture(QStringLiteral("align"));
+                QCOMPARE(workspace->selection().size(), 1);
+                QVERIFY(workspace->pendingEquipmentPins().isEmpty());
+                const auto requests = workspace->dispatchedCanonicalEditCount();
+                const auto responses = replies.size();
+                QSignalSpy clicked(move(), &QPushButton::clicked);
+                QTimer::singleShot(0, move(), [offset] {
+                    if (auto* dialog =
+                            qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                        const auto input = QStringLiteral("%1,%2").arg(offset.x()).arg(offset.y());
+                        auto* edit = dialog->findChild<QLineEdit*>();
+                        if (edit)
+                            QTest::keyClicks(edit, input);
+                        dialog->accept();
+                        QVERIFY(edit);
+                        QCOMPARE(dialog->textValue(), input);
+                    }
+                });
+                QTest::mouseClick(
+                    window.windowHandle(), Qt::LeftButton, Qt::NoModifier, buttonPoint());
+                QCOMPARE(clicked.count(), 1);
+                QCOMPARE(workspace->dispatchedCanonicalEditCount(), requests + 1);
+                QTRY_VERIFY_WITH_TIMEOUT(replies.size() > responses, 180000);
+                QVERIFY2(replies.last().at(1).toBool(),
+                         qPrintable(replies.last().at(4).toString()));
+                QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != placed, 180000);
+            }
+            QCOMPARE(position(port(pin)), target);
+            capture(turns == 1 ? QStringLiteral("vertical-cable")
+                               : QStringLiteral("vertical-load"));
+        };
+        const auto node = [&](const QString& label) {
+            const auto at = port(label).value(QStringLiteral("point"));
+            const auto scene = latest().value(QStringLiteral("drawing_scene")).toObject();
+            QString nodeId;
+            for (const auto& entry : scene.value(QStringLiteral("items")).toArray()) {
+                const auto row = entry.toObject();
+                if (!row.contains(QStringLiteral("electrical_node")) ||
+                    row.value(QStringLiteral("points")).toArray().first() != at)
+                    continue;
+                if (!nodeId.isEmpty())
+                    return QString{};
+                nodeId = row.value(QStringLiteral("electrical_node")).toString();
+            }
+            return nodeId;
+        };
+        const auto upstream = QStringLiteral("Q35 · incoming");
+        const auto supply = QStringLiteral("W21 · to");
+        const auto bus = node(upstream);
+        const auto feed = node(supply);
+        capture(QStringLiteral("start"));
+        if (industrial) {
+            QVERIFY(!bus.isEmpty() && !feed.isEmpty() && bus != feed);
+            QVERIFY(port(spare).value(QStringLiteral("open")).toBool());
+            const auto before = window.semanticRevision();
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel({561, 314}));
+            QCOMPARE(workspace->selection().size(), 1);
+            QTest::keyClick(surface, Qt::Key_Delete);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+            const auto scene = latest().value(QStringLiteral("drawing_scene")).toObject();
+            for (const auto& item : scene.value(QStringLiteral("items")).toArray())
+                QVERIFY(item.toObject().value(QStringLiteral("text")).toString() !=
+                        QStringLiteral("SPARE"));
+            capture(QStringLiteral("spare"));
+        }
+        place(base - QPointF{130, 0}, QStringLiteral("breaker"), breaker, {10, 0}, false);
+        if (QTest::currentTestFailed())
+            return;
+        place(base, QStringLiteral("cable"), from, {-10, 0}, true);
+        if (industrial && !QTest::currentTestFailed())
+            repeatVertical(350, 1, verticalFrom);
+        if (QTest::currentTestFailed())
+            return;
+        place(base + QPointF{130, -10}, QStringLiteral("load"), load, {0, 10}, false);
+        if (industrial && !QTest::currentTestFailed())
+            repeatVertical(435, 2, verticalLoad);
+        if (QTest::currentTestFailed())
+            return;
+        auto* repeat =
+            window.findChild<QPushButton*>(QStringLiteral("aimora.canvas.repeatEquipment"));
+        QVERIFY(repeat && repeat->isVisible());
+        const auto unchanged = window.semanticRevision();
+        QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
+        QTest::mouseMove(surface, pixel(base + QPointF{50, 40}));
+        capture(QStringLiteral("repeat"));
+        QTest::keyClick(surface, Qt::Key_Escape);
+        QCOMPARE(window.semanticRevision(), unchanged);
+        const auto wire = [&](const QString& first, const QString& last) {
+            const auto before = window.semanticRevision();
+            auto* action = window.commandAction(QStringView{u"electrical.connect"});
+            QVERIFY(action && action->isEnabled());
+            QToolButton* wireButton = nullptr;
+            for (auto* button : window.findChildren<QToolButton*>())
+                if (button->defaultAction() == action && button->isVisible()) {
+                    wireButton = button;
+                    break;
+                }
+            QVERIFY(wireButton);
+            QTest::mouseClick(wireButton, Qt::LeftButton);
+            for (const auto& label : {first, last}) {
+                const auto target = pixel(position(port(label)));
+                QTest::mouseMove(surface, target);
+                capture(QStringLiteral("snap"));
+                QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, target);
+            }
+            QTest::keyClick(surface, Qt::Key_Return);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+            QVERIFY(!port(first).value(QStringLiteral("open")).toBool(true));
+            QVERIFY(!port(last).value(QStringLiteral("open")).toBool(true));
+            QVERIFY(!node(first).isEmpty());
+            QCOMPARE(node(first), node(last));
+            capture(QStringLiteral("wired"));
+        };
+        wire(breaker, from);
+        if (QTest::currentTestFailed())
+            return;
+        wire(to, load);
+        if (QTest::currentTestFailed())
+            return;
+        if (industrial) {
+            wire(spare, verticalFrom);
+            if (QTest::currentTestFailed())
+                return;
+            wire(verticalTo, verticalLoad);
+            if (QTest::currentTestFailed())
+                return;
+        }
+        const auto wired = window.semanticRevision();
+        const auto requests = workspace->dispatchedCanonicalEditCount();
+        const auto destination = base + QPointF{30, 0};
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, pixel(base));
+        QTest::mouseMove(surface, pixel(destination));
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, pixel(destination));
+        QCOMPARE(workspace->dispatchedCanonicalEditCount(), requests + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != wired, 180000);
+        QVERIFY(QLineF(position(port(from)), destination - QPointF{10, 0}).length() < 1.5);
+        capture(QStringLiteral("moved"));
+        const auto savedScene = latest().value(QStringLiteral("drawing_scene"));
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
+        const auto copy = QFileInfo(path).dir().filePath(QStringLiteral("reopened.aimora.yaml"));
+        QVERIFY(QFile::copy(path, copy));
+        replies.clear();
+        QVERIFY(window.openDrawingProject(copy));
+        QTRY_VERIFY_WITH_TIMEOUT(!latest().isEmpty(), 240000);
+        if (industrial && latest().value(QStringLiteral("drawing_view_id")).toString() !=
+                              QStringLiteral("model.panel")) {
+            QVERIFY(activateView(QStringLiteral("Panel LP-2 outgoing ways · model")));
+            QTRY_COMPARE_WITH_TIMEOUT(latest().value(QStringLiteral("drawing_view_id")).toString(),
+                                      QStringLiteral("model.panel"),
+                                      180000);
+        }
+        QCOMPARE(latest().value(QStringLiteral("drawing_scene")), savedScene);
+        for (const auto& label : {breaker, from, to, load})
+            QVERIFY(!port(label).value(QStringLiteral("open")).toBool(true));
+        capture(QStringLiteral("reopened"));
+        if (industrial) {
+            QCOMPARE(node(spare), node(verticalFrom));
+            QCOMPARE(node(verticalTo), node(verticalLoad));
+            QCOMPARE(node(upstream), bus);
+            QCOMPARE(node(supply), feed);
+            const QSet<QString> nodes{
+                bus, feed, node(spare), node(verticalTo), node(breaker), node(to)};
+            QVERIFY(!nodes.contains(QString{}));
+            QCOMPARE(nodes.size(), 6);
+            QCOMPARE(node(to), node(load));
+            QCOMPARE(node(breaker), node(from));
+            const auto focus = pixel({575, 350});
+            QWheelEvent zoom{focus,
+                             surface->mapToGlobal(focus),
+                             QPoint{},
+                             QPoint{0, 480},
+                             Qt::NoButton,
+                             Qt::NoModifier,
+                             Qt::NoScrollPhase,
+                             false};
+            QVERIFY(QApplication::sendEvent(surface, &zoom));
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, pixel({575, 425})));
+            capture(QStringLiteral("outgoing"));
+            QVERIFY(activateView(QStringLiteral("Incoming supply and distribution · model")));
+            QTRY_COMPARE_WITH_TIMEOUT(latest().value(QStringLiteral("drawing_view_id")).toString(),
+                                      QStringLiteral("model.overview"),
+                                      180000);
+            auto* browser = window.findChild<QDockWidget*>(QStringLiteral("panel.project-browser"));
+            QVERIFY(browser);
+            auto* items = browser->findChild<QTreeWidget*>();
+            QVERIFY(items);
+            const auto original = items->findItems(QStringLiteral("T01"), Qt::MatchExactly);
+            QCOMPARE(original.size(), 1);
+            items->setCurrentItem(original.first());
+            QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QTableView*>(QStringLiteral(
+                                         "aimora.inspector.field.nameplate.loading")),
+                                     120000);
+            windingTables(window, false);
+        }
+    }
 
   private slots:
     void quickInsertEquipment_data() {
@@ -96,11 +539,16 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QVERIFY(industrial ? window.openDrawingProject(path)
                            : window.createDrawingProject(path, QStringLiteral("Circuit")));
         QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 300000);
+        int frame = 0;
+        const auto capture = [&](const QString& name) {
+            if (industrial)
+                captureWindow(window, QStringLiteral("transformer"), ++frame, name);
+        };
         const auto revision = window.semanticRevision();
         auto* surface =
             window.findChild<QWidget*>(QStringLiteral("aimoraDrawingInteractionSurface"));
         QVERIFY(surface);
-        const QPoint point(surface->width() * 3 / 4, surface->height() * 5 / 6);
+        QPoint point(surface->width() * 3 / 4, surface->height() * 5 / 6);
         QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY(QApplication::activePopupWidget());
         auto* field = QApplication::activePopupWidget()->findChild<QLineEdit*>();
@@ -111,15 +559,23 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTest::keyClick(field, Qt::Key_Escape);
         QTRY_VERIFY(!QApplication::activePopupWidget());
         QCOMPARE(window.semanticRevision(), revision);
-        QTest::keyClick(surface, Qt::Key_Insert);
+        auto* add = window.findChild<QPushButton*>(QStringLiteral("aimora.canvas.addEquipment"));
+        QVERIFY(add && add->isVisible());
+        QTest::mouseClick(add, Qt::LeftButton);
+        QTRY_VERIFY(QApplication::activePopupWidget());
+        QTest::keyClick(QApplication::activePopupWidget()->findChild<QLineEdit*>(), Qt::Key_Escape);
+        QTRY_VERIFY(!QApplication::activePopupWidget());
+        QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, point));
+        QTest::keyClick(surface, industrial ? Qt::Key_Insert : Qt::Key_R);
         QTRY_VERIFY(QApplication::activePopupWidget());
         field = QApplication::activePopupWidget()->findChild<QLineEdit*>();
         QVERIFY(field);
-        QTest::keyClicks(field, industrial ? "3w" : "resistor");
+        QCOMPARE(field->text(), industrial ? QString{} : QStringLiteral("r"));
+        QTest::keyClicks(field, industrial ? "3w" : "esistor");
         QTest::keyClick(field, Qt::Key_Return);
         QTRY_VERIFY(!QApplication::activePopupWidget());
-        QCOMPARE(window.semanticRevision(), revision);
         if (industrial) {
+            QCOMPARE(window.semanticRevision(), revision);
             auto* model = window.findChild<QComboBox*>(QStringLiteral("aimora.placement.model"));
             QVERIFY(model);
             QCOMPARE(model->currentData().toJsonObject().value(QStringLiteral("id")).toString(),
@@ -132,10 +588,49 @@ class JuliaDraftingIntegrationTests final : public QObject {
             rating->setText(QStringLiteral("0.1"));
             voltage->setText(QStringLiteral("0.23"));
             QCOMPARE(window.semanticRevision(), revision);
+            // The required-input dock opens before the user chooses the final position.
+            QCoreApplication::processEvents();
+            point = window.drawingWorkspace()
+                        ->precisionViewport()
+                        .pixelPoint({80, 70}, surface->size())
+                        .toPoint();
+            QVERIFY(surface->rect().contains(point));
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, point));
+            capture(QStringLiteral("placement"));
+            QTest::keyClick(surface, Qt::Key_R);
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, point);
+        } else {
+            QVERIFY(!window.findChild<QComboBox*>(QStringLiteral("aimora.placement.model")));
         }
-        QTest::keyClick(surface, Qt::Key_R);
-        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, point);
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != revision, 240000);
+        auto* workspace = window.drawingWorkspace();
+        QTRY_COMPARE_WITH_TIMEOUT(workspace->selection().size(), 1, 120000);
+        auto* heading = window.findChild<QLabel*>(QStringLiteral("aimora.inspector.identity"));
+        QVERIFY(heading);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            heading->text().startsWith(industrial ? QStringLiteral("T1 ") : QStringLiteral("R1 ")),
+            120000);
+        if (industrial) {
+            const auto scene = workspace->sceneSurface()->scene();
+            QVERIFY(scene);
+            bool found = false;
+            for (const auto& item : scene->symbolInstances()) {
+                if (!workspace->selection().contains(item.id))
+                    continue;
+                const auto target = workspace->precisionViewport().pixelPoint(
+                    item.transform.map(QPointF{}), surface->size());
+                qInfo() << "Placed transformer at" << target << "requested" << point;
+                QVERIFY(window.property("aimoraCrossedLabel").toString().isEmpty());
+                QVERIFY(QLineF(target, point).length() < 10);
+                found = true;
+            }
+            QVERIFY(found);
+        }
+        capture(QStringLiteral("inserted"));
+        const auto afterInsert = window.semanticRevision();
+        QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
+        QTest::keyClick(surface, Qt::Key_Escape);
+        QCOMPARE(window.semanticRevision(), afterInsert);
         auto* tree = window.findChild<QDockWidget*>(QStringLiteral("panel.project-browser"));
         QVERIFY(tree);
         auto* items = tree->findChild<QTreeWidget*>();
@@ -144,48 +639,301 @@ class JuliaDraftingIntegrationTests final : public QObject {
                      ->findItems(industrial ? QStringLiteral("T1") : QStringLiteral("R1"),
                                  Qt::MatchExactly)
                      .isEmpty());
-        if (industrial) {
+        {
+            if (industrial) {
+                const auto before = window.semanticRevision();
+                const auto count = workspace->dispatchedCanonicalEditCount();
+                const auto where = QPoint(surface->width() / 5, surface->height() * 5 / 6);
+                QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, where);
+                QTRY_VERIFY(QApplication::activePopupWidget());
+                auto* search = QApplication::activePopupWidget()->findChild<QLineEdit*>();
+                QVERIFY(search);
+                QTest::keyClicks(search, "transformer");
+                QTest::keyClick(search, Qt::Key_Return);
+                QTRY_VERIFY(!QApplication::activePopupWidget());
+                QCOMPARE(workspace->dispatchedCanonicalEditCount(), count + 1);
+                QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    heading->text().startsWith(QStringLiteral("T2 · Two-winding nameplate")),
+                    120000);
+                QCOMPARE(workspace->selection().size(), 1);
+                capture(QStringLiteral("default-transformer"));
+                QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    items->findItems(QStringLiteral("T2"), Qt::MatchExactly).isEmpty(), 180000);
+            }
             const auto placed = window.semanticRevision();
-            const auto original = items->findItems(QStringLiteral("T01"), Qt::MatchExactly);
+            const auto original = items->findItems(
+                industrial ? QStringLiteral("T01") : QStringLiteral("R1"), Qt::MatchExactly);
             QCOMPARE(original.size(), 1);
             items->setCurrentItem(original.first());
             const auto selector = [&window] {
                 return window.findChild<QComboBox*>(
                     QStringLiteral("aimora.inspector.field.model.id"));
             };
-            const auto two = QStringLiteral("transformer.two_winding");
-            const auto three = QStringLiteral("transformer.three_winding");
-            QTRY_VERIFY_WITH_TIMEOUT(selector() && selector()->currentData().toString() == two,
+            const auto basic = industrial ? QStringLiteral("transformer.two_winding")
+                                          : QStringLiteral("resistor.linear");
+            const auto detailed = industrial ? QStringLiteral("transformer.three_winding")
+                                             : QStringLiteral("resistor.rated_linear");
+            QTRY_VERIFY_WITH_TIMEOUT(selector() && selector()->currentData().toString() == basic,
                                      120000);
-            const auto chooseThree = [&] {
-                selector()->setCurrentIndex(selector()->findData(three));
+            const auto chooseModel = [&] {
+                selector()->setCurrentIndex(selector()->findData(detailed));
             };
-            chooseThree();
-            QCOMPARE(selector()->currentData().toString(), three);
+            const auto selectedSymbol = [&] {
+                const auto scene = workspace->sceneSurface()->scene();
+                for (const auto& instance : scene->symbolInstances())
+                    if (workspace->selection().selectedIds().contains(instance.id))
+                        return instance;
+                return aimora::studio::canvas::SymbolInstance{};
+            };
+            const auto geometryKey = [&] {
+                const auto instance = selectedSymbol();
+                return instance.id ? workspace->sceneSurface()
+                                         ->scene()
+                                         ->symbolGeometries()
+                                         .at(instance.geometryIndex)
+                                         .key
+                                   : quint64{};
+            };
+            const auto workingZoom = [&](int steps = -14) {
+                QVERIFY(workspace->zoomToSelection());
+                // Leave room to see the attached leads, tag and subsequent enlargement.
+                const auto center = surface->rect().center();
+                QWheelEvent wheel{center,
+                                  surface->mapToGlobal(center),
+                                  QPoint{},
+                                  QPoint{0, steps * 120},
+                                  Qt::NoButton,
+                                  Qt::NoModifier,
+                                  Qt::NoScrollPhase,
+                                  false};
+                QVERIFY(QApplication::sendEvent(surface, &wheel));
+            };
+            if (industrial)
+                workingZoom();
+            capture(QStringLiteral("two-winding"));
+            const auto basicKey = geometryKey();
+            QVERIFY(basicKey);
+            chooseModel();
+            QCOMPARE(selector()->currentData().toString(), detailed);
+            const auto proposed = geometryKey();
+            QVERIFY(proposed);
+            QCOMPARE(proposed != basicKey, industrial);
+            if (industrial) {
+                QCOMPARE(workspace->pendingEquipmentPins().size(), 3);
+                QVERIFY(heading->text().contains(selector()->currentText()));
+                auto* preview =
+                    window.findChild<QLabel*>(QStringLiteral("aimora.inspector.model.preview"));
+                QVERIFY(preview &&
+                        preview->text().contains(QStringLiteral("Pending version 1.1.0")));
+                QVERIFY(preview->text().contains(QStringLiteral("Applied version 1.0.0")));
+                capture(QStringLiteral("three-winding-preview"));
+            }
             auto* revert =
                 window.findChild<QPushButton*>(QStringLiteral("aimora.inspector.revert"));
             QVERIFY(revert && revert->isEnabled());
             revert->click();
-            QCOMPARE(selector()->currentData().toString(), two);
+            QCOMPARE(selector()->currentData().toString(), basic);
             QCOMPARE(window.semanticRevision(), placed);
-            chooseThree();
-            for (const auto& input :
-                 {std::pair{QStringLiteral("rating"), QStringLiteral("0.1")},
-                  std::pair{QStringLiteral("voltage"), QStringLiteral("0.23")}}) {
-                auto* edit = window.findChild<QLineEdit*>(
-                    QStringLiteral("aimora.inspector.field.nameplate.tertiary.") + input.first);
-                QVERIFY(edit && edit->isVisible());
-                edit->setText(input.second);
-                QVERIFY(QMetaObject::invokeMethod(edit, "editingFinished"));
-            }
+            QCOMPARE(geometryKey(), basicKey);
+            QVERIFY(workspace->pendingEquipmentPins().isEmpty());
+            chooseModel();
             auto* apply = window.findChild<QPushButton*>(QStringLiteral("aimora.inspector.apply"));
             QVERIFY(apply && apply->isEnabled());
-            apply->click();
+            auto* inspector = window.findChild<aimora::studio::inspector::SchemaInspectorWidget*>();
+            QVERIFY(inspector);
+            const auto pendingValue = [inspector](const QString& name) {
+                const auto changes =
+                    inspector->pendingCommitRequest().value(QStringLiteral("edits")).toArray();
+                for (const auto& change : changes)
+                    if (change.toObject().value(QStringLiteral("path")).toString() ==
+                        QStringLiteral("nameplate.") + name)
+                        return change.toObject().value(QStringLiteral("value"));
+                return QJsonValue{};
+            };
+            window.activateWindow();
+            QTRY_VERIFY(window.isActiveWindow());
+            const auto enter = [&window](
+                                   const QString& fieldName, const QString& value, Qt::Key finish) {
+                auto* edit = window.findChild<QLineEdit*>(
+                    QStringLiteral("aimora.inspector.field.nameplate.") + fieldName);
+                QVERIFY(edit && edit->isVisible());
+                for (auto* parent = edit->parentWidget(); parent; parent = parent->parentWidget())
+                    if (auto* scroll = qobject_cast<QScrollArea*>(parent))
+                        scroll->ensureWidgetVisible(edit);
+                QTest::mouseClick(edit, Qt::LeftButton);
+                QTRY_VERIFY(edit->hasFocus());
+                edit->selectAll();
+                QTest::keyClicks(edit, value);
+                if (finish != Qt::Key_unknown)
+                    QTest::keyClick(edit, finish);
+                QCOMPARE(edit->text(), value);
+                if (finish == Qt::Key_Tab)
+                    QVERIFY(!edit->hasFocus());
+                if (finish == Qt::Key_unknown)
+                    QVERIFY(edit->hasFocus());
+            };
+            if (industrial) {
+                enter(QStringLiteral("tertiary.rating"), QStringLiteral("0.09"), Qt::Key_Return);
+                QCOMPARE(pendingValue(QStringLiteral("tertiary.rating")).toString(),
+                         QStringLiteral("0.09"));
+                QTest::mouseClick(apply, Qt::LeftButton);
+                auto* status = window.findChild<QLabel*>(QStringLiteral("aimora.inspector.status"));
+                QVERIFY(status);
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    status->text().contains(QStringLiteral("tertiary.voltage")), 120000);
+                QCOMPARE(window.semanticRevision(), placed);
+                QCOMPARE(geometryKey(), basicKey);
+                QVERIFY(workspace->pendingEquipmentPins().isEmpty());
+                auto* issue =
+                    window.findChild<QLabel*>(QStringLiteral("aimora.inspector.fieldError"));
+                QVERIFY(issue && issue->isVisible());
+                capture(QStringLiteral("validation"));
+                enter(QStringLiteral("tertiary.voltage"), QStringLiteral("0.23"), Qt::Key_Tab);
+                enter(QStringLiteral("tertiary.rating"), QStringLiteral("0.1"), Qt::Key_unknown);
+                QCOMPARE(pendingValue(QStringLiteral("tertiary.voltage")).toString(),
+                         QStringLiteral("0.23"));
+                QCOMPARE(pendingValue(QStringLiteral("tertiary.rating")).toString(),
+                         QStringLiteral("0.1"));
+                QCOMPARE(geometryKey(), proposed);
+                QCOMPARE(workspace->pendingEquipmentPins().size(), 3);
+            } else {
+                enter(QStringLiteral("dissipation"), QStringLiteral("2"), Qt::Key_unknown);
+            }
+            capture(QStringLiteral("pending"));
+            QTest::mouseClick(apply, Qt::LeftButton);
             QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != placed, 180000);
+            QTRY_COMPARE_WITH_TIMEOUT(geometryKey(), proposed, 120000);
+            QTRY_VERIFY_WITH_TIMEOUT(workspace->pendingEquipmentPins().isEmpty(), 120000);
+            if (industrial) {
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    selector() && selector()->currentData().toString() == detailed, 120000);
+                QVERIFY(heading->text().contains(selector()->currentText()));
+                capture(QStringLiteral("applied"));
+                const auto edited = window.semanticRevision();
+                windingTables(window, true);
+                if (QTest::currentTestFailed())
+                    return;
+                const auto lastRatio = [&] {
+                    return pendingValue(QStringLiteral("tap_schedule"))
+                        .toArray()
+                        .at(0)
+                        .toObject()
+                        .value(QStringLiteral("signed_ratio"))
+                        .toString();
+                };
+                QVERIFY(lastRatio().isEmpty());
+                capture(QStringLiteral("active-cell"));
+                QTest::mouseClick(apply, Qt::LeftButton);
+                QCOMPARE(lastRatio(), QStringLiteral("0.975"));
+                QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != edited, 180000);
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    selector() && selector()->currentData().toString() == detailed, 120000);
+                windingTables(window, false);
+                if (QTest::currentTestFailed())
+                    return;
+                const auto settled = [&] {
+                    QVERIFY(heading->text().startsWith(QStringLiteral("T01 · ")));
+                    if (heading->text().contains(QStringLiteral("Refreshing"))) {
+                        QVERIFY(!inspector->document());
+                        QVERIFY(!apply->isEnabled());
+                    }
+                    QTRY_VERIFY_WITH_TIMEOUT(inspector->document() &&
+                                                 inspector->document()->identity.assetId ==
+                                                     QStringLiteral("asset.t01") &&
+                                                 selector() &&
+                                                 selector()->currentData().toString() == detailed,
+                                             120000);
+                    QCOMPARE(heading->text(), QStringLiteral("T01 · Three-winding nameplate"));
+                };
+                const auto change = [&](const QString& action, const QString& input) {
+                    const auto previous = window.semanticRevision();
+                    const auto zoom = workspace->precisionViewport().zoom;
+                    const auto control = [&] { return window.findChild<QPushButton*>(action); };
+                    QTRY_VERIFY_WITH_TIMEOUT(control() && control()->isEnabled(), 120000);
+                    QTimer::singleShot(0, &window, [input] {
+                        if (auto* dialog =
+                                qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                            dialog->setTextValue(input);
+                            dialog->accept();
+                        }
+                    });
+                    QTest::mouseClick(control(), Qt::LeftButton);
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != previous, 180000);
+                    QCOMPARE(workspace->precisionViewport().zoom, zoom);
+                    QCOMPARE(geometryKey(), proposed);
+                };
+                change(QStringLiteral("aimora.inspector.moveBy"), QStringLiteral("4,2"));
+                if (QTest::currentTestFailed())
+                    return;
+                capture(QStringLiteral("refreshing"));
+                settled();
+                capture(QStringLiteral("displacement"));
+                const auto moved = selectedSymbol().transform;
+                change(QStringLiteral("aimora.inspector.symbolSize"), QStringLiteral("1.5"));
+                if (QTest::currentTestFailed())
+                    return;
+                settled();
+                capture(QStringLiteral("scaled"));
+                const auto scaled = selectedSymbol().transform;
+                QCOMPARE(scaled.map(QPointF{}), moved.map(QPointF{}));
+                QVERIFY(qFuzzyCompare(scaled.determinant(), 2.25 * moved.determinant()));
+                for (const auto& command : {QStringLiteral("undo"), QStringLiteral("redo")}) {
+                    const auto before = window.semanticRevision();
+                    QVERIFY(workspace->executeCommandText(command));
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+                    settled();
+                    capture(command);
+                    QCOMPARE(selectedSymbol().transform,
+                             command == QStringLiteral("undo") ? moved : scaled);
+                }
+                for (const bool fit : {true, false}) {
+                    if (fit) {
+                        QVERIFY(workspace->zoomToExtents());
+                    } else {
+                        workingZoom();
+                    }
+                    const auto zoom = workspace->precisionViewport().zoom;
+                    const auto start = selectedSymbol().transform.map(QPointF{});
+                    const auto down = workspace->precisionViewport()
+                                          .pixelPoint(start, surface->size())
+                                          .toPoint() -
+                                      QPoint(6, 5);
+                    const auto end = down + QPoint(40, 0);
+                    const auto before = window.semanticRevision();
+                    QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, down);
+                    QTest::mouseMove(surface, end);
+                    QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, end);
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+                    QCOMPARE(geometryKey(), proposed);
+                    QCOMPARE(workspace->precisionViewport().zoom, zoom);
+                    QVERIFY(selectedSymbol().transform.map(QPointF{}).x() > start.x());
+                    settled();
+                    capture(fit ? QStringLiteral("drag-fit") : QStringLiteral("drag-detail"));
+                }
+                QVERIFY(window.property("aimoraCrossedLabel")
+                            .toString()
+                            .contains(QStringLiteral("LV-1")));
+                for (int step = 0; step < 2; ++step) {
+                    const auto previous = window.semanticRevision();
+                    QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != previous, 180000);
+                    settled();
+                }
+                QVERIFY(workspace->zoomToExtents());
+                QCOMPARE(selectedSymbol().transform, scaled);
+                QVERIFY(window.property("aimoraCrossedLabel").toString().isEmpty());
+                capture(QStringLiteral("clearance"));
+                workingZoom(-15);
+                QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, QPoint{60, 110}));
+                capture(QStringLiteral("caption"));
+                QVERIFY(workspace->zoomToExtents());
+            }
         }
         QVERIFY(window.saveDrawingProject());
         QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
-        if (industrial) {
+        {
             QFile saved(path);
             QVERIFY(saved.open(QIODevice::ReadOnly));
             const auto views = QJsonDocument::fromJson(saved.readAll())
@@ -195,9 +943,10 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QStringList models;
             for (const auto asset : views.value(QStringLiteral("assets")).toArray()) {
                 const auto record = asset.toObject();
-                if (record.value(QStringLiteral("identity"))
-                        .toObject()
-                        .value(QStringLiteral("id")) != QStringLiteral("asset.t01"))
+                if (industrial &&
+                    record.value(QStringLiteral("identity"))
+                            .toObject()
+                            .value(QStringLiteral("id")) != QStringLiteral("asset.t01"))
                     continue;
                 for (const auto property : record.value(QStringLiteral("common")).toArray()) {
                     const auto savedField = property.toObject();
@@ -208,10 +957,20 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                           .toString());
                 }
             }
-            QCOMPARE(models, QStringList{QStringLiteral("transformer.three_winding")});
+            QCOMPARE(models,
+                     QStringList{industrial ? QStringLiteral("transformer.three_winding")
+                                            : QStringLiteral("resistor.rated_linear")});
         }
+        const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
+        if (industrial && !output.isEmpty())
+            QVERIFY(QFile::copy(path, QDir(output).filePath(QStringLiteral("sized.aimora.yaml"))));
+        exerciseFeeder(window, *service.client(), path, industrial);
         service.stop();
-        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 15000);
+        // QTRY stops polling after an earlier failed check, even during teardown.
+        const bool stopped = QTest::qWaitFor(
+            [&service] { return service.state() == ServiceProcess::State::Stopped; }, 15000);
+        qInfo() << "Service stopped" << stopped;
+        QVERIFY(stopped);
     }
 
     void nativeUnboundRouteAliasesRecoverAndPersist() {
@@ -1109,10 +1868,9 @@ class JuliaDraftingIntegrationTests final : public QObject {
             if (auto* error = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
                 errors.append(error->text());
                 error->reject();
-            } else if (auto* scale =
-                           qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            } else if (auto* scale = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
                        scale != nullptr &&
-                           scale->windowTitle() == QStringLiteral("Scale Drafting Objects")) {
+                       scale->windowTitle() == QStringLiteral("Scale Drafting Objects")) {
                 errors.append(QStringLiteral("Ellipse grip already supplied both scale factors."));
                 scale->reject();
             }
@@ -1177,9 +1935,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != resizeBase || !errors.isEmpty(),
                                  120000);
         QVERIFY2(errors.isEmpty(), qPrintable(errors.join(QStringLiteral("; "))));
-        const auto resized = ownerItem(responseScene(), owners[1])
-                                 .value(QStringLiteral("ellipse_bounds"))
-                                 .toArray();
+        const auto resized =
+            ownerItem(responseScene(), owners[1]).value(QStringLiteral("ellipse_bounds")).toArray();
         QCOMPARE(resized, (QJsonArray{QJsonArray{40, 80}, QJsonArray{160, 120}}));
         const QString resizedRevision = window.semanticRevision();
         QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
@@ -4213,10 +4970,10 @@ class JuliaDraftingIntegrationTests final : public QObject {
         auto* surface = workspace->interactionSurface();
         const auto textScene = workspace->sceneSurface()->scene();
         QCOMPARE(textScene->texts().size(), 1);
-        const QPoint textPixel = workspace->precisionViewport()
-                                     .pixelPoint(textScene->texts().front().bounds.center(),
-                                                 surface->size())
-                                     .toPoint();
+        const QPoint textPixel =
+            workspace->precisionViewport()
+                .pixelPoint(textScene->texts().front().bounds.center(), surface->size())
+                .toPoint();
         QVERIFY(surface->rect().contains(textPixel));
         const QString beforeEdit = window.semanticRevision();
         const auto beforeCancelReplies = responses.size();

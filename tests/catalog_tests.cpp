@@ -175,12 +175,23 @@ void CatalogTests::rejectsDuplicateEntries() {
 }
 
 void CatalogTests::quickInsertSharesAvailabilityAndLeavesLibraryFiltersAlone() {
+    QJsonObject placement{
+        {QStringLiteral("bounds"), QJsonArray{-10, 10, -10, 10}},
+        {QStringLiteral("terminals"),
+         QJsonArray{QStringLiteral("secondary"), QStringLiteral("primary")}},
+        {QStringLiteral("snap_role"), QStringLiteral("primary")},
+        {QStringLiteral("terminal_points"), QJsonArray{QJsonArray{10, 0}, QJsonArray{-10, 0}}}};
+    QCOMPARE(previewPinOffset(placement), QPointF(-12, 0));
+    placement.insert(QStringLiteral("snap_role"), QStringLiteral("absent"));
+    QCOMPARE(previewPinOffset(placement), QPointF{});
     CatalogLibraryWidget widget;
     widget.setSearchQuery(QStringLiteral("Busbar"));
     const auto before = widget.visibleEntryIds();
     widget.setPlacementContext({{breakerId, QJsonObject{{QStringLiteral("available"), true}}}});
     widget.show();
-    QSignalSpy spy{&widget, &CatalogLibraryWidget::placementRequested};
+    QSignalSpy spy{&widget, &CatalogLibraryWidget::quickPlacementRequested};
+    QSignalSpy staged{&widget, &CatalogLibraryWidget::placementRequested};
+    QSignalSpy commands{&widget, &CatalogLibraryWidget::canvasCommandRequested};
     widget.showQuickInsert(widget.mapToGlobal(QPoint(12, 12)));
     auto* popup = QApplication::activePopupWidget();
     QVERIFY(popup);
@@ -215,7 +226,31 @@ void CatalogTests::quickInsertSharesAvailabilityAndLeavesLibraryFiltersAlone() {
     widget.setSearchQuery(QStringLiteral("3w"));
     QVERIFY(widget.previewDroppedModel(transformer));
     QCOMPARE(widget.placementQuery(), QStringLiteral("3w"));
+    QCOMPARE(staged.count(), 1);
+    QCOMPARE(staged.last().first().toString(), transformer);
+    widget.showQuickInsert(widget.mapToGlobal(QPoint(20, 20)), QStringLiteral("tra"));
+    popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    field = popup->findChild<QLineEdit*>();
+    list = popup->findChild<QAbstractItemView*>();
+    QVERIFY(field && list);
+    QCOMPARE(field->text(), QStringLiteral("tra"));
+    QKeyEvent repeated(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QString{}, true);
+    QApplication::sendEvent(field, &repeated);
+    QCOMPARE(spy.count(), 1);
+    QTest::mouseClick(list->viewport(),
+                      Qt::LeftButton,
+                      Qt::NoModifier,
+                      list->visualRect(list->currentIndex()).center());
+    QCOMPARE(spy.count(), 2);
     QCOMPARE(spy.last().first().toString(), transformer);
+    QVERIFY(!QApplication::activePopupWidget());
+    widget.showQuickInsert(
+        widget.mapToGlobal(QPoint(20, 20)), QStringLiteral("l"), {QStringLiteral("l")});
+    popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    QTest::keyClick(popup->findChild<QLineEdit*>(), Qt::Key_Return);
+    QCOMPARE(commands.count(), 1);
     QCOMPARE(spy.count(), 2);
 }
 

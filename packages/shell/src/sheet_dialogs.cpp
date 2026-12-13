@@ -449,8 +449,8 @@ void plotSheets(QWidget* parent,
                     .arg(index + 1));
             return;
         }
-        if (decoded.possibleTitleOverlap || mayClipLabel(*decoded.scene) ||
-            mayOverlapLabels(*decoded.scene))
+        if (decoded.possibleTitleOverlap || !decoded.crossedLabel.isEmpty() ||
+            mayClipLabel(*decoded.scene) || mayOverlapLabels(*decoded.scene))
             overlaps.append(QString::number(index + 1));
         remaining -= decoded.scene->statistics().estimatedBytes;
         if (remaining < 0) {
@@ -467,8 +467,7 @@ void plotSheets(QWidget* parent,
         QMessageBox::warning(
             parent,
             title,
-            trSheet(
-                "Check for clipped or overlapping labels or title overlap on sheets %1. Continue?")
+            trSheet("Check label clipping, overlap and wire crossings on sheets %1. Continue?")
                 .arg(overlaps.join(QStringLiteral(", "))),
             QMessageBox::Ok | QMessageBox::Cancel,
             QMessageBox::Cancel) != QMessageBox::Ok)
@@ -607,6 +606,9 @@ void previewSheet(QWidget* parent,
             issues.append(trSheet("A label may be clipped. Check the paper or viewport boundary."));
         if (next.scene && mayOverlapLabels(*next.scene))
             issues.append(trSheet("Labels may overlap. Check their positions before printing."));
+        if (!next.crossedLabel.isEmpty())
+            issues.append(
+                trSheet("A wire may cross “%1”. Check its clearance.").arg(next.crossedLabel));
         if (next.possibleTitleOverlap)
             issues.append(trSheet("Drawing geometry may overlap the title block."));
         if (!next.indexWarning.isEmpty())

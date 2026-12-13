@@ -8,6 +8,7 @@
 #include <QFontMetricsF>
 #include <QHash>
 #include <QJsonArray>
+#include <QLineF>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
@@ -15,6 +16,34 @@
 #include <limits>
 
 namespace aimora::studio::shell {
+
+namespace {
+QString crossedRouteLabel(const DrawingSceneDecodeResult& drawing, const QRectF& visible = {}) {
+    if (drawing.routeNodes.isEmpty())
+        return {};
+    const auto& segments = drawing.scene->segments();
+    for (const auto& text : drawing.scene->texts()) {
+        const auto box = visible.isValid() ? text.bounds.intersected(visible) : text.bounds;
+        if (box.isEmpty())
+            continue;
+        for (const auto& hit : drawing.scene->spatialIndex().query(box)) {
+            if (hit.kind != canvas::SceneItemKind::Segment || !drawing.routeNodes.contains(hit.id))
+                continue;
+            const QLineF line(segments.starts.at(hit.index), segments.ends.at(hit.index));
+            const auto crosses = [&](QPointF start, QPointF end) {
+                return line.intersects(QLineF(start, end), nullptr) == QLineF::BoundedIntersection;
+            };
+            if (box.contains(line.p1()) || box.contains(line.p2()) ||
+                crosses(box.topLeft(), box.bottomLeft()) ||
+                crosses(box.topRight(), box.bottomRight()) ||
+                crosses(box.topLeft(), box.topRight()) ||
+                crosses(box.bottomLeft(), box.bottomRight()))
+                return text.text.simplified().left(64);
+        }
+    }
+    return {};
+}
+} // namespace
 
 DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
                                             const QColor& foreground,
@@ -764,6 +793,12 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
             transform.translate(origin[0].toDouble(), origin[1].toDouble());
             transform.rotate(rotation.toDouble());
             transform.scale(scale, scale);
+            if (result.crossedLabel.isEmpty()) {
+                const QRectF frameRect(
+                    clip[0].toDouble(), clip[1].toDouble(), clip[2].toDouble(), clip[3].toDouble());
+                result.crossedLabel =
+                    crossedRouteLabel(nested, transform.inverted().mapRect(frameRect));
+            }
             page.viewports.append(canvas::ModelViewport{
                 QRectF{
                     clip[0].toDouble(), clip[1].toDouble(), clip[2].toDouble(), clip[3].toDouble()},
@@ -812,6 +847,8 @@ DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
         return fail(QStringLiteral("Drawing scene compilation failed."));
     }
     result.scene = compiled.scene;
+    if (result.crossedLabel.isEmpty() && plotFont.isEmpty())
+        result.crossedLabel = crossedRouteLabel(result);
     const auto overlaps = [&](const QRectF& bounds) {
         if (!bounds.isValid() || !result.scene->page())
             return false;

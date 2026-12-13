@@ -5,8 +5,10 @@
 #include "aimora/studio/protocol/service_client.hpp"
 
 #include <QAbstractTableModel>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
 #include <QFont>
 #include <QFormLayout>
 #include <QFrame>
@@ -16,6 +18,7 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -32,10 +35,32 @@
 namespace aimora::studio::inspector {
 namespace {
 
+class InspectionTable final : public QTableView {
+  public:
+    using QTableView::QTableView;
+
+  protected:
+    bool event(QEvent* event) override {
+        if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+            currentIndex().flags().testFlag(Qt::ItemIsEditable)) {
+            const auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_F2 && key->modifiers() == Qt::NoModifier) {
+                // Claim the window history shortcut only within an editable table cell.
+                event->accept();
+                if (event->type() == QEvent::KeyPress && !key->isAutoRepeat() &&
+                    state() != EditingState)
+                    edit(currentIndex());
+                return true;
+            }
+        }
+        return QTableView::event(event);
+    }
+};
+
 class JsonTableModel final : public QAbstractTableModel {
   public:
     explicit JsonTableModel(QJsonArray rows, QObject* parent = nullptr)
-        : QAbstractTableModel{parent}, rows_{std::move(rows)} {
+        : QAbstractTableModel{parent}, rows_(std::move(rows)) {
         QSet<QString> names;
         for (const QJsonValue row : rows_) {
             const QJsonObject object = row.toObject();
@@ -216,8 +241,13 @@ struct SchemaInspectorWidget::State final {
     QJsonArray models;
     std::function<QIcon(const QJsonObject&)> iconProvider;
     QLabel* modelPreview{nullptr};
+    QLabel* previewIcon{nullptr};
+    QString previewId;
+    QString transformBlocker;
+    QSet<QString> changedEditors;
     QLabel* identityLabel{nullptr};
     QLabel* statusLabel{nullptr};
+    QComboBox* jumpToField{nullptr};
     QWidget* sectionContainer{nullptr};
     QVBoxLayout* sectionLayout{nullptr};
     QPushButton* applyButton{nullptr};
@@ -251,6 +281,7 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     state_->statusLabel =
         new QLabel{tr("Select a semantic symbol to request its Julia-owned schema."), this};
     state_->statusLabel->setWordWrap(true);
+    state_->statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     state_->statusLabel->setTextInteractionFlags(Qt::TextSelectableByKeyboard);
     state_->statusLabel->setObjectName(QStringLiteral("aimora.inspector.status"));
     rootLayout->addWidget(state_->statusLabel);
@@ -263,6 +294,27 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     state_->sectionLayout->setContentsMargins(0, 0, 0, 0);
     state_->sectionLayout->addStretch(1);
     scrollArea->setWidget(state_->sectionContainer);
+    auto* jump = new QComboBox(this);
+    state_->jumpToField = jump;
+    jump->setObjectName(QStringLiteral("aimora.inspector.jump"));
+    jump->setAccessibleName(tr("Find a model input"));
+    jump->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    jump->setMinimumContentsLength(12);
+    jump->setEditable(true);
+    jump->setInsertPolicy(QComboBox::NoInsert);
+    jump->lineEdit()->setPlaceholderText(tr("Find input by name or unit…"));
+    jump->completer()->setFilterMode(Qt::MatchContains);
+    jump->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    jump->hide();
+    connect(jump, &QComboBox::activated, this, [this, jump, scrollArea](int index) {
+        auto* editor = state_->editors.value(jump->itemData(index).toString()).editor;
+        jump->setCurrentIndex(-1);
+        if (editor && editor->isVisible()) {
+            scrollArea->ensureWidgetVisible(editor);
+            editor->setFocus(Qt::ShortcutFocusReason);
+        }
+    });
+    rootLayout->addWidget(jump);
     rootLayout->addWidget(scrollArea, 1);
 
     auto* actions = new QGridLayout;
@@ -301,7 +353,12 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     updateActions();
 }
 
-SchemaInspectorWidget::~SchemaInspectorWidget() = default;
+SchemaInspectorWidget::~SchemaInspectorWidget() {
+    // QWidget releases focus after the derived state is gone. A line edit or
+    // table delegate can still emit a final edit while losing focus.
+    for (auto* child : findChildren<QObject*>())
+        QObject::disconnect(child, nullptr, this, nullptr);
+}
 
 void SchemaInspectorWidget::bindServiceClient(protocol::ServiceClient* client) {
     if (state_->client == client) {
@@ -349,7 +406,7 @@ void SchemaInspectorWidget::bindServiceClient(protocol::ServiceClient* client) {
     updateActions();
 }
 
-void SchemaInspectorWidget::inspect(const InspectionIdentity& identity) {
+void SchemaInspectorWidget::inspect(const InspectionIdentity& identity, const QString& designator) {
     if (!identity.isValid()) {
         setStatus(tr("The selected semantic identity is incomplete."), true);
         return;
@@ -359,6 +416,9 @@ void SchemaInspectorWidget::inspect(const InspectionIdentity& identity) {
     state_->draft.clear();
     state_->stale = false;
     renderDocument();
+    state_->identityLabel->setText(
+        tr("%1 · Refreshing…").arg(designator.isEmpty() ? identity.assetId : designator));
+    state_->identityLabel->setToolTip(identity.assetId);
     reloadAuthoritative();
 }
 
@@ -415,7 +475,13 @@ void SchemaInspectorWidget::setModelIconProvider(
 }
 
 void SchemaInspectorWidget::clearPlacementModels() {
+    if (!state_->placement)
+        return;
     delete std::exchange(state_->placement, nullptr);
+    state_->identityLabel->show();
+    state_->statusLabel->show();
+    state_->applyButton->show();
+    state_->revertButton->show();
 }
 
 void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const QString& query) {
@@ -423,18 +489,31 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
     if (models.isEmpty() || models.size() > 256)
         return;
     auto* box = new QGroupBox(tr("New equipment"), this);
+    // A longer placement hint must not resize the canvas between preview and selection.
+    box->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     state_->placement = box;
+    state_->identityLabel->hide();
+    state_->statusLabel->hide();
+    state_->applyButton->hide();
+    state_->revertButton->hide();
     box->setLayout(new QVBoxLayout);
     static_cast<QVBoxLayout*>(layout())->insertWidget(0, box);
     auto* selector = new QComboBox(box);
+    selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    selector->setMinimumContentsLength(12);
     selector->setObjectName(QStringLiteral("aimora.placement.model"));
     selector->setAccessibleName(tr("Model"));
     auto* label = new QLabel(tr("Model"), box);
     label->setBuddy(selector);
     box->layout()->addWidget(label);
     box->layout()->addWidget(selector);
+    auto* placementHelp =
+        new QLabel(tr("Click the drawing to place · R rotates · Esc cancels."), box);
+    placementHelp->setWordWrap(true);
+    box->layout()->addWidget(placementHelp);
     const auto term = query.trimmed().toLower();
     int current = 0;
+    int bestMatch = 0;
     for (const auto value : models) {
         const auto model = value.toObject();
         const auto title = model.value(QStringLiteral("label")).toString();
@@ -442,9 +521,15 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
             continue;
         selector->addItem(
             state_->iconProvider ? state_->iconProvider(model) : QIcon{}, title, model);
-        if (!term.isEmpty() && (title.toLower().startsWith(term) ||
-                                model.value(QStringLiteral("aliases")).toArray().contains(term)))
+        if (term.isEmpty())
+            continue;
+        const bool exact = title.toLower() == term ||
+                           model.value(QStringLiteral("aliases")).toArray().contains(term);
+        const int rank = exact ? 2 : int(title.toLower().startsWith(term));
+        if (rank > bestMatch) {
+            bestMatch = rank;
             current = selector->count() - 1;
+        }
     }
     if (selector->count() == 0)
         return;
@@ -452,7 +537,7 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
     box->layout()->addWidget(fields);
     auto* form = new QFormLayout(fields);
     form->setContentsMargins(0, 0, 0, 0);
-    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
     auto* terminals = new QLabel(box);
     terminals->setWordWrap(true);
     terminals->setTextFormat(Qt::PlainText);
@@ -482,6 +567,9 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
             const auto unit = field.value(QStringLiteral("unit")).toString();
             if (!unit.isEmpty())
                 title += QStringLiteral(" (%1)").arg(unit);
+            auto* caption = new QLabel(title, fields);
+            caption->setWordWrap(true);
+            caption->setTextFormat(Qt::PlainText);
             const auto choices = field.value(QStringLiteral("choices")).toArray();
             if (!choices.isEmpty()) {
                 auto* choice = new QComboBox(fields);
@@ -489,13 +577,16 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
                 choice->addItem(QString{});
                 for (const auto item : choices)
                     choice->addItem(item.toString());
-                form->addRow(title, choice);
+                caption->setBuddy(choice);
+                form->addRow(caption, choice);
                 connect(choice, &QComboBox::currentIndexChanged, fields, updateInputs);
             } else {
                 auto* edit = new QLineEdit(fields);
                 edit->setObjectName(name);
+                edit->setText(field.value(QStringLiteral("default")).toString());
                 edit->setPlaceholderText(tr("Required"));
-                form->addRow(title, edit);
+                caption->setBuddy(edit);
+                form->addRow(caption, edit);
                 connect(edit, &QLineEdit::textChanged, fields, updateInputs);
             }
         }
@@ -508,7 +599,14 @@ void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const 
 }
 
 void SchemaInspectorWidget::renderDocument() {
+    if (!state_->previewId.isEmpty())
+        emit pendingModelChanged({}, {});
+    state_->previewId.clear();
+    state_->changedEditors.clear();
+    state_->jumpToField->clear();
+    state_->jumpToField->hide();
     state_->modelPreview = nullptr;
+    state_->previewIcon = nullptr;
     state_->editors.clear();
     clearLayout(state_->sectionLayout);
     if (!state_->document.has_value()) {
@@ -533,8 +631,9 @@ void SchemaInspectorWidget::renderDocument() {
             sections.append(&section);
     }
     const auto hasEditable = [](const InspectionSection* section) {
-        return std::any_of(section->fields.cbegin(), section->fields.cend(),
-            [](const InspectionField& field) { return !field.readOnly; });
+        return std::any_of(section->fields.cbegin(),
+                           section->fields.cend(),
+                           [](const InspectionField& field) { return !field.readOnly; });
     };
     std::stable_partition(sections.begin(), sections.end(), hasEditable);
     for (const InspectionSection* available : sections) {
@@ -544,7 +643,7 @@ void SchemaInspectorWidget::renderDocument() {
         group->setAccessibleName(section.title);
         auto* form = new QFormLayout{group};
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setRowWrapPolicy(QFormLayout::WrapAllRows);
         if (!section.available) {
             group->setCheckable(true);
             group->setChecked(false);
@@ -582,6 +681,8 @@ void SchemaInspectorWidget::renderDocument() {
                         [this, path = field.path](Qt::CheckState) { stageScalar(path); });
             } else if (field.kind == QStringLiteral("choice")) {
                 auto* editor = new QComboBox{editorContainer};
+                editor->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                editor->setMinimumContentsLength(10);
                 if (value.mixed) {
                     editor->addItem(tr("Mixed values"), QVariant{});
                 }
@@ -606,10 +707,13 @@ void SchemaInspectorWidget::renderDocument() {
                         [this, path = field.path](int) { stageScalar(path); });
             } else if (field.kind == QStringLiteral("table") ||
                        field.kind == QStringLiteral("curve")) {
-                auto* table = new QTableView{editorContainer};
+                auto* table = new InspectionTable{editorContainer};
                 auto* model = new JsonTableModel{value.value.toArray(), table};
                 model->setEditable(!field.readOnly);
                 table->setModel(model);
+                // Keep the stable row key in the model without displacing editable columns.
+                table->setColumnHidden(0, true);
+                table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
                 table->setSelectionBehavior(QAbstractItemView::SelectRows);
                 table->setSelectionMode(QAbstractItemView::SingleSelection);
                 table->horizontalHeader()->setStretchLastSection(true);
@@ -667,6 +771,10 @@ void SchemaInspectorWidget::renderDocument() {
                 }
                 binding.editor = editor;
                 editorLayout->addWidget(editor, 1);
+                connect(editor, &QLineEdit::textChanged, this, [this, path = field.path]() {
+                    state_->changedEditors.insert(path);
+                    stageScalar(path);
+                });
                 connect(editor, &QLineEdit::editingFinished, this, [this, path = field.path]() {
                     stageScalar(path);
                 });
@@ -705,7 +813,16 @@ void SchemaInspectorWidget::renderDocument() {
                 binding.editor->setAccessibleDescription(details);
             }
             state_->editors.insert(field.path, binding);
-            if (field.readOnly && binding.editor->sizeHint().width() > 220) {
+            if (field.readOnly && field.path == QStringLiteral("model.version") &&
+                !state_->models.isEmpty()) {
+                form->addRow(tr("Applied version"), editorContainer);
+            } else if (field.label.size() > 20) {
+                auto* caption = new QLabel(field.label, group);
+                caption->setWordWrap(true);
+                caption->setTextFormat(Qt::PlainText);
+                caption->setBuddy(binding.editor);
+                form->addRow(caption, editorContainer);
+            } else if (field.readOnly && binding.editor->sizeHint().width() > 220) {
                 auto* caption = new QLabel{field.label, group};
                 caption->setBuddy(binding.editor);
                 form->addRow(caption);
@@ -719,7 +836,28 @@ void SchemaInspectorWidget::renderDocument() {
                 state_->modelPreview->setTextFormat(Qt::PlainText);
                 state_->modelPreview->setObjectName(
                     QStringLiteral("aimora.inspector.model.preview"));
-                form->addRow(state_->modelPreview);
+                state_->previewIcon = new QLabel(group);
+                state_->previewIcon->setObjectName(QStringLiteral("aimora.inspector.model.symbol"));
+                form->addRow(state_->previewIcon, state_->modelPreview);
+            }
+            if ((field.path == QStringLiteral("model.id") && !state_->models.isEmpty()) ||
+                (state_->models.isEmpty() && field.path == QStringLiteral("asset.name") &&
+                 !field.readOnly && document.selectionCount == 1 &&
+                 !document.identity.projectionId.isEmpty())) {
+                auto* move = new QPushButton(tr("Move by…"), group);
+                auto* size = new QPushButton(tr("Symbol size…"), group);
+                move->setObjectName(QStringLiteral("aimora.inspector.moveBy"));
+                size->setObjectName(QStringLiteral("aimora.inspector.symbolSize"));
+                move->setToolTip(tr("Enter horizontal and vertical displacement in drawing units"));
+                size->setToolTip(
+                    tr("Scale the selected symbol about its center without changing zoom"));
+                connect(move, &QPushButton::clicked, this, [this] {
+                    emit equipmentTransformRequested(false);
+                });
+                connect(size, &QPushButton::clicked, this, [this] {
+                    emit equipmentTransformRequested(true);
+                });
+                form->addRow(move, size);
             }
         }
         state_->sectionLayout->addWidget(group);
@@ -741,6 +879,19 @@ void SchemaInspectorWidget::previewSelectedModel() {
         const auto model = option.toObject();
         if (model.value(QStringLiteral("id")).toString() != id)
             continue;
+        const bool pending =
+            state_->document->values.value(QStringLiteral("model.id")).value.toString() != id;
+        const auto pendingId = pending ? id : QString{};
+        if (state_->previewId != pendingId) {
+            state_->previewId = pendingId;
+            emit pendingModelChanged(state_->document->identity.projectionId,
+                                     pending ? model : QJsonObject{});
+        }
+        const auto name =
+            state_->document->values.value(QStringLiteral("asset.name")).value.toString();
+        state_->identityLabel->setText(tr("%1 · %2").arg(name, combo->currentText()));
+        state_->previewIcon->setPixmap(combo->itemIcon(combo->currentIndex()).pixmap(84, 60));
+        state_->previewIcon->setAccessibleName(combo->currentText());
         const auto paths = jsonStringArray(model.value(QStringLiteral("paths")));
         QStringList conflicts;
         QHash<QString, QJsonValue> staged;
@@ -767,16 +918,35 @@ void SchemaInspectorWidget::previewSelectedModel() {
                                 !cell.value().toString().isEmpty();
             }
             const bool applicable = paths.contains(it.key());
-            if (!applicable && supplied)
+            const auto choices =
+                model.value(QStringLiteral("choices")).toObject().value(it.key()).toArray();
+            if (supplied && (!applicable || (!choices.isEmpty() && !choices.contains(value))))
                 conflicts.append(it->field.label);
             form->setRowVisible(container, applicable || supplied);
             visible[group] |= applicable || supplied;
         }
         for (auto it = visible.cbegin(); it != visible.cend(); ++it)
             it.key()->setVisible(it.value());
+        auto* jump = state_->jumpToField;
+        if (jump->property("modelId").toString() != id || jump->count() == 0) {
+            jump->clear();
+            jump->setProperty("modelId", id);
+            for (const auto& path : paths) {
+                const auto binding = state_->editors.value(path);
+                if (binding.editor && !binding.field.readOnly)
+                    jump->addItem(binding.field.label, path);
+            }
+            jump->setCurrentIndex(-1);
+            jump->setVisible(jump->count() > 8);
+        }
         const auto terminals = jsonStringArray(model.value(QStringLiteral("terminals")));
-        auto summary =
-            tr("%1 · %2").arg(combo->currentText(), terminals.join(QStringLiteral(" · ")));
+        auto summary = tr("%1 · %2").arg(pending ? tr("Pending model") : tr("Applied model"),
+                                         terminals.join(QStringLiteral(" · ")));
+        if (pending)
+            summary += tr("\nPending version %1 · Applied version %2")
+                           .arg(model.value(QStringLiteral("version")).toString(),
+                                state_->document->values.value(QStringLiteral("model.version"))
+                                    .value.toString());
         if (!conflicts.isEmpty())
             summary += tr("\nClear incompatible values before applying: %1")
                            .arg(conflicts.join(QStringLiteral(", ")));
@@ -785,10 +955,34 @@ void SchemaInspectorWidget::previewSelectedModel() {
     }
 }
 
+void SchemaInspectorWidget::setTransformBlocker(const QString& reason) {
+    if (state_->transformBlocker != reason) {
+        state_->transformBlocker = reason;
+        updateActions();
+    }
+}
+
 void SchemaInspectorWidget::updateActions() {
     const bool available = state_->document.has_value();
     const bool pending = !state_->pending.isEmpty();
     const bool connected = state_->client != nullptr && state_->client->isReady();
+    QString reason = state_->transformBlocker;
+    if (!connected || !available || state_->stale)
+        reason = tr("Reload the selected equipment from the project service.");
+    else if (pending)
+        reason = tr("Wait for the current edit to finish.");
+    else if (state_->draft.isDirty())
+        reason = tr("Apply or revert your changes before moving or sizing the symbol.");
+    for (const auto& id :
+         {QStringLiteral("aimora.inspector.moveBy"), QStringLiteral("aimora.inspector.symbolSize")})
+        if (auto* control = findChild<QPushButton*>(id)) {
+            if (!control->property("enabledTip").isValid())
+                control->setProperty("enabledTip", control->toolTip());
+            control->setEnabled(reason.isEmpty());
+            control->setToolTip(reason.isEmpty() ? control->property("enabledTip").toString()
+                                                 : reason);
+            control->setAccessibleDescription(control->toolTip());
+        }
     state_->applyButton->setEnabled(available && connected && state_->draft.isDirty() &&
                                     !state_->stale && !pending);
     state_->revertButton->setEnabled(available && state_->draft.isDirty() && !pending);
@@ -860,6 +1054,29 @@ void SchemaInspectorWidget::submitCommit() {
     if (state_->client == nullptr || !state_->client->isReady() || state_->stale) {
         return;
     }
+    // A native Apply click need not move focus on every platform. Commit a
+    // live table delegate before taking the snapshot, including on macOS.
+    if (auto* focused = QApplication::focusWidget(); focused && isAncestorOf(focused))
+        focused->clearFocus();
+    for (const auto& path : std::as_const(state_->changedEditors)) {
+        const auto binding = state_->editors.value(path);
+        if (!binding.editor || binding.editor->parentWidget()->isHidden())
+            continue;
+        const auto* line = qobject_cast<QLineEdit*>(binding.editor);
+        if (!line ||
+            !inspectionJsonValue(line->text(), state_->document->values.value(path).value)) {
+            setStatus(tr("Check %1 before applying.").arg(binding.field.label), true);
+            binding.editor->setFocus();
+            return;
+        }
+        stageScalar(path);
+    }
+    if (auto* message = findChild<QLabel*>(QStringLiteral("aimora.inspector.fieldError"));
+        message && message->parentWidget()) {
+        auto* form = qobject_cast<QFormLayout*>(message->parentWidget()->layout());
+        if (form)
+            form->removeRow(message);
+    }
     const QJsonObject request = state_->draft.commitRequest();
     if (request.isEmpty()) {
         return;
@@ -928,6 +1145,10 @@ void SchemaInspectorWidget::handleResponse(const QString& requestId,
     state_->pending.erase(iterator);
     const QJsonObject details = state_->failureDetails.take(requestId);
     if (!ok) {
+        if (!state_->previewId.isEmpty()) {
+            state_->previewId.clear();
+            emit pendingModelChanged({}, {});
+        }
         QString message = errorMessage;
         const QJsonArray issues = details.value(QStringLiteral("issues")).toArray();
         for (const QJsonValue issueValue : issues) {
@@ -939,6 +1160,39 @@ void SchemaInspectorWidget::handleResponse(const QString& requestId,
         if (errorCode == QStringLiteral("REVISION_CONFLICT")) {
             state_->stale = true;
             message += tr("\nLocal edits were preserved. Reload before applying again.");
+        }
+        for (auto it = state_->editors.cbegin(); it != state_->editors.cend(); ++it) {
+            if (it->field.readOnly || it->editor->parentWidget()->isHidden())
+                continue;
+            const auto key =
+                it.key().startsWith(QStringLiteral("nameplate.")) ? it.key().mid(10) : it.key();
+            if (!message.contains(key) &&
+                !message.contains(it->field.label.section(QStringLiteral(" ("), 0, 0)))
+                continue;
+            auto* fieldRow = it->editor->parentWidget();
+            auto* group = fieldRow->parentWidget();
+            if (auto* form = qobject_cast<QFormLayout*>(group->layout())) {
+                int row = -1;
+                QFormLayout::ItemRole role{};
+                form->getWidgetPosition(fieldRow, &row, &role);
+                if (row >= 0) {
+                    auto* issue = new QLabel(group);
+                    issue->setObjectName(QStringLiteral("aimora.inspector.fieldError"));
+                    issue->setTextFormat(Qt::PlainText);
+                    issue->setWordWrap(true);
+                    issue->setProperty("aimoraError", true);
+                    issue->setText(message);
+                    issue->setBuddy(it->editor);
+                    form->insertRow(row + 1, issue);
+                }
+            }
+            it->editor->setAccessibleDescription(message);
+            it->editor->setFocus();
+            if (auto* scroll = findChild<QScrollArea*>())
+                scroll->ensureWidgetVisible(it->editor);
+            if (auto* line = qobject_cast<QLineEdit*>(it->editor))
+                line->setPlaceholderText(tr("Required · check input"));
+            break;
         }
         setStatus(QStringLiteral("%1: %2").arg(errorCode, message), true);
         updateActions();
@@ -961,7 +1215,8 @@ void SchemaInspectorWidget::handleResponse(const QString& requestId,
                                     drawingRevision,
                                     result.value(QStringLiteral("modified")).toBool(),
                                     result.value(QStringLiteral("can_undo")).toBool(),
-                                    result.value(QStringLiteral("can_redo")).toBool(), result);
+                                    result.value(QStringLiteral("can_redo")).toBool(),
+                                    result);
     }
     emit affectedViewsChanged(
         jsonStringArray(result.value(QStringLiteral("affected_model_paths"))),

@@ -155,6 +155,39 @@ class ShellTests final : public QObject {
                                {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
         const QJsonObject model{{QStringLiteral("items"), QJsonArray{text}},
                                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
+        const auto wireNearLabel = [&](int x, bool electrical, bool expected) {
+            auto wire = QJsonObject{
+                {QStringLiteral("item_id"), QStringLiteral("42")},
+                {QStringLiteral("owner_id"), QStringLiteral("wire")},
+                {QStringLiteral("kind"), QStringLiteral("polyline")},
+                {QStringLiteral("points"), QJsonArray{QJsonArray{x, -12}, QJsonArray{x, 15}}}};
+            if (electrical)
+                wire.insert(QStringLiteral("electrical_node"), QStringLiteral("node.lv"));
+            auto drawing = model;
+            drawing.insert(QStringLiteral("items"), QJsonArray{text, wire});
+            const auto view = decodeDrawingScene(drawing, Qt::black);
+            QVERIFY2(view.scene, qPrintable(view.error));
+            QCOMPARE(view.crossedLabel, expected ? QStringLiteral("Cable") : QString{});
+            const QJsonObject viewport{{QStringLiteral("id"), QStringLiteral("window")},
+                                       {QStringLiteral("origin"), QJsonArray{10, 30}},
+                                       {QStringLiteral("clip"), QJsonArray{0, 0, 100, 100}},
+                                       {QStringLiteral("scale"), 1},
+                                       {QStringLiteral("rotation"), 0},
+                                       {QStringLiteral("model"), drawing}};
+            const QJsonObject paper{{QStringLiteral("item_id"), QStringLiteral("12")},
+                                    {QStringLiteral("width"), 100},
+                                    {QStringLiteral("height"), 100},
+                                    {QStringLiteral("viewports"), QJsonArray{viewport}}};
+            const auto plot =
+                decodePlotScene({{QStringLiteral("items"), QJsonArray{}},
+                                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}},
+                                 {QStringLiteral("paper"), paper}});
+            QVERIFY2(plot.scene, qPrintable(plot.error));
+            QCOMPARE(plot.crossedLabel, view.crossedLabel);
+        };
+        wireNearLabel(6, true, true);
+        wireNearLabel(6, false, false);
+        wireNearLabel(85, true, false);
         const auto check = [&](int y, bool clipped, int secondX, bool overlap) {
             const QJsonObject window{{QStringLiteral("id"), QStringLiteral("window")},
                                      {QStringLiteral("origin"), QJsonArray{30, y}},
@@ -606,6 +639,67 @@ class ShellTests final : public QObject {
         QCOMPARE(QApplication::clipboard()->text(), canonicalPath);
         QVERIFY(window.isWindowModified());
         QCOMPARE(workspace->sceneSurface()->scene(), scene);
+    }
+
+    void quickPlacementHoldsAnchorAndRespectsCadInput() {
+        using namespace aimora::studio;
+        shell::DrawingWorkspace workspace;
+        workspace.resize(640, 480);
+        workspace.show();
+        QCoreApplication::processEvents();
+        auto* surface = workspace.interactionSurface();
+        const auto id = QStringLiteral("breaker");
+        QString seed;
+        QString input;
+        QVector<commands::CanonicalEditRequest> edits;
+        workspace.setCanonicalEditHandler([&](const auto& edit) {
+            edits.append(edit);
+            return true;
+        });
+        workspace.setCanonicalEditConfirmationRequired(true);
+        workspace.setCommandInputHandler([&](const QString& text) { input = text; });
+        workspace.setQuickInsertHandler([&](const QPoint&, const QString& text) { seed = text; });
+        workspace.setEquipmentContext({{id, QJsonObject{{QStringLiteral("available"), true}}}});
+        const QPointF target{23, 37};
+        workspace.setElectricalPortSnaps({{1,
+                                           target,
+                                           commands::SnapKind::ElectricalPort,
+                                           QStringLiteral("pin.in"),
+                                           QStringLiteral("Q1 · incoming"),
+                                           true,
+                                           false}});
+        const auto anchor =
+            workspace.precisionViewport().pixelPoint(target, surface->size()).toPoint();
+        QTest::mouseMove(surface, anchor);
+        QTest::keyClicks(surface, QStringLiteral("b"));
+        QCOMPARE(seed, QStringLiteral("b"));
+        QVERIFY(input.isEmpty());
+        QTest::mouseMove(surface, anchor + QPoint{110, 70});
+        workspace.closeQuickInsert();
+        QVERIFY(workspace.placeQuickEquipment(id, false));
+        QCOMPARE(edits.size(), 1);
+        QCOMPARE(edits.first().points.first(), target);
+        QVERIFY(edits.first().attributes.value(QStringLiteral("snap_terminal")).toBool());
+        auto* repeat =
+            surface->findChild<QPushButton*>(QStringLiteral("aimora.canvas.repeatEquipment"));
+        QVERIFY(repeat && !repeat->isVisible());
+        workspace.resolveCanonicalEdit(true);
+        QVERIFY(repeat->isVisible());
+        QTest::mouseClick(repeat, Qt::LeftButton);
+        QTest::keyClick(surface, Qt::Key_Escape);
+        QCOMPARE(edits.size(), 1);
+        QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
+        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, anchor + QPoint{100, 0});
+        QCOMPARE(edits.size(), 2);
+        QCOMPARE(edits.last().attributes.value(QStringLiteral("catalog_id")).toString(), id);
+        workspace.resolveCanonicalEdit(true);
+        QVERIFY(workspace.executeCommandText(QStringView{u"draw.line"}));
+        QTest::keyClicks(surface, QStringLiteral("x"));
+        QCOMPARE(input, QStringLiteral("x"));
+        QCOMPARE(seed, QStringLiteral("b"));
+        QVERIFY(!workspace.quickInsert(anchor));
+        workspace.setEquipmentContext({});
+        QVERIFY(!repeat->isVisible());
     }
 
     void equipmentBrowserPreservesDesignatorsAndExposesModelIdentity() {
@@ -1205,6 +1299,105 @@ class ShellTests final : public QObject {
         QVERIFY(decoded.scene->symbolInstances().first().transform.isInvertible());
         QCOMPARE(decoded.scene->symbolInstances().first().transform.map(QPointF{0, 0}),
                  (QPointF{25, 40}));
+
+        using namespace aimora::studio;
+        for (const int route : {41, 234}) {
+            auto overlap = payload;
+            overlap.insert(
+                QStringLiteral("items"),
+                QJsonArray{QJsonObject{{QStringLiteral("item_id"), QString::number(route)},
+                                       {QStringLiteral("owner_id"), QStringLiteral("route.first")},
+                                       {QStringLiteral("kind"), QStringLiteral("line")},
+                                       {QStringLiteral("points"),
+                                        QJsonArray{QJsonArray{-80, 40}, QJsonArray{80, 40}}}}});
+            const auto joined = shell::decodeDrawingScene(overlap, Qt::black);
+            QVERIFY2(joined.scene, qPrintable(joined.error));
+            shell::DrawingWorkspace workspace;
+            workspace.resize(640, 480);
+            workspace.show();
+            QCoreApplication::processEvents();
+            workspace.setScene(joined.scene);
+            workspace.setSemanticItemIds(joined.ownerIds);
+            const QPointF terminal{25, 55};
+            workspace.setElectricalPortSnaps({{123,
+                                               terminal,
+                                               commands::SnapKind::ElectricalPort,
+                                               QStringLiteral("pin.in"),
+                                               QStringLiteral("T1 · incoming"),
+                                               true,
+                                               false}});
+            auto* surface = workspace.interactionSurface();
+            QVector<commands::CanonicalEditRequest> edits;
+            workspace.setCanonicalEditHandler([&](const auto& edit) {
+                edits.append(edit);
+                return true;
+            });
+            workspace.setCanonicalEditConfirmationRequired(false);
+            workspace.setGridSnapEnabled(false);
+            const auto pixel = [&](QPointF world) {
+                return workspace.precisionViewport().pixelPoint(world, surface->size()).toPoint();
+            };
+            for (const bool fit : {false, true}) {
+                if (fit)
+                    QVERIFY(workspace.zoomToExtents());
+                const auto center = pixel({25, 40});
+                QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{30, 80});
+                QCOMPARE(workspace.selection().size(), 0);
+                QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel({-10, 40}));
+                QVERIFY(workspace.selection().contains(static_cast<quint64>(route)));
+                QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, center);
+                QVERIFY(workspace.selection().contains(123));
+                const auto zoom = workspace.precisionViewport().zoom;
+                QTest::mouseMove(surface, center + QPoint(48, 0));
+                QTest::mouseRelease(
+                    surface, Qt::LeftButton, Qt::NoModifier, center + QPoint(48, 0));
+                QCOMPARE(workspace.selection().size(), 1);
+                QVERIFY(workspace.selection().contains(123));
+                QCOMPARE(edits.size(), 1);
+                QCOMPARE(edits.last().commandId, QStringLiteral("modify.move"));
+                QCOMPARE(edits.takeLast().semanticIds,
+                         QStringList{QStringLiteral("asset.transformer")});
+                const auto corner =
+                    pixel(joined.scene->symbolInstances().first().bounds.topRight());
+                const QPoint grip{std::max(center.x() + 16, corner.x() + 8),
+                                  std::min(center.y() - 16, corner.y() - 8)};
+                QTest::mouseMove(surface, grip);
+                QCOMPARE(surface->cursor().shape(), Qt::SizeBDiagCursor);
+                QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, grip);
+                const auto release = grip + (grip - center) / 2;
+                QTest::mouseMove(surface, release);
+                QVERIFY(edits.isEmpty());
+                QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, release);
+                QCOMPARE(edits.size(), 1);
+                const auto resize = edits.takeLast();
+                QCOMPARE(resize.commandId, QStringLiteral("modify.scale"));
+                QCOMPARE(resize.semanticIds, QStringList{QStringLiteral("asset.transformer")});
+                QCOMPARE(resize.points.size(), 1);
+                QCOMPARE(resize.points.first(), QPointF(25, 40));
+                const auto origin =
+                    workspace.precisionViewport().pixelPoint({25, 40}, surface->size());
+                const auto ratio = QLineF(origin, release).length() / QLineF(origin, grip).length();
+                QVERIFY(
+                    std::abs(
+                        resize.attributes.value(QStringLiteral("factor")).toString().toDouble() -
+                        ratio) < 1e-7);
+                QVERIFY(std::abs(ratio - 1.5) < 0.05);
+                QCOMPARE(workspace.precisionViewport().zoom, zoom);
+                QCOMPARE(workspace.selection().size(), 1);
+                QVERIFY(workspace.selection().contains(123));
+                QTest::mouseClick(
+                    surface, Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, center);
+                QVERIFY(workspace.selection().contains(static_cast<quint64>(route)));
+                workspace.setEquipmentContext({{QStringLiteral("breaker"),
+                                                QJsonObject{{QStringLiteral("available"), true}}}});
+                QTest::mouseMove(surface, pixel(terminal));
+                QVERIFY(workspace.placeQuickEquipment(QStringLiteral("breaker"), false));
+                QVERIFY(!edits.isEmpty());
+                QCOMPARE(edits.last().points.first(), terminal);
+                QVERIFY(
+                    edits.takeLast().attributes.value(QStringLiteral("snap_terminal")).toBool());
+            }
+        }
     }
 
     void blockContentsEditsSharedMembersWithoutTargetingInstances() {

@@ -26,9 +26,10 @@ class SchemaInspectorWidget final : public QWidget {
     ~SchemaInspectorWidget() override;
 
     void bindServiceClient(protocol::ServiceClient* client);
-    void inspect(const InspectionIdentity& identity);
+    void inspect(const InspectionIdentity& identity, const QString& designator = {});
     [[nodiscard]] bool setDocument(const QJsonObject& object);
     void clearInspection();
+    void setTransformBlocker(const QString& reason);
     void setModelIconProvider(std::function<QIcon(const QJsonObject&)> provider);
     void showPlacementModels(const QJsonArray& models, const QString& query);
     void clearPlacementModels();
@@ -39,6 +40,8 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] QString statusMessage() const;
 
   signals:
+    void equipmentTransformRequested(bool scale);
+    void pendingModelChanged(const QString& projection, const QJsonObject& option);
     void placementModelChanged(const QJsonObject& model, const QJsonObject& inputs);
     void canonicalProjectEdited(const QString& projectId,
                                 const QString& revision,

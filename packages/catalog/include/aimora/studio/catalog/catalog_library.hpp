@@ -12,6 +12,8 @@
 
 namespace aimora::studio::catalog {
 
+[[nodiscard]] QPointF previewPinOffset(const QJsonObject& placement);
+
 struct CatalogPart final {
     QString number;
     QString description;
@@ -66,7 +68,9 @@ class CatalogLibraryWidget final : public QWidget {
     [[nodiscard]] QString selectedEntryId() const;
     [[nodiscard]] QString statusMessage() const;
 
-    void showQuickInsert(const QPoint& globalPosition);
+    void showQuickInsert(const QPoint& globalPosition,
+                         const QString& seed = {},
+                         const QStringList& commands = {});
     [[nodiscard]] QIcon placementIcon(const QString& catalogId) const;
     [[nodiscard]] QJsonArray placementModels(const QString& catalogId) const;
     [[nodiscard]] QString placementQuery() const;
@@ -79,6 +83,10 @@ class CatalogLibraryWidget final : public QWidget {
     [[nodiscard]] bool selectEntry(const QString& catalogId);
 
   signals:
+    void quickPreviewChanged(const QIcon& icon, const QPointF& offset);
+    void quickInsertClosed();
+    void quickPlacementRequested(const QString& catalogId, bool assembly);
+    void canvasCommandRequested(const QString& text);
     void placementRequested(const QString& catalogId, bool assembly);
 
   private:

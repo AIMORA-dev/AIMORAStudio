@@ -23,9 +23,17 @@ GUI030 does not yet connect to Julia, render semantic SLD objects, edit equipmen
 
 ## Insert equipment
 
-In an editable model, double-click empty space or press **Insert**. Search by name or alias and use the arrow keys to select a result. Press **Enter** to preview at the insertion point. Press **R** to rotate, click or press **Enter** to place, or press **Esc** to cancel. View-only entries show why placement is unavailable. Switch from a paper sheet to a model to edit equipment.
+In an editable model, point at the insertion location and type **breaker**, **cable** or **load**. You can also double-click empty space, press **Insert** or use **+ Add Equipment** for a preview at the center. Choose a result with the arrow keys. Press **Enter** or click a result once to place the default at the preview. The pointer can travel over the results without changing the insertion point. Use Ctrl+Shift+click to toggle an underlying route where it overlaps an equipment body. Select the equipment to edit **Model** and its inputs in the Inspector. An explicit variant such as **3w** asks for required values before placement.
+
+Choose **Repeat** or press **Shift+Enter** to preview another item from the last family. Press **R** to rotate, click or press **Enter** to place, or press **Esc** to cancel. View-only results explain the restriction. Switch from a paper sheet to a model to edit equipment.
 
 For a three-phase AC drawing such as Pump Station, search for **3w** to preview the three-winding transformer. Check **Model** and the terminal list in the Inspector and enter the tertiary voltage and rating. Dragging a model family from the library also opens its preview. Confirm the location after entering the required data. Selecting a placed transformer exposes additional nameplate data and winding load combinations. Clear incompatible values before changing models. A connected winding cannot be removed.
+
+After placement, choose **Model** in the Inspector to preview the proposed symbol and terminals. Use **Find input** to jump to a rating or table. Double-click an editable cell or select it and press **F2** (**Fn+F2** on a Mac using media keys). Enter all values in each populated row. Choose **Apply** to commit or **Revert** to discard pending edits. Only committed terminals can be wired. Pump Station supports drawing edits and has no transformer study adapter.
+
+Drag a selected symbol to move it, or use **Move by…** and enter a displacement such as `4,2` in drawing units. Drag its size grip or use **Symbol size…** with a factor such as `1.5` to enlarge that projection by 50% about its center. Zoom changes only the view.
+
+If a larger symbol would collapse or reverse an attached lead, reduce the factor or move the adjacent bend first. When a wire crosses a label, check the status bar and the sheet preview. Adjust the placement or undo the move before plotting. The warning checks the text bounds and can flag space between characters.
 
 Snapping equipment aligns a terminal. Use **Electrical Connection (Wire)** to connect two open terminals or extend an existing junction. A cable has its own identity and physical length. Moving the cable drawing leaves its specified length unchanged. A drafting line does not connect equipment.
 

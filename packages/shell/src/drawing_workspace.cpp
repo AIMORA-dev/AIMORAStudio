@@ -8,12 +8,15 @@
 #include <QDropEvent>
 #include <QEvent>
 #include <QHash>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
+#include <QPushButton>
 #include <QSet>
 #include <QStackedLayout>
 #include <QVariant>
@@ -975,6 +978,36 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             }
         }
 
+        if (!previewPins_.isEmpty()) {
+            painter.save();
+            painter.setBrush(tokens_.canvas);
+            painter.setPen(QPen{tokens_.accent, 2});
+            for (const auto& pin : previewPins_)
+                painter.drawEllipse(precisionViewport_.pixelPoint(pin, pixelExtent), 4, 4);
+            painter.restore();
+        } else if (const auto* selected = selectedEquipment();
+                   selected && !commandSession_.isActive() && !quickOpen_ &&
+                   equipmentToPlace_.isEmpty()) {
+            painter.save();
+            painter.setPen(QPen{tokens_.accent, 1.5});
+            painter.setBrush(tokens_.canvas);
+            const auto corner = sizeGrip(*selected);
+            painter.drawRect(QRectF(corner - QPointF(5, 5), QSizeF(10, 10)));
+            painter.drawLine(corner + QPointF(-3, 3), corner + QPointF(3, -3));
+            if (sizeDrag_) {
+                const auto center =
+                    precisionViewport_.pixelPoint(selected->transform.map(QPointF{}), pixelExtent);
+                const auto factor =
+                    QLineF(center, pointerPixel_).length() / QLineF(center, *sizeDrag_).length();
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(
+                    QRectF(center - (corner - center) * factor, center + (corner - center) * factor)
+                        .normalized());
+                painter.drawText(pointerPixel_ + QPointF(10, -10),
+                                 tr("Size ×%1").arg(factor, 0, 'f', 2));
+            }
+            painter.restore();
+        }
         if (commandSession_.wiring()) {
             painter.save();
             painter.setBrush(Qt::NoBrush);
@@ -990,12 +1023,16 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
         if (pointerAvailable_) {
             const QPointF pointer =
                 precisionViewport_.pixelPoint(pointerSnap_.scenePoint, pixelExtent);
-            if (!equipmentToPlace_.isEmpty() && !equipmentIcon_.isNull()) {
+            const bool placing = quickOpen_ || !equipmentToPlace_.isEmpty();
+            const auto& insertIcon = quickOpen_ ? quickIcon_ : equipmentIcon_;
+            if (placing && !insertIcon.isNull()) {
                 painter.save();
                 painter.translate(pointer);
-                painter.rotate(placementRotation_);
+                painter.rotate(quickOpen_ ? 0 : placementRotation_);
+                if (pointerSnap_.kind == commands::SnapKind::ElectricalPort)
+                    painter.translate(-(quickOpen_ ? quickPin_ : placementPin_));
                 painter.setOpacity(0.8);
-                equipmentIcon_.paint(&painter, QRect{-21, -15, 42, 30});
+                insertIcon.paint(&painter, QRect{-21, -15, 42, 30});
                 painter.restore();
             }
             QPen crosshairPen{tokens_.textPrimary, 1.0};
@@ -1010,16 +1047,17 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
                 painter.setPen(QPen{tokens_.accent, 1.5});
                 painter.drawEllipse(pointer, gripRadiusPixels + 1.0, gripRadiusPixels + 1.0);
                 const QString label =
-                    commandSession_.wiring() &&
+                    (commandSession_.wiring() || placing) &&
                             pointerSnap_.kind == commands::SnapKind::ElectricalPort
-                        ? pointerSnap_.pinLabel
+                        ? (placing ? tr("Align to %1 · wire separately").arg(pointerSnap_.pinLabel)
+                                   : pointerSnap_.pinLabel)
                         : snapIndicatorLabel(pointerSnap_.kind);
                 if (!label.isEmpty()) {
                     painter.save();
                     QFont labelFont = painter.font();
                     labelFont.setBold(true);
                     painter.setFont(labelFont);
-                    if (commandSession_.wiring() &&
+                    if ((commandSession_.wiring() || placing) &&
                         pointerSnap_.kind == commands::SnapKind::ElectricalPort) {
                         // Keep the pin name away from the leads and equipment caption under the
                         // cursor.
@@ -1030,8 +1068,12 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
                         const qreal top = pointer.y() < pixelExtent.height() / 2
                                               ? pixelExtent.height() - height - 8
                                               : 8;
-                        const QRectF badge{
-                            8, top, qreal(metrics.horizontalAdvance(text) + 16), height};
+                        const QRectF badge{8,
+                                           top == 8 && addEquipment_->isVisible()
+                                               ? top + addEquipment_->height() + 8
+                                               : top,
+                                           qreal(metrics.horizontalAdvance(text) + 16),
+                                           height};
                         painter.setBrush(tokens_.canvas);
                         painter.drawRoundedRect(badge, 4, 4);
                         painter.setPen(tokens_.textPrimary);
@@ -1050,14 +1092,38 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
     interactionSurface_->installEventFilter(this);
     layout->addWidget(interactionSurface_);
     interactionSurface_->raise();
+    auto* add = new QPushButton(tr("+ Add Equipment"), interactionSurface_);
+    addEquipment_ = add;
+    add->setObjectName(QStringLiteral("aimora.canvas.addEquipment"));
+    add->setToolTip(tr("Double-click empty space or type a name on the canvas. Shift+Enter repeats "
+                       "the last item."));
+    add->setCursor(Qt::PointingHandCursor);
+    add->move(8, 8);
+    add->adjustSize();
+    add->hide();
+    auto* repeat = new QPushButton(tr("Repeat"), interactionSurface_);
+    repeatButton_ = repeat;
+    repeat->setObjectName(QStringLiteral("aimora.canvas.repeatEquipment"));
+    repeat->setToolTip(tr("Place another item from the last family · Shift+Enter"));
+    repeat->setCursor(Qt::PointingHandCursor);
+    repeat->move(add->geometry().right() + 5, 8);
+    repeat->adjustSize();
+    repeat->hide();
+    connect(repeat, &QPushButton::clicked, this, [this] { repeatLastPlacement(); });
+    connect(add, &QPushButton::clicked, this, [this] {
+        quickInsert(interactionSurface_->rect().center());
+    });
     setFocusProxy(interactionSurface_);
     setThemeTokens(tokens_);
 }
 
 void DrawingWorkspace::setScene(std::shared_ptr<const canvas::RetainedScene> scene) {
+    previewPins_.clear();
+    sizeDrag_.reset();
     paragraphResize_.reset();
     editableTextIds_.clear();
     electricalPortSnaps_.clear();
+    equipmentIndices_.clear();
     routeNodes_.clear();
     branchPoints_.clear();
     sceneSurface_->setHiddenDrawingOwners({});
@@ -1126,6 +1192,17 @@ void DrawingWorkspace::setElectricalPortSnaps(QVector<commands::SnapCandidate> p
         if (port.branch) {
             branchPoints_.append(port.point);
         }
+    }
+    equipmentIndices_.clear();
+    if (const auto scene = sceneSurface_->scene()) {
+        QSet<canvas::SceneItemId> connected;
+        for (const auto& port : std::as_const(ports))
+            if (port.pinLabel != QStringLiteral("Junction"))
+                connected.insert(port.itemId);
+        const auto& instances = scene->symbolInstances();
+        for (qsizetype i = 0; i < instances.size(); ++i)
+            if (connected.contains(instances.at(i).id))
+                equipmentIndices_.insert(instances.at(i).id, i);
     }
     electricalPortSnaps_ = std::move(ports);
 }
@@ -1204,6 +1281,13 @@ bool DrawingWorkspace::beginSemanticCommand(QStringView command, QStringList sem
 
 void DrawingWorkspace::setCanonicalEditHandler(CanonicalEditHandler handler) {
     canonicalEditHandler_ = std::move(handler);
+    pendingEquipment_.clear();
+    pendingInputs_ = {};
+    repeatInputs_ = {};
+    repeatEquipment_.clear();
+    repeatButton_->hide();
+    if (!canonicalEditHandler_)
+        setEquipmentContext({});
     commandSemanticIds_.clear();
     lastCompletedCommand_.clear();
     commandSession_.cancel();
@@ -1218,6 +1302,19 @@ void DrawingWorkspace::setCanonicalEditConfirmationRequired(const bool required)
 }
 
 void DrawingWorkspace::resolveCanonicalEdit(const bool accepted) {
+    if (!pendingEquipment_.isEmpty()) {
+        if (accepted) {
+            repeatEquipment_ = pendingEquipment_;
+            repeatAssembly_ = pendingAssembly_;
+            repeatInputs_ = pendingInputs_;
+            repeatRotation_ = pendingRotation_;
+            repeatIcon_ = equipmentIcon_;
+            repeatPin_ = placementPin_;
+            repeatButton_->show();
+        }
+        pendingEquipment_.clear();
+        pendingInputs_ = {};
+    }
     if (paragraphResize_.has_value() && paragraphResize_->submitted) {
         paragraphResize_.reset();
         sceneSurface_->setHiddenDrawingOwners({});
@@ -1403,6 +1500,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("cancel")) {
         zoomOptionPending_ = false;
+        sizeDrag_.reset();
         commandSession_.cancel();
         clearEquipmentPlacement();
         showDrawingPrompt({});
@@ -1776,6 +1874,21 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             }
             return true;
         }
+        if (!commandSession_.isActive() && equipmentToPlace_.isEmpty() && !panning_ &&
+            previewPins_.isEmpty()) {
+            const auto* item = selectedEquipment();
+            const auto at = mouseEvent->position();
+            const bool corner = item && QLineF(sizeGrip(*item), at).length() <= 7;
+            const bool body = item && item->bounds
+                                          .adjusted(-7 / precisionViewport_.zoom,
+                                                    -7 / precisionViewport_.zoom,
+                                                    7 / precisionViewport_.zoom,
+                                                    7 / precisionViewport_.zoom)
+                                          .contains(precisionViewport_.scenePoint(at, pixelExtent));
+            interactionSurface_->setCursor(corner || sizeDrag_ ? Qt::SizeBDiagCursor
+                                           : body              ? Qt::SizeAllCursor
+                                                               : Qt::BlankCursor);
+        }
         if (panning_) {
             fitDrawingOnResize_ = false;
             precisionViewport_.panBy(mouseEvent->position() - previousPanPixel_);
@@ -1792,6 +1905,15 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::MouseButtonPress: {
         auto* mouseEvent = static_cast<QMouseEvent*>(event);
+        if (mouseEvent->button() == Qt::LeftButton && mouseEvent->modifiers() == Qt::NoModifier &&
+            !commandSession_.isActive() && !submittedCommand_ && equipmentToPlace_.isEmpty() &&
+            previewPins_.isEmpty()) {
+            if (const auto* item = selectedEquipment();
+                item && QLineF(sizeGrip(*item), mouseEvent->position()).length() <= 7) {
+                sizeDrag_ = mouseEvent->position();
+                return true;
+            }
+        }
         if (mouseEvent->button() == Qt::LeftButton && !equipmentToPlace_.isEmpty()) {
             updatePointer(mouseEvent->position());
             const QString catalogueId = std::exchange(equipmentToPlace_, {});
@@ -1844,8 +1966,7 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         }
         if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
             canonicalEditHandler_ && mouseEvent->modifiers() == Qt::NoModifier) {
-            const auto hits =
-                sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
+            const auto hits = bodyHits(mouseEvent->position(), mouseEvent->modifiers());
             if (!hits.isEmpty() && !selection_.contains(hits.front())) {
                 selection_.applyHit(hits, selectionOperation(mouseEvent->modifiers()));
             }
@@ -2139,8 +2260,14 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             interactionSurface_->update();
             return true;
         }
-        const QVector<canvas::SceneItemId> hits =
-            sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels);
+        auto hits = bodyHits(mouseEvent->position(), mouseEvent->modifiers());
+        if (auto* item = selectedEquipment(); item && previewPins_.isEmpty()) {
+            const auto pad = 7.0 / precisionViewport_.zoom;
+            const auto where = precisionViewport_.scenePoint(mouseEvent->position(), pixelExtent);
+            if (item->bounds.adjusted(-pad, -pad, pad, pad).contains(where) &&
+                (hits.isEmpty() || hits.contains(item->id)))
+                hits = {item->id};
+        }
         if (!hits.isEmpty()) {
             const bool plainPress = mouseEvent->modifiers() == Qt::NoModifier;
             const bool selectedHit = selection_.selectedIds().contains(hits.front());
@@ -2191,6 +2318,28 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 }
             }
             interactionSurface_->update();
+            return true;
+        }
+        if (sizeDrag_ && mouseEvent->button() == Qt::LeftButton) {
+            const auto start = *sizeDrag_;
+            sizeDrag_.reset();
+            interactionSurface_->update();
+            const auto* item = selectedEquipment();
+            if (!item || QLineF(start, mouseEvent->position()).length() < 3)
+                return true;
+            const auto center = item->transform.map(QPointF{});
+            const auto origin = precisionViewport_.pixelPoint(center, pixelExtent);
+            const auto factor =
+                QLineF(origin, mouseEvent->position()).length() / QLineF(origin, start).length();
+            if (std::isfinite(factor) && factor > 0) {
+                commands::CanonicalEditRequest request;
+                request.commandId = QStringLiteral("modify.scale");
+                request.semanticIds = {semanticItemIds_.value(item->id)};
+                request.points = {center};
+                request.attributes.insert(QStringLiteral("factor"),
+                                          QString::number(factor, 'g', 8));
+                static_cast<void>(dispatchCanonicalEdit(request));
+            }
             return true;
         }
         const bool inspectOnRelease = mouseEvent->button() == Qt::LeftButton &&
@@ -2324,6 +2473,14 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::KeyPress: {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (keyEvent->isAutoRepeat() &&
+            (keyEvent->key() == Qt::Key_Insert || keyEvent->key() == Qt::Key_Return ||
+             keyEvent->key() == Qt::Key_Enter))
+            return true;
+        if ((keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) &&
+            keyEvent->modifiers() == Qt::ShiftModifier && !repeatEquipment_.isEmpty() &&
+            equipmentToPlace_.isEmpty())
+            return repeatLastPlacement();
         if (keyEvent->key() == Qt::Key_Insert && keyEvent->modifiers() == Qt::NoModifier &&
             quickInsert(pointerAvailable_ ? pointerPixel_
                                           : QPointF(interactionSurface_->rect().center())))
@@ -2449,6 +2606,12 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             !keyEvent->modifiers().testFlag(Qt::AltModifier) &&
             !keyEvent->modifiers().testFlag(Qt::MetaModifier) &&
             keyEvent->text().front().isPrint()) {
+            if (!keyEvent->isAutoRepeat() && keyEvent->text().front().isLetter() &&
+                !zoomOptionPending_ && !objectDragActive_ && !marqueeActive_ && !spacePanEnabled_ &&
+                quickInsert(pointerAvailable_ ? pointerPixel_
+                                              : QPointF(interactionSurface_->rect().center()),
+                            keyEvent->text()))
+                return true;
             commandInputHandler_(keyEvent->text());
             return true;
         }
@@ -2473,6 +2636,8 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         interactionSurface_->setCursor(Qt::BlankCursor);
         return false;
     case QEvent::Leave:
+        if (quickOpen_ || !equipmentToPlace_.isEmpty())
+            return false;
         pointerAvailable_ = false;
         interactionSurface_->update();
         return false;
@@ -2482,6 +2647,8 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void DrawingWorkspace::updatePointer(const QPointF& pixelPoint) {
+    if (quickOpen_)
+        return;
     pointerPixel_ = pixelPoint;
     pointerAvailable_ = true;
     const QSizeF pixelExtent = interactionSurface_->size();
@@ -2520,6 +2687,12 @@ void DrawingWorkspace::updatePointer(const QPointF& pixelPoint) {
                                          pixelExtent,
                                          candidates,
                                          snapSettings_);
+    if (pointerSnap_.kind == commands::SnapKind::ElectricalPort) {
+        const auto pin = snapResolver_.resolveWirePin(
+            scenePoint, precisionViewport_, pixelExtent, electricalPortSnaps_, snapSettings_);
+        if (pin.ambiguous || pin.semanticId == pointerSnap_.semanticId)
+            pointerSnap_ = pin;
+    }
     commandSession_.updatePointer(pointerSnap_.scenePoint);
     if (radialGripDrag_.has_value() && commandSession_.isActive()) {
         auto& grip = *radialGripDrag_;
@@ -2649,20 +2822,193 @@ void DrawingWorkspace::updatePlacementModel(const QJsonObject& model,
         {QStringLiteral("model_version"), model.value(QStringLiteral("version"))},
         {QStringLiteral("model_inputs"), inputs}};
     equipmentIcon_ = icon;
+    placementPin_ = catalog::previewPinOffset(model);
     interactionSurface_->update();
 }
 
-void DrawingWorkspace::setQuickInsertHandler(std::function<void(const QPoint&)> handler) {
+void DrawingWorkspace::setQuickInsertHandler(InsertHandler handler) {
     quickInsertHandler_ = std::move(handler);
 }
 
-bool DrawingWorkspace::quickInsert(const QPointF& pixelPoint) {
-    if (!quickInsertHandler_ || !canonicalEditHandler_ || commandSession_.isActive() ||
+void DrawingWorkspace::setPendingEquipmentPins(QVector<QPointF> points) {
+    previewPins_ = std::move(points);
+    interactionSurface_->update();
+}
+
+QVector<canvas::SceneItemId> DrawingWorkspace::bodyHits(const QPointF& pixel,
+                                                        Qt::KeyboardModifiers modifiers) const {
+    auto hits = sceneSurface_->hitTest(pixel, snapSettings_.tolerancePixels);
+    if (modifiers == (Qt::ShiftModifier | Qt::ControlModifier)) {
+        // Explicitly target underlying routes without disturbing wire and grip tools.
+        hits.removeIf([this](auto id) { return equipmentIndices_.contains(id); });
+        return hits;
+    }
+    // Spatial hits are sorted by ID. Prefer the actual equipment body over a
+    // connected route whose tolerance box extends into the symbol.
+    if (const auto scene = sceneSurface_->scene(); scene && hits.size() > 1) {
+        const auto where = precisionViewport_.scenePoint(pixel, interactionSurface_->size());
+        const auto& instances = scene->symbolInstances();
+        qsizetype best = -1;
+        qreal distance = std::numeric_limits<qreal>::max();
+        for (qsizetype i = 0; i < hits.size(); ++i) {
+            const auto index = equipmentIndices_.value(hits.at(i), -1);
+            if (index < 0 || index >= instances.size())
+                continue;
+            const auto& candidate = instances.at(index);
+            const auto offset = QLineF(where, candidate.transform.map(QPointF{})).length();
+            if (candidate.id == hits.at(i) && candidate.bounds.contains(where) &&
+                offset < distance) {
+                best = i;
+                distance = offset;
+            }
+        }
+        if (best >= 0)
+            hits = {hits.at(best)};
+    }
+    return hits;
+}
+
+const canvas::SymbolInstance* DrawingWorkspace::selectedEquipment() const {
+    const auto scene = sceneSurface_->scene();
+    if (!scene || selection_.size() != 1)
+        return nullptr;
+    const auto id = selection_.selectedIds().value(0);
+    const auto index = equipmentIndices_.value(id, -1);
+    const auto& instances = scene->symbolInstances();
+    return index >= 0 && index < instances.size() && instances.at(index).id == id
+               ? &instances.at(index)
+               : nullptr;
+}
+
+QPointF DrawingWorkspace::sizeGrip(const canvas::SymbolInstance& instance) const {
+    const auto extent = interactionSurface_->size();
+    const auto center = precisionViewport_.pixelPoint(instance.transform.map(QPointF{}), extent);
+    const auto corner = precisionViewport_.pixelPoint(instance.bounds.topRight(), extent);
+    return {std::max(center.x() + 16, corner.x() + 8), std::min(center.y() - 16, corner.y() - 8)};
+}
+
+QString DrawingWorkspace::equipmentTransformBlocker() const {
+    if (!selectedEquipment())
+        return tr("Select one editable equipment symbol on the model.");
+    if (!previewPins_.isEmpty())
+        return tr("Apply or revert the proposed model first.");
+    if (commandSession_.isActive() || !equipmentToPlace_.isEmpty() || quickOpen_)
+        return tr("Finish the current command or press Esc.");
+    if (submittedCommand_ || !pendingEquipment_.isEmpty())
+        return tr("Wait for the previous drawing edit to finish.");
+    return {};
+}
+
+void DrawingWorkspace::editEquipmentTransform(bool scale) {
+    const auto reason = equipmentTransformBlocker();
+    if (!reason.isEmpty()) {
+        if (editRejectionHandler_)
+            editRejectionHandler_(reason);
+        return;
+    }
+    const auto* item = selectedEquipment();
+    const auto selectedId = item->id;
+    const auto scene = sceneSurface_->scene();
+    const auto center = item->transform.map(QPointF{});
+    const auto owner = semanticItemIds_.value(item->id);
+    bool ok = false;
+    const auto value = QInputDialog::getText(
+                           this,
+                           scale ? tr("Symbol size") : tr("Move by"),
+                           scale ? tr("Proportional factor about the center (1.5 enlarges by 50%)")
+                                 : tr("Horizontal, vertical displacement in drawing units"),
+                           QLineEdit::Normal,
+                           {},
+                           &ok)
+                           .trimmed();
+    if (!ok)
+        return;
+    if (!equipmentTransformBlocker().isEmpty() || sceneSurface_->scene() != scene ||
+        selectedEquipment()->id != selectedId || semanticItemIds_.value(selectedId) != owner) {
+        if (editRejectionHandler_)
+            editRejectionHandler_(
+                tr("The selection or drawing changed. Select the equipment again."));
+        return;
+    }
+    if (value.isEmpty()) {
+        if (editRejectionHandler_)
+            editRejectionHandler_(tr("Enter a size factor or displacement before confirming."));
+        return;
+    }
+    commands::CanonicalEditRequest request;
+    request.semanticIds = {owner};
+    if (scale) {
+        request.commandId = QStringLiteral("modify.scale");
+        request.points = {center};
+        request.attributes.insert(QStringLiteral("factor"), value);
+    } else {
+        const auto parts = value.split(QLatin1Char(','));
+        bool xOk = false, yOk = false;
+        const QPointF delta(parts.value(0).toDouble(&xOk), parts.value(1).toDouble(&yOk));
+        if (parts.size() != 2 || !xOk || !yOk || !std::isfinite(delta.x()) ||
+            !std::isfinite(delta.y())) {
+            if (editRejectionHandler_)
+                editRejectionHandler_(tr("Enter two numbers separated by a comma."));
+            return;
+        }
+        request.commandId = QStringLiteral("modify.move");
+        request.points = {QPointF{}, delta};
+    }
+    if (!dispatchCanonicalEdit(request) && editRejectionHandler_)
+        editRejectionHandler_(
+            tr("The drawing is busy. Wait for the edit to finish and try again."));
+}
+
+void DrawingWorkspace::setEquipmentContext(const QJsonObject& library) {
+    placementPins_.clear();
+    for (auto it = library.constBegin(); it != library.constEnd(); ++it)
+        placementPins_.insert(it.key(), catalog::previewPinOffset(it.value().toObject()));
+    addEquipment_->setVisible(!library.isEmpty());
+    if (!library.value(repeatEquipment_).toObject().value(QStringLiteral("available")).toBool()) {
+        repeatEquipment_.clear();
+        repeatInputs_ = {};
+        repeatButton_->hide();
+        repeatIcon_ = {};
+    }
+}
+
+void DrawingWorkspace::previewQuickInsert(const QIcon& icon, const QPointF& offset) {
+    quickPin_ = offset;
+    quickIcon_ = icon;
+    interactionSurface_->update();
+}
+
+void DrawingWorkspace::closeQuickInsert() {
+    quickOpen_ = false;
+    interactionSurface_->update();
+}
+
+bool DrawingWorkspace::placeQuickEquipment(const QString& id, bool assembly) {
+    interactionSurface_->setFocus(Qt::ShortcutFocusReason);
+    equipmentIcon_ = quickIcon_;
+    placementPin_ = quickPin_;
+    quickIcon_ = {};
+    return requestEquipmentPlacement(id, assembly, pointerSnap_.scenePoint);
+}
+
+bool DrawingWorkspace::quickInsert(const QPointF& pixelPoint, const QString& seed) {
+    if (quickOpen_ || !pendingEquipment_.isEmpty() || addEquipment_->isHidden() ||
+        !quickInsertHandler_ || !canonicalEditHandler_ || commandSession_.isActive() ||
         submittedCommand_ || !equipmentToPlace_.isEmpty() || paragraphResize_ || panning_)
         return false;
     marqueeActive_ = false;
     updatePointer(pixelPoint);
-    quickInsertHandler_(interactionSurface_->mapToGlobal(pixelPoint.toPoint()));
+    const auto extent = interactionSurface_->size();
+    const auto anchor =
+        snapResolver_.resolveWirePin(precisionViewport_.scenePoint(pixelPoint, extent),
+                                     precisionViewport_,
+                                     extent,
+                                     electricalPortSnaps_,
+                                     snapSettings_);
+    if (anchor.snapped() || anchor.ambiguous)
+        pointerSnap_ = anchor;
+    quickOpen_ = true;
+    quickInsertHandler_(interactionSurface_->mapToGlobal(pixelPoint.toPoint()), seed);
     return true;
 }
 
@@ -2670,15 +3016,26 @@ void DrawingWorkspace::setModelDropHandler(std::function<bool(const QString&)> h
     modelDropHandler_ = std::move(handler);
 }
 
+bool DrawingWorkspace::repeatLastPlacement() {
+    if (!startEquipmentPlacement(repeatEquipment_, repeatAssembly_, repeatIcon_))
+        return false;
+    placementAttributes_ = repeatInputs_;
+    placementRotation_ = repeatRotation_;
+    placementPin_ = repeatPin_;
+    return true;
+}
+
 bool DrawingWorkspace::startEquipmentPlacement(const QString& catalogId,
                                                const bool assembly,
                                                const QIcon& icon) {
-    if (catalogId.trimmed().isEmpty() || !canonicalEditHandler_ || commandSession_.isActive() ||
-        submittedCommand_.has_value() || paragraphResize_ || panning_) {
+    if (!pendingEquipment_.isEmpty() || catalogId.trimmed().isEmpty() || !canonicalEditHandler_ ||
+        commandSession_.isActive() || submittedCommand_.has_value() || paragraphResize_ ||
+        panning_) {
         return false;
     }
     clearEquipmentPlacement();
     equipmentToPlace_ = catalogId;
+    placementPin_ = placementPins_.value(catalogId);
     equipmentIcon_ = icon;
     placementRotation_ = 0;
     if (!pointerAvailable_)
@@ -2707,6 +3064,7 @@ bool DrawingWorkspace::requestEquipmentPlacement(const QString& catalogId,
         commandSession_.cancel();
         return false;
     }
+    const auto inputs = placementAttributes_;
     for (auto it = placementAttributes_.constBegin(); it != placementAttributes_.constEnd(); ++it)
         request->attributes.insert(it.key(), it.value());
     if (pointerSnap_.kind == commands::SnapKind::ElectricalPort &&
@@ -2717,7 +3075,15 @@ bool DrawingWorkspace::requestEquipmentPlacement(const QString& catalogId,
     request->attributes.insert(QStringLiteral("assembly"), assembly);
     if (rotation != 0)
         request->attributes.insert(QStringLiteral("rotation"), rotation);
-    return dispatchCanonicalEdit(*request);
+    if (!dispatchCanonicalEdit(*request))
+        return false;
+    pendingInputs_ = inputs;
+    pendingRotation_ = rotation;
+    pendingEquipment_ = catalogId;
+    pendingAssembly_ = assembly;
+    if (!canonicalEditConfirmationRequired_)
+        resolveCanonicalEdit(true);
+    return true;
 }
 
 } // namespace aimora::studio::shell

@@ -126,8 +126,19 @@ class DrawingWorkspace final : public QWidget {
     void setPlacementEndHandler(std::function<void()> handler);
     void
     updatePlacementModel(const QJsonObject& model, const QJsonObject& inputs, const QIcon& icon);
-    void setQuickInsertHandler(std::function<void(const QPoint&)> handler);
-    bool quickInsert(const QPointF& pixelPoint);
+    using InsertHandler = std::function<void(const QPoint&, const QString&)>;
+    void setQuickInsertHandler(InsertHandler handler);
+    void setEquipmentContext(const QJsonObject& library);
+    void editEquipmentTransform(bool scale);
+    [[nodiscard]] QString equipmentTransformBlocker() const;
+    void setPendingEquipmentPins(QVector<QPointF> points);
+    [[nodiscard]] const QVector<QPointF>& pendingEquipmentPins() const noexcept {
+        return previewPins_;
+    }
+    void previewQuickInsert(const QIcon& icon, const QPointF& offset);
+    void closeQuickInsert();
+    bool placeQuickEquipment(const QString& id, bool assembly);
+    bool quickInsert(const QPointF& pixelPoint, const QString& seed = {});
     [[nodiscard]] QSize sizeHint() const override;
 
   protected:
@@ -155,6 +166,7 @@ class DrawingWorkspace final : public QWidget {
     commands::SelectionModel selection_;
     commands::DrawingCommandSession commandSession_;
     QVector<commands::SnapCandidate> electricalPortSnaps_;
+    QHash<canvas::SceneItemId, qsizetype> equipmentIndices_;
     QHash<quint64, QString> routeNodes_;
     QVector<QPointF> branchPoints_;
     QHash<quint64, QString> semanticItemIds_;
@@ -183,6 +195,12 @@ class DrawingWorkspace final : public QWidget {
     bool zoomOptionPending_{false};
     bool fitDrawingOnResize_{false};
     bool inspectionPressPending_{false};
+    [[nodiscard]] QVector<canvas::SceneItemId> bodyHits(const QPointF& pixel,
+                                                        Qt::KeyboardModifiers modifiers) const;
+    [[nodiscard]] const canvas::SymbolInstance* selectedEquipment() const;
+    [[nodiscard]] QPointF sizeGrip(const canvas::SymbolInstance& instance) const;
+    QVector<QPointF> previewPins_;
+    std::optional<QPointF> sizeDrag_;
     void clearEquipmentPlacement();
     std::function<bool(const QString&)> modelDropHandler_;
     std::function<void()> placementEndHandler_;
@@ -190,7 +208,25 @@ class DrawingWorkspace final : public QWidget {
     QString equipmentToPlace_;
     QIcon equipmentIcon_;
     int placementRotation_{0};
-    std::function<void(const QPoint&)> quickInsertHandler_;
+    InsertHandler quickInsertHandler_;
+    QWidget* addEquipment_{nullptr};
+    QWidget* repeatButton_{nullptr};
+    bool repeatLastPlacement();
+    QJsonObject pendingInputs_;
+    QJsonObject repeatInputs_;
+    int pendingRotation_{0};
+    int repeatRotation_{0};
+    QString pendingEquipment_;
+    bool pendingAssembly_{false};
+    bool quickOpen_{false};
+    QIcon quickIcon_;
+    QPointF quickPin_;
+    QPointF placementPin_;
+    QPointF repeatPin_;
+    QHash<QString, QPointF> placementPins_;
+    QString repeatEquipment_;
+    QIcon repeatIcon_;
+    bool repeatAssembly_{false};
     bool placeAssembly_{false};
     quint64 dispatchedCanonicalEditCount_{0};
 };

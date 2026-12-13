@@ -194,6 +194,7 @@ target_link_libraries(
 )
 aimora_target_defaults(aimora_studio_mock_service)
 add_dependencies(aimora_studio_interaction_tests aimora_studio_mock_service)
+add_dependencies(aimora_studio_shell_tests aimora_studio_mock_service)
 
 add_executable(aimora_studio_protocol_tests protocol_tests.cpp)
 target_link_libraries(

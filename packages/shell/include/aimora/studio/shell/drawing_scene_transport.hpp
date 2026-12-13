@@ -23,6 +23,7 @@ struct DrawingSceneDecodeResult final {
     QString error;
     bool possibleTitleOverlap{false};
     QString indexWarning;
+    QString crossedLabel;
 };
 
 [[nodiscard]] DrawingSceneDecodeResult decodeDrawingScene(const QJsonObject& payload,
