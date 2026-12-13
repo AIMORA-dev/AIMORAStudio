@@ -29,7 +29,7 @@ jobs:
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
       PLATFORM_SHA: "d830113f20040f0392a3a49d404b3e9ed360c1d2"
-      RESOURCES_SHA: "9c9cf5c6757dfa88e04fed90bce9adc515965e16"
+      RESOURCES_SHA: "8efce245e091e804ef865c1236635d866ff64af2"
       ENGINE_SHA: "0530d6d63a833d53340d6628cb410491444c64db"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -111,6 +111,23 @@ jobs:
             -DAIMORA_WARNINGS_AS_ERRORS=ON "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$julia_exe" \
             "-DAIMORA_NATIVE_SERVICE_PROJECT=$GITHUB_WORKSPACE/AIMORAPlatform/AIMORAService"
           cmake --build build --config Release --target aimora_studio_julia_drafting_tests --parallel 2
+      - name: Check Windows Qt startup and enumerate the connected rows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:QT_DEBUG_PLUGINS = '1'
+          $env:QT_FORCE_STDERR_LOGGING = '1'
+          $env:QT_QPA_FONTDIR = (Resolve-Path build/tests/offscreen-fonts).Path
+          $exe = (Resolve-Path build/tests/Release/aimora_studio_julia_drafting_tests.exe).Path
+          $bin = Join-Path $env:CMAKE_PREFIX_PATH 'bin'
+          $qt = Join-Path $env:CMAKE_PREFIX_PATH 'plugins'
+          Copy-Item "$bin/Qt6*.dll" (Split-Path $exe)
+          Copy-Item "$qt/platforms" (Split-Path $exe) -Recurse
+          & $exe -datatags
+          if ($LASTEXITCODE -ne 0) {
+            throw ('Windows Qt startup failed with 0x{0:X8}' -f $LASTEXITCODE)
+          }
       - name: Require each connected test and both Qt journeys
         shell: bash
         run: |
@@ -127,7 +144,12 @@ jobs:
           if sorted(found) != sorted(expected):
               raise SystemExit(f"Unexpected connected tests {found}")
           PY
-          ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$PWD/equipment.xml"
+          if ! ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$PWD/equipment.xml"; then
+            if test -f build/equipment-journeys.xml; then
+              tail -80 build/equipment-journeys.xml
+            fi
+            exit 1
+          fi
           python - <<'PY'
           import json, xml.etree.ElementTree as ET
           with open("discovered.json", encoding="utf-8") as file:

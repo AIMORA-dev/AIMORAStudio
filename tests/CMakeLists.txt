@@ -393,6 +393,7 @@ if(WIN32 AND EXISTS "$ENV{WINDIR}/Fonts/segoeui.ttf")
     endforeach()
     foreach(native_widget_test IN ITEMS aimora.shell aimora.canvas aimora.renderer
             aimora.interaction aimora.inspector aimora.catalog aimora.command-history
+            aimora.julia-drafting.quickInsertEquipment
             ${native_integration_tests})
         if(TEST ${native_widget_test})
             set_property(TEST ${native_widget_test} APPEND PROPERTY ENVIRONMENT
