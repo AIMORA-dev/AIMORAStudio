@@ -150,6 +150,7 @@ void ServiceProcess::start() {
     process_->setProgram(configuration_.program);
     process_->setArguments(launchArguments());
     process_->setProcessChannelMode(QProcess::SeparateChannels);
+    startupElapsed_.start();
     startupTimer_->start(configuration_.startupTimeoutMs);
     process_->start(QIODevice::ReadOnly);
 }
@@ -358,6 +359,10 @@ void ServiceProcess::handleReadyLine(const QByteArray& line) {
         forceStop();
         return;
     }
+    if (qEnvironmentVariableIntValue("AIMORA_TRACE_LATENCY") == 1) {
+        qInfo("Service ready record: elapsed_ms=%lld",
+              static_cast<long long>(startupElapsed_.elapsed()));
+    }
     setState(State::Authenticating);
     connectClient();
 }
@@ -376,6 +381,10 @@ void ServiceProcess::connectClient() {
     connect(client_, &ServiceClient::ready, this, [this]() {
         startupTimer_->stop();
         QFile::remove(tokenFilePath_);
+        if (qEnvironmentVariableIntValue("AIMORA_TRACE_LATENCY") == 1) {
+            qInfo("Service authenticated: elapsed_ms=%lld",
+                  static_cast<long long>(startupElapsed_.elapsed()));
+        }
         setState(State::Ready);
         emit ready(client_);
     });

@@ -165,7 +165,7 @@ void StudioMainWindow::createPanels() {
     button(this->commandAction(u"electrical.connect"), tr("Wire"), 2, 0);
     button(this->commandAction(u"draw.line"), tr("Guide"), 2, 1);
     button(this->commandAction(u"output.preview"), tr("Plot"), 2, 2);
-    auto* study = new QLabel{tr("Series RLC transient"), browser};
+    auto* study = new QLabel{browser};
     QFont heading = study->font();
     heading.setBold(true);
     study->setFont(heading);
@@ -180,7 +180,10 @@ void StudioMainWindow::createPanels() {
     button(this->commandAction(u"study.transient-setup"), tr("Setup"), 5, 0);
     button(run, tr("Run"), 5, 1);
     button(results, tr("Results"), 5, 2);
-    const auto refresh = [state, run]() {
+    const auto refresh = [state, run, study, this]() {
+        study->setText(transientSetup_.value(QStringLiteral("can_run_transient")).toBool()
+                           ? tr("Series RLC transient")
+                           : tr("Study"));
         state->setText(run->toolTip());
         state->setAccessibleDescription(run->toolTip());
     };

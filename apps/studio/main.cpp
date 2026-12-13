@@ -505,6 +505,7 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<aimora::studio::protocol::ServiceProcess> projectService;
     if (!parser.isSet(shellSmokeOption)) {
         aimora::studio::protocol::ServiceLaunchConfiguration configuration;
+        configuration.startupTimeoutMs = aimora::studio::shell::drawingServiceStartupTimeoutMs;
         configuration.program = parser.value(serviceProgramOption);
         configuration.programArguments = parser.values(serviceArgumentOption);
         configuration.allowedRoots = parser.values(serviceRootOption);

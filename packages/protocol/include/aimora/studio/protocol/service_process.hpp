@@ -4,6 +4,7 @@
 #include "aimora/studio/protocol/client_configuration.hpp"
 #include "aimora/studio/protocol/service_client.hpp"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -86,6 +87,7 @@ class ServiceProcess final : public QObject {
 
     ServiceLaunchConfiguration configuration_;
     QProcess* process_{nullptr};
+    QElapsedTimer startupElapsed_;
     QTimer* startupTimer_{nullptr};
     QTimer* shutdownTimer_{nullptr};
     std::unique_ptr<QTemporaryDir> sessionDirectory_;

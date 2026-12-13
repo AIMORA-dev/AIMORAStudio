@@ -182,6 +182,9 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                     return;
                 }
                 semanticRevision_ = revision;
+                if (result.contains(QStringLiteral("equipment"))) {
+                    updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
+                }
                 updateTransientStudy(result);
                 if (result.contains(QStringLiteral("drawing_scene"))) {
                     const auto selection = drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
@@ -436,7 +439,14 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             transientSetup_ = {};
             updateTransientStudy(result);
             updateProjectBrowser(result.value(QStringLiteral("equipment")).toArray());
-            if (transientSetup_.value(QStringLiteral("transient_settings")).isObject()) {
+            const auto views = result.value(QStringLiteral("drawing_views")).toArray();
+            const bool multiModel =
+                std::count_if(views.cbegin(), views.cend(), [](const QJsonValue& view) {
+                    return view.toObject().value(QStringLiteral("space")) ==
+                           QStringLiteral("model");
+                }) > 1;
+            if (transientSetup_.value(QStringLiteral("transient_settings")).isObject() ||
+                (multiModel && !result.value(QStringLiteral("equipment")).toArray().isEmpty())) {
                 panel(u"panel.project-browser")->show();
                 static_cast<void>(drawingWorkspace_->zoomToExtents());
             }

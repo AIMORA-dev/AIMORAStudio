@@ -12,6 +12,8 @@
 
 namespace aimora::studio::shell {
 
+inline constexpr int drawingServiceStartupTimeoutMs = 120000;
+
 [[nodiscard]] inline std::optional<protocol::ServiceLaunchConfiguration>
 localDrawingServiceConfiguration(const QString& program, const QString& project) {
     if (!QDir::isAbsolutePath(program) || !QDir::isAbsolutePath(project) ||
@@ -27,7 +29,7 @@ localDrawingServiceConfiguration(const QString& program, const QString& project)
                     QStringLiteral("--threads=1"),
                     QStringLiteral("--project=%1").arg(project),
                     QDir{project}.filePath(QStringLiteral("bin/aimora-service.jl"))};
-    configuration.startupTimeoutMs = 120000;
+    configuration.startupTimeoutMs = drawingServiceStartupTimeoutMs;
     return configuration;
 }
 

@@ -283,6 +283,8 @@ void ProtocolTests::serviceProcessRejectsAuthenticationFailure() {
     process.start();
     QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Failed, 5000);
     QCOMPARE(process.failureCode(), QStringLiteral("AUTHENTICATION_FAILED"));
+    QTRY_VERIFY_WITH_TIMEOUT(process.endpoint().isEmpty(), 2000);
+    QCOMPARE(process.automaticRestartCount(), 0);
 }
 
 void ProtocolTests::serviceProcessTimesOutDuringAuthentication() {
