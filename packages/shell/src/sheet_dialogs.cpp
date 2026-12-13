@@ -165,7 +165,8 @@ void exportDxf(QWidget* parent,
     const auto request = client.sendRequest(protocol::generated::Method::ProjectDescribe,
                                             {{QStringLiteral("project_id"), project},
                                              {QStringLiteral("base_revision"), revision},
-                                             {QStringLiteral("dxf_view"), view}});
+                                             {QStringLiteral("dxf_view"), view},
+                                             {QStringLiteral("dxf_layer_states"), true}});
     if (request.isEmpty()) {
         QMessageBox::warning(
             parent, dialog.windowTitle(), trSheet("The service could not accept this export."));
@@ -191,9 +192,13 @@ void exportDxf(QWidget* parent,
             const auto curves = result.value(QStringLiteral("curve_count")).toInt(-1);
             const auto labels = result.value(QStringLiteral("text_count")).toInt(-1);
             const auto paths = result.value(QStringLiteral("polyline_count")).toInt(-1);
+            const auto hidden = result.value(QStringLiteral("hidden_layer_count")).toInt(-1);
+            const auto nonprinting =
+                result.value(QStringLiteral("nonprinting_layer_count")).toInt(-1);
             if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
                 result.value(QStringLiteral("view")).toString() != view || !unsupported.isArray() ||
-                count < 0 || paths < 0 || curves < 0 || labels < 0) {
+                count < 0 || paths < 0 || curves < 0 || labels < 0 || hidden < 0 ||
+                nonprinting < 0) {
                 report(trSheet("The drawing or export response changed. Reopen Export DXF."));
                 return;
             }
@@ -204,8 +209,9 @@ void exportDxf(QWidget* parent,
                 items->show();
                 report(
                     trSheet(
-                        "Unsupported items: %1. Use independent, unstyled lines, "
-                        "polylines, curves or plain ASCII labels on visible printable layers. "
+                        "Unsupported items: %1. Use independent lines, polylines, curves or "
+                        "plain ASCII labels. Geometry supports line patterns and standard DXF "
+                        "plot weights. Remove custom colors and screen widths. "
                         "Labels need one line, up to 255 characters, without bindings, "
                         "edge spaces, markup or CAD controls. Electrical items cannot be exported. "
                         "No file was written.")
@@ -221,14 +227,17 @@ void exportDxf(QWidget* parent,
                 report(trSheet("No DXF data was returned."));
                 return;
             }
-            report(trSheet("Editable lines: %1. Polylines: %2. Curves: %3. Labels: %4. "
-                           "Units: millimetres. "
-                           "Drawing Y is reversed for DXF. Layer names and AIMORA identities "
-                           "are included.")
+            report(trSheet(
+                       "Editable lines: %1. Polylines: %2. Curves: %3. Labels: %4. "
+                       "Units: millimetres. "
+                       "Drawing Y is reversed for DXF. Layer names and AIMORA identities "
+                       "are included. Hidden layers included: %5. Nonprinting layers included: %6.")
                        .arg(count)
                        .arg(paths)
                        .arg(curves)
-                       .arg(labels) +
+                       .arg(labels)
+                       .arg(hidden)
+                       .arg(nonprinting) +
                    (labels > 0 ? trSheet(" Single-line ASCII TEXT uses a left baseline and nominal "
                                          "10 pt height. The reader supplies the Standard font. "
                                          "Glyphs and spacing may vary.")
