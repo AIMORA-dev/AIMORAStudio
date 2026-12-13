@@ -316,7 +316,8 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     endforeach()
     if(NOT AIMORA_NATIVE_DRAWING_FIXTURE)
         add_test(NAME aimora.julia-drafting.quickInsertEquipment
-            COMMAND aimora_studio_julia_drafting_tests quickInsertEquipment)
+            COMMAND aimora_studio_julia_drafting_tests quickInsertEquipment
+                -o -,txt -o "${CMAKE_BINARY_DIR}/equipment-journeys.xml,xml")
         set_tests_properties(aimora.julia-drafting.quickInsertEquipment PROPERTIES
             LABELS "equipment;integration;julia" RUN_SERIAL TRUE
             ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")

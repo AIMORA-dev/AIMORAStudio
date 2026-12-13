@@ -67,6 +67,7 @@ jobs:
         with:
           version: "1.12.6"
       - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        if: runner.os == 'macOS'
         with:
           version: "6.11.2"
           target: desktop
@@ -74,6 +75,32 @@ jobs:
           cache: false
           setup-python: true
           aqtversion: "==3.3.*"
+      - name: Install Qt 6.11.2 from the MSVC 2022 repository
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qt splits the Windows repository by compiler. aqt 3.3 looks in the unsplit tree.
+          repository=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6112/qt6_6112_msvc2022_64
+          prefix="$RUNNER_TEMP/qt-msvc"
+          mkdir -p "$prefix"
+          install_qt_archive() {
+            local package=$1 module=$2 expected=$3
+            local archive="6.11.2-0-202608131017${module}-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            curl --fail --location --retry 3 --retry-all-errors --proto '=https' --output "$archive" "$repository/$package/$archive"
+            echo "$expected  $archive" | sha256sum --check -
+            7z x -y "-o$prefix" "$archive" > /dev/null
+          }
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtbase fd984b7264361b4dd3fd2a417702ca1258e4086268f2ee6a69b9a393d9c3f6bb
+          install_qt_archive qt.qt6.6112.addons.qtshadertools.win64_msvc2022_64 qtshadertools d434c320f5788cf54c71e68ab28488ceb2f1ba725e63241530155347a4c5081e
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtsvg 417f44499c835b2303f3ff78043179bb23442f33d5d2816fbf7e8dbf275b1c89
+          test -f "$prefix/bin/Qt6Core.dll"
+          test -f "$prefix/bin/qsb.exe"
+          test -f "$prefix/plugins/platforms/qoffscreen.dll"
+          printf '[Paths]\nPrefix=..\n' > "$prefix/bin/qt.conf"
+          cygpath -w "$prefix/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$(cygpath -m "$prefix/plugins")" >> "$GITHUB_ENV"
       - name: Load the public Service and configure Qt
         shell: bash
         run: |
@@ -100,9 +127,9 @@ jobs:
           if sorted(found) != sorted(expected):
               raise SystemExit(f"Unexpected connected tests {found}")
           PY
-          ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --output-junit "$PWD/equipment.xml"
+          ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$PWD/equipment.xml"
           python - <<'PY'
-          import json, re, xml.etree.ElementTree as ET
+          import json, xml.etree.ElementTree as ET
           with open("discovered.json", encoding="utf-8") as file:
               expected = sorted(test["name"] for test in json.load(file)["tests"])
           tests = ET.parse("equipment.xml").findall("testcase")
@@ -114,9 +141,14 @@ jobs:
               if test.get("status") != "run" or any(test.find(tag) is not None for tag in ("skipped", "failure", "error")):
                   raise SystemExit(f"Unsuccessful or skipped test {name}")
               if name.endswith("quickInsertEquipment"):
-                  for row in ("pump-station", "blank"):
-                      if not re.search(r"PASS\s*:\s*JuliaDraftingIntegrationTests::quickInsertEquipment\(" + row + r"\)", output):
-                          raise SystemExit(f"Missing Qt journey {row}")
+                  report = ET.parse("build/equipment-journeys.xml").getroot()
+                  if report.get("name") != "JuliaDraftingIntegrationTests":
+                      raise SystemExit("Unexpected Qt test class")
+                  results = report.findall("./TestFunction[@name='quickInsertEquipment']/Incident")
+                  rows = sorted(item.findtext("DataTag", "") for item in results)
+                  if rows != ["blank", "pump-station"] or any(item.get("type") != "pass" for item in results):
+                      raise SystemExit(f"Missing or unsuccessful Qt journeys {rows}")
+                  print("Qt journeys passed", rows)
               elif "Test Summary:" not in output or "Broken" in output:
                   raise SystemExit(f"Missing or incomplete Julia result {name}")
               print(name, "passed")
