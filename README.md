@@ -21,6 +21,45 @@ GUI030 delivers the first visible native application shell:
 
 GUI030 does not yet connect to Julia, render semantic SLD objects, edit equipment parameters, execute CAD commands, plot engineering PDF, or exchange DXF. Those capabilities remain in later dependency-ordered packets.
 
+## Insert equipment
+
+In an editable model, double-click empty space or press **Insert**. Search by name or alias and use the arrow keys to select a result. Press **Enter** to preview at the insertion point. Press **R** to rotate, click or press **Enter** to place, or press **Esc** to cancel. View-only entries show why placement is unavailable. Switch from a paper sheet to a model to edit equipment.
+
+For a three-phase AC drawing such as Pump Station, search for **3w** to preview the three-winding transformer. Check **Model** and the terminal list in the Inspector and enter the tertiary voltage and rating. Dragging a model family from the library also opens its preview. Confirm the location after entering the required data. Selecting a placed transformer exposes additional nameplate data and winding load combinations. Clear incompatible values before changing models. A connected winding cannot be removed.
+
+Snapping equipment aligns a terminal. Use **Electrical Connection (Wire)** to connect two open terminals or extend an existing junction. A cable has its own identity and physical length. Moving the cable drawing leaves its specified length unchanged. A drafting line does not connect equipment.
+
+## Equipment integration checks
+
+The connected Qt test uses the local Julia Service, a temporary writable copy of `AIMORAResources/AIMORACases/examples/core/industrial_feeder/pump_station.aimora.yaml` and a new compact drawing. Use the same workspace revisions for Studio, Platform, Resources and the Engine. Configure the sibling Service environment first. To include the calculated series RLC regression, set `AIMORA_STUDY_SOLVER_PATH` to an installed production backend before configuring CMake and keep it set through CTest. A public checkout without that backend can run the drawing checks. Run from the workspace root with a desktop session and Qt on the application search path.
+
+### macOS
+
+```sh
+export AIMORA_NATIVE_JULIA_EXECUTABLE="$(command -v julia)"
+export AIMORA_NATIVE_SERVICE_PROJECT="$PWD/AIMORAPlatform/AIMORAService"
+export JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 QT_QPA_PLATFORM=cocoa QTEST_FUNCTION_TIMEOUT=1800000
+cmake -S AIMORAStudio -B AIMORAStudio/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DAIMORA_NATIVE_JULIA_EXECUTABLE="$AIMORA_NATIVE_JULIA_EXECUTABLE" -DAIMORA_NATIVE_SERVICE_PROJECT="$AIMORA_NATIVE_SERVICE_PROJECT"
+cmake --build AIMORAStudio/build --config Release --target aimora_studio_julia_drafting_tests
+ctest --test-dir AIMORAStudio/build -C Release -R '^aimora[.]julia-(equipment[.]|drafting[.]quickInsertEquipment$)' --no-tests=error --output-on-failure
+```
+
+### Windows PowerShell
+
+```powershell
+$env:AIMORA_NATIVE_JULIA_EXECUTABLE = (Get-Command julia.exe).Source
+$env:AIMORA_NATIVE_SERVICE_PROJECT = (Resolve-Path AIMORAPlatform/AIMORAService).Path
+$env:JULIA_NUM_THREADS = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:QT_QPA_PLATFORM = 'windows'
+$env:QTEST_FUNCTION_TIMEOUT = '1800000'
+cmake -S AIMORAStudio -B AIMORAStudio/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$env:AIMORA_NATIVE_JULIA_EXECUTABLE" "-DAIMORA_NATIVE_SERVICE_PROJECT=$env:AIMORA_NATIVE_SERVICE_PROJECT"
+cmake --build AIMORAStudio/build --config Release --target aimora_studio_julia_drafting_tests
+ctest --test-dir AIMORAStudio/build -C Release -R '^aimora[.]julia-(equipment[.]|drafting[.]quickInsertEquipment$)' --no-tests=error --output-on-failure
+```
+
+For multi-configuration generators the executable is in the configuration subdirectory, such as `tests/Release`. For single-configuration generators use `tests` directly. The connected checks require a working Service process. The ordinary Qt-only test matrix does not establish this result.
+
 ## Frozen desktop architecture
 
 ```text

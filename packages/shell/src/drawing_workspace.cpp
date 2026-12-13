@@ -990,6 +990,14 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
         if (pointerAvailable_) {
             const QPointF pointer =
                 precisionViewport_.pixelPoint(pointerSnap_.scenePoint, pixelExtent);
+            if (!equipmentToPlace_.isEmpty() && !equipmentIcon_.isNull()) {
+                painter.save();
+                painter.translate(pointer);
+                painter.rotate(placementRotation_);
+                painter.setOpacity(0.8);
+                equipmentIcon_.paint(&painter, QRect{-21, -15, 42, 30});
+                painter.restore();
+            }
             QPen crosshairPen{tokens_.textPrimary, 1.0};
             crosshairPen.setCosmetic(true);
             painter.setPen(crosshairPen);
@@ -1199,7 +1207,7 @@ void DrawingWorkspace::setCanonicalEditHandler(CanonicalEditHandler handler) {
     commandSemanticIds_.clear();
     lastCompletedCommand_.clear();
     commandSession_.cancel();
-    equipmentToPlace_.clear();
+    clearEquipmentPlacement();
     showDrawingPrompt({});
     submittedCommand_.reset();
     submittedCommandId_.clear();
@@ -1385,7 +1393,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
             const bool started = commandSession_.begin(QStringView{lastCompletedCommand_}) ==
                                  commands::CommandStartResult::Started;
             if (started && commandSession_.wiring()) {
-                equipmentToPlace_.clear();
+                clearEquipmentPlacement();
                 updateDrawingPrompt();
             }
             interactionSurface_->update();
@@ -1396,7 +1404,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     if (normalized == QStringLiteral("cancel")) {
         zoomOptionPending_ = false;
         commandSession_.cancel();
-        equipmentToPlace_.clear();
+        clearEquipmentPlacement();
         showDrawingPrompt({});
         interactionSurface_->unsetCursor();
         commandSemanticIds_.clear();
@@ -1491,7 +1499,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("select")) {
         commandSession_.cancel();
-        equipmentToPlace_.clear();
+        clearEquipmentPlacement();
         showDrawingPrompt({});
         commandSemanticIds_.clear();
         interactionSurface_->update();
@@ -1502,7 +1510,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     if (normalized == QStringLiteral("pan")) {
         commandSession_.cancel();
-        equipmentToPlace_.clear();
+        clearEquipmentPlacement();
         showDrawingPrompt({});
         commandSemanticIds_.clear();
         interactionSurface_->setFocus();
@@ -1520,7 +1528,7 @@ bool DrawingWorkspace::executeCommandText(QStringView input) {
     }
     const auto started = commandSession_.begin(normalized);
     if (started == commands::CommandStartResult::Started && commandSession_.wiring()) {
-        equipmentToPlace_.clear();
+        clearEquipmentPlacement();
         interactionSurface_->setCursor(Qt::BlankCursor);
         if (pointerAvailable_) {
             updatePointer(pointerPixel_);
@@ -1734,9 +1742,21 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
         const QJsonObject object = document.object();
         const QString catalogId = object.value(QStringLiteral("catalog_id")).toString();
         const QString kind = object.value(QStringLiteral("kind")).toString();
-        const QPointF scenePoint = precisionViewport_.scenePoint(
-            dropEvent->position(), QSizeF{interactionSurface_->size()});
-        if (!requestEquipmentPlacement(catalogId, kind == QStringLiteral("assembly"), scenePoint)) {
+        if (commandSession_.isActive() || submittedCommand_ || !equipmentToPlace_.isEmpty())
+            return false;
+        if (catalogId.trimmed().isEmpty() ||
+            (kind != QStringLiteral("equipment") && kind != QStringLiteral("assembly")))
+            return false;
+        updatePointer(dropEvent->position());
+        if (kind == QStringLiteral("equipment") && modelDropHandler_ &&
+            modelDropHandler_(catalogId)) {
+            if (equipmentToPlace_ != catalogId)
+                return false;
+            dropEvent->acceptProposedAction();
+            return true;
+        }
+        if (!requestEquipmentPlacement(
+                catalogId, kind == QStringLiteral("assembly"), pointerSnap_.scenePoint)) {
             return false;
         }
         dropEvent->acceptProposedAction();
@@ -1777,7 +1797,8 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
             const QString catalogueId = std::exchange(equipmentToPlace_, {});
             showDrawingPrompt({});
             interactionSurface_->unsetCursor();
-            if (!requestEquipmentPlacement(catalogueId, placeAssembly_, pointerSnap_.scenePoint) &&
+            if (!requestEquipmentPlacement(
+                    catalogueId, placeAssembly_, pointerSnap_.scenePoint, placementRotation_) &&
                 editRejectionHandler_) {
                 editRejectionHandler_(tr("The equipment location could not be submitted."));
             }
@@ -2275,6 +2296,11 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
         }
+        if (mouseEvent->button() == Qt::LeftButton && mouseEvent->modifiers() == Qt::NoModifier &&
+            sceneSurface_->hitTest(mouseEvent->position(), snapSettings_.tolerancePixels)
+                .isEmpty() &&
+            quickInsert(mouseEvent->position()))
+            return true;
         if (inspectionSelectionHandler_ && !selection_.selectedIds().isEmpty()) {
             inspectionSelectionHandler_(selection_.selectedIds(), true);
             return true;
@@ -2298,6 +2324,24 @@ bool DrawingWorkspace::eventFilter(QObject* watched, QEvent* event) {
     }
     case QEvent::KeyPress: {
         auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (keyEvent->key() == Qt::Key_Insert && keyEvent->modifiers() == Qt::NoModifier &&
+            quickInsert(pointerAvailable_ ? pointerPixel_
+                                          : QPointF(interactionSurface_->rect().center())))
+            return true;
+        if (!equipmentToPlace_.isEmpty() && keyEvent->modifiers() == Qt::NoModifier) {
+            if (keyEvent->key() == Qt::Key_R) {
+                placementRotation_ = (placementRotation_ + 90) % 360;
+                interactionSurface_->update();
+                return true;
+            }
+            if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
+                const auto id = std::exchange(equipmentToPlace_, {});
+                interactionSurface_->unsetCursor();
+                showDrawingPrompt({});
+                return requestEquipmentPlacement(
+                    id, placeAssembly_, pointerSnap_.scenePoint, placementRotation_);
+            }
+        }
         if (!commandSession_.isActive() && !submittedCommand_.has_value() &&
             selection_.size() > 0 && !keyEvent->modifiers().testFlag(Qt::ControlModifier) &&
             !keyEvent->modifiers().testFlag(Qt::AltModifier) &&
@@ -2584,20 +2628,73 @@ bool DrawingWorkspace::dispatchCanonicalEdit(const commands::CanonicalEditReques
     return true;
 }
 
-void DrawingWorkspace::startEquipmentPlacement(const QString& catalogId, const bool assembly) {
-    if (!canonicalEditHandler_ || commandSession_.isActive() || submittedCommand_.has_value()) {
+void DrawingWorkspace::setPlacementEndHandler(std::function<void()> handler) {
+    placementEndHandler_ = std::move(handler);
+}
+
+void DrawingWorkspace::clearEquipmentPlacement() {
+    equipmentToPlace_.clear();
+    placementAttributes_ = {};
+    if (placementEndHandler_)
+        placementEndHandler_();
+}
+
+void DrawingWorkspace::updatePlacementModel(const QJsonObject& model,
+                                            const QJsonObject& inputs,
+                                            const QIcon& icon) {
+    if (equipmentToPlace_.isEmpty())
         return;
+    placementAttributes_ = {
+        {QStringLiteral("model_id"), model.value(QStringLiteral("id"))},
+        {QStringLiteral("model_version"), model.value(QStringLiteral("version"))},
+        {QStringLiteral("model_inputs"), inputs}};
+    equipmentIcon_ = icon;
+    interactionSurface_->update();
+}
+
+void DrawingWorkspace::setQuickInsertHandler(std::function<void(const QPoint&)> handler) {
+    quickInsertHandler_ = std::move(handler);
+}
+
+bool DrawingWorkspace::quickInsert(const QPointF& pixelPoint) {
+    if (!quickInsertHandler_ || !canonicalEditHandler_ || commandSession_.isActive() ||
+        submittedCommand_ || !equipmentToPlace_.isEmpty() || paragraphResize_ || panning_)
+        return false;
+    marqueeActive_ = false;
+    updatePointer(pixelPoint);
+    quickInsertHandler_(interactionSurface_->mapToGlobal(pixelPoint.toPoint()));
+    return true;
+}
+
+void DrawingWorkspace::setModelDropHandler(std::function<bool(const QString&)> handler) {
+    modelDropHandler_ = std::move(handler);
+}
+
+bool DrawingWorkspace::startEquipmentPlacement(const QString& catalogId,
+                                               const bool assembly,
+                                               const QIcon& icon) {
+    if (catalogId.trimmed().isEmpty() || !canonicalEditHandler_ || commandSession_.isActive() ||
+        submittedCommand_.has_value() || paragraphResize_ || panning_) {
+        return false;
     }
+    clearEquipmentPlacement();
     equipmentToPlace_ = catalogId;
-    showDrawingPrompt(tr("Click the drawing to place the selected equipment."));
+    equipmentIcon_ = icon;
+    placementRotation_ = 0;
+    if (!pointerAvailable_)
+        updatePointer(interactionSurface_->rect().center());
+    showDrawingPrompt(tr("Click or Enter to place · R to rotate · Esc to cancel"));
+    interactionSurface_->update();
     placeAssembly_ = assembly;
     interactionSurface_->setFocus(Qt::ShortcutFocusReason);
     interactionSurface_->setCursor(Qt::CrossCursor);
+    return true;
 }
 
 bool DrawingWorkspace::requestEquipmentPlacement(const QString& catalogId,
                                                  const bool assembly,
-                                                 const QPointF& scenePoint) {
+                                                 const QPointF& scenePoint,
+                                                 const int rotation) {
     if (!canonicalEditHandler_ || catalogId.trimmed().isEmpty() || !std::isfinite(scenePoint.x()) ||
         !std::isfinite(scenePoint.y()) || commandSession_.isActive() ||
         commandSession_.begin(QStringView{u"equipment.place"}) !=
@@ -2610,8 +2707,16 @@ bool DrawingWorkspace::requestEquipmentPlacement(const QString& catalogId,
         commandSession_.cancel();
         return false;
     }
+    for (auto it = placementAttributes_.constBegin(); it != placementAttributes_.constEnd(); ++it)
+        request->attributes.insert(it.key(), it.value());
+    if (pointerSnap_.kind == commands::SnapKind::ElectricalPort &&
+        pointerSnap_.scenePoint == scenePoint)
+        request->attributes.insert(QStringLiteral("snap_terminal"), true);
+    clearEquipmentPlacement();
     request->attributes.insert(QStringLiteral("catalog_id"), catalogId);
     request->attributes.insert(QStringLiteral("assembly"), assembly);
+    if (rotation != 0)
+        request->attributes.insert(QStringLiteral("rotation"), rotation);
     return dispatchCanonicalEdit(*request);
 }
 

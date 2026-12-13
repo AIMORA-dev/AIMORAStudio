@@ -163,11 +163,36 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
         commandLine_->clear();
         drawingWorkspace_->interactionSurface()->setFocus(Qt::ShortcutFocusReason);
     });
+    drawingWorkspace_->setQuickInsertHandler(
+        [this](const QPoint& point) { catalogLibrary_->showQuickInsert(point); });
+    schemaInspector_->setModelIconProvider(
+        [this](const QJsonObject& model) { return catalogLibrary_->modelPreview(model); });
+    drawingWorkspace_->setModelDropHandler(
+        [this](const QString& id) { return catalogLibrary_->previewDroppedModel(id); });
+    drawingWorkspace_->setPlacementEndHandler([this] { schemaInspector_->clearPlacementModels(); });
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::placementModelChanged,
+            this,
+            [this](const QJsonObject& model, const QJsonObject& inputs) {
+                drawingWorkspace_->updatePlacementModel(
+                    model, inputs, catalogLibrary_->modelPreview(model));
+            });
     connect(catalogLibrary_,
             &catalog::CatalogLibraryWidget::placementRequested,
             this,
             [this](const QString& catalogId, const bool assembly) {
-                drawingWorkspace_->startEquipmentPlacement(catalogId, assembly);
+                if (!drawingWorkspace_->startEquipmentPlacement(
+                        catalogId, assembly, catalogLibrary_->placementIcon(catalogId)))
+                    return;
+                const auto models = catalogLibrary_->placementModels(catalogId);
+                if (!models.isEmpty()) {
+                    schemaInspector_->showPlacementModels(models,
+                                                          catalogLibrary_->placementQuery());
+                    if (auto* inspectorDock = panel(QStringView{u"panel.inspector"})) {
+                        inspectorDock->show();
+                        inspectorDock->raise();
+                    }
+                }
             });
     connect(schemaInspector_,
             &inspector::SchemaInspectorWidget::canonicalProjectEdited,

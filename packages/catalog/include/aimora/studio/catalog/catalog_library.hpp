@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -65,7 +66,13 @@ class CatalogLibraryWidget final : public QWidget {
     [[nodiscard]] QString selectedEntryId() const;
     [[nodiscard]] QString statusMessage() const;
 
+    void showQuickInsert(const QPoint& globalPosition);
+    [[nodiscard]] QIcon placementIcon(const QString& catalogId) const;
+    [[nodiscard]] QJsonArray placementModels(const QString& catalogId) const;
+    [[nodiscard]] QString placementQuery() const;
+    [[nodiscard]] QIcon modelPreview(const QJsonObject& model) const;
     void setPlacementContext(const QJsonObject& equipment);
+    bool previewDroppedModel(const QString& catalogId);
     void setSearchQuery(const QString& query);
     void setScopeFilter(const QString& scope);
     void setCategoryFilter(const QString& category);

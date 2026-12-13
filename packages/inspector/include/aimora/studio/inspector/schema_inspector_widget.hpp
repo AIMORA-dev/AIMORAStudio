@@ -3,10 +3,13 @@
 
 #include "aimora/studio/inspector/inspection_document.hpp"
 
+#include <QIcon>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
+#include <functional>
 #include <memory>
 
 namespace aimora::studio::protocol {
@@ -26,6 +29,9 @@ class SchemaInspectorWidget final : public QWidget {
     void inspect(const InspectionIdentity& identity);
     [[nodiscard]] bool setDocument(const QJsonObject& object);
     void clearInspection();
+    void setModelIconProvider(std::function<QIcon(const QJsonObject&)> provider);
+    void showPlacementModels(const QJsonArray& models, const QString& query);
+    void clearPlacementModels();
 
     [[nodiscard]] const InspectionDocument* document() const noexcept;
     [[nodiscard]] bool hasLocalEdits() const noexcept;
@@ -33,6 +39,7 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] QString statusMessage() const;
 
   signals:
+    void placementModelChanged(const QJsonObject& model, const QJsonObject& inputs);
     void canonicalProjectEdited(const QString& projectId,
                                 const QString& revision,
                                 bool modified,
@@ -48,6 +55,7 @@ class SchemaInspectorWidget final : public QWidget {
     std::unique_ptr<State> state_;
 
     void renderDocument();
+    void previewSelectedModel();
     void updateActions();
     void setStatus(const QString& message, bool error = false);
     void stageScalar(const QString& path);

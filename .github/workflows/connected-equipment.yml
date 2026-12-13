@@ -1,0 +1,123 @@
+name: Connected equipment checks
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/connected-equipment.yml
+      - packages/catalog/**
+      - packages/inspector/**
+      - packages/shell/**
+      - tests/CMakeLists.txt
+      - tests/julia_drafting_integration_tests.cpp
+
+permissions:
+  contents: read
+
+jobs:
+  equipment:
+    if: github.ref == 'refs/heads/dev'
+    name: Connected equipment on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      JULIA_NUM_THREADS: "1"
+      JULIA_NUM_PRECOMPILE_TASKS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
+      PLATFORM_SHA: "d830113f20040f0392a3a49d404b3e9ed360c1d2"
+      RESOURCES_SHA: "9c9cf5c6757dfa88e04fed90bce9adc515965e16"
+      ENGINE_SHA: "0530d6d63a833d53340d6628cb410491444c64db"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: AIMORAStudio
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORAPlatform
+          path: AIMORAPlatform
+          ref: ${{ env.PLATFORM_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORAResources
+          path: AIMORAResources
+          ref: ${{ env.RESOURCES_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORA.jl
+          path: AIMORA.jl
+          ref: ${{ env.ENGINE_SHA }}
+          persist-credentials: false
+      - name: Confirm exact sibling revisions
+        shell: bash
+        run: |
+          set -eu
+          test "$(git -C AIMORAStudio rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C AIMORAPlatform rev-parse HEAD)" = "$PLATFORM_SHA"
+          test "$(git -C AIMORAResources rev-parse HEAD)" = "$RESOURCES_SHA"
+          test "$(git -C AIMORA.jl rev-parse HEAD)" = "$ENGINE_SHA"
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: "1.12.6"
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: "6.11.2"
+          target: desktop
+          modules: qtshadertools
+          cache: false
+          setup-python: true
+          aqtversion: "==3.3.*"
+      - name: Load the public Service and configure Qt
+        shell: bash
+        run: |
+          set -eu
+          julia --startup-file=no --project=AIMORAPlatform/AIMORAService -e 'using Pkg; Pkg.instantiate(); using AIMORAService'
+          julia_exe=$(julia --startup-file=no -e 'print(replace(joinpath(Sys.BINDIR, Base.julia_exename()), "\\"=>"/"))')
+          cmake -S AIMORAStudio -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+            -DAIMORA_WARNINGS_AS_ERRORS=ON "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$julia_exe" \
+            "-DAIMORA_NATIVE_SERVICE_PROJECT=$GITHUB_WORKSPACE/AIMORAPlatform/AIMORAService"
+          cmake --build build --config Release --target aimora_studio_julia_drafting_tests --parallel 2
+      - name: Require each connected test and both Qt journeys
+        shell: bash
+        run: |
+          set -eu
+          suite='^aimora[.]julia-(equipment[.]|drafting[.]quickInsertEquipment$)'
+          ctest --test-dir build -C Release -R "$suite" --show-only=json-v1 > discovered.json
+          python - <<'PY'
+          import json
+          expected = {"aimora.julia-equipment." + name for name in (
+              "transformer_inputs", "winding_metadata", "industrial_equipment", "industrial_placement")}
+          expected.add("aimora.julia-drafting.quickInsertEquipment")
+          with open("discovered.json", encoding="utf-8") as file:
+              found = [test["name"] for test in json.load(file)["tests"]]
+          if sorted(found) != sorted(expected):
+              raise SystemExit(f"Unexpected connected tests {found}")
+          PY
+          ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --output-junit "$PWD/equipment.xml"
+          python - <<'PY'
+          import json, re, xml.etree.ElementTree as ET
+          with open("discovered.json", encoding="utf-8") as file:
+              expected = sorted(test["name"] for test in json.load(file)["tests"])
+          tests = ET.parse("equipment.xml").findall("testcase")
+          if sorted(test.get("name") for test in tests) != expected:
+              raise SystemExit("Execution does not match discovery")
+          for test in tests:
+              name = test.get("name")
+              output = test.findtext("system-out", "")
+              if test.get("status") != "run" or any(test.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  raise SystemExit(f"Unsuccessful or skipped test {name}")
+              if name.endswith("quickInsertEquipment"):
+                  for row in ("pump-station", "blank"):
+                      if not re.search(r"PASS\s*:\s*JuliaDraftingIntegrationTests::quickInsertEquipment\(" + row + r"\)", output):
+                          raise SystemExit(f"Missing Qt journey {row}")
+              elif "Test Summary:" not in output or "Broken" in output:
+                  raise SystemExit(f"Missing or incomplete Julia result {name}")
+              print(name, "passed")
+          PY

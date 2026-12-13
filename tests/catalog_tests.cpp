@@ -33,6 +33,7 @@ class CatalogTests final : public QObject {
     void parsesCompleteBundledCatalog();
     void searchesFiltersAndRequestsStableIds();
     void publishesStableDragPayload();
+    void quickInsertSharesAvailabilityAndLeavesLibraryFiltersAlone();
     void explainsViewOnlySearchResults();
     void rejectsDuplicateEntries();
     void searchesByNameBeforeDescriptionAndTracksAvailability();
@@ -171,6 +172,51 @@ void CatalogTests::rejectsDuplicateEntries() {
     QString error;
     QVERIFY(!CatalogDocument::fromJson(object, &error).has_value());
     QVERIFY(error.contains(QStringLiteral("duplicated")));
+}
+
+void CatalogTests::quickInsertSharesAvailabilityAndLeavesLibraryFiltersAlone() {
+    CatalogLibraryWidget widget;
+    widget.setSearchQuery(QStringLiteral("Busbar"));
+    const auto before = widget.visibleEntryIds();
+    widget.setPlacementContext({{breakerId, QJsonObject{{QStringLiteral("available"), true}}}});
+    widget.show();
+    QSignalSpy spy{&widget, &CatalogLibraryWidget::placementRequested};
+    widget.showQuickInsert(widget.mapToGlobal(QPoint(12, 12)));
+    auto* popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    auto* field = popup->findChild<QLineEdit*>();
+    auto* list = popup->findChild<QAbstractItemView*>();
+    QVERIFY(field && list);
+    QTest::keyClick(field, Qt::Key_Down);
+    QCOMPARE(list->currentIndex().row(), 1);
+    QTest::keyClick(field, Qt::Key_Up);
+    QCOMPARE(list->currentIndex().row(), 0);
+    field->setText(QStringLiteral("Busbar"));
+    QTest::keyClick(field, Qt::Key_Return);
+    QCOMPARE(spy.count(), 0);
+    field->setText(QStringLiteral("breaker"));
+    QTest::keyClick(field, Qt::Key_Return);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.first().first().toString(), breakerId);
+    QCOMPARE(widget.visibleEntryIds(), before);
+    widget.showQuickInsert(widget.mapToGlobal(QPoint(20, 20)));
+    popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    QTest::keyClick(popup->findChild<QLineEdit*>(), Qt::Key_Escape);
+    QTRY_VERIFY(!QApplication::activePopupWidget());
+    QVERIFY(!widget.previewDroppedModel(breakerId));
+    QCOMPARE(spy.count(), 1);
+    const auto transformer =
+        QStringLiteral("aimora://catalog/system/transformer.two_winding@1.0.0");
+    const QJsonObject model{{QStringLiteral("id"), QStringLiteral("transformer.three_winding")}};
+    widget.setPlacementContext({{transformer,
+                                 QJsonObject{{QStringLiteral("available"), true},
+                                             {QStringLiteral("models"), QJsonArray{model}}}}});
+    widget.setSearchQuery(QStringLiteral("3w"));
+    QVERIFY(widget.previewDroppedModel(transformer));
+    QCOMPARE(widget.placementQuery(), QStringLiteral("3w"));
+    QCOMPARE(spy.last().first().toString(), transformer);
+    QCOMPARE(spy.count(), 2);
 }
 
 QTEST_MAIN(CatalogTests)

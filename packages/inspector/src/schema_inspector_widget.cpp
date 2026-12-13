@@ -212,6 +212,10 @@ struct SchemaInspectorWidget::State final {
     std::optional<InspectionDocument> document;
     InspectionDraft draft;
     QHash<QString, EditorBinding> editors;
+    QGroupBox* placement{nullptr};
+    QJsonArray models;
+    std::function<QIcon(const QJsonObject&)> iconProvider;
+    QLabel* modelPreview{nullptr};
     QLabel* identityLabel{nullptr};
     QLabel* statusLabel{nullptr};
     QWidget* sectionContainer{nullptr};
@@ -365,6 +369,10 @@ bool SchemaInspectorWidget::setDocument(const QJsonObject& object) {
         setStatus(errorMessage, true);
         return false;
     }
+    const auto models = object.value(QStringLiteral("model_options")).toArray();
+    if (models.size() > 256)
+        return false;
+    state_->models = models;
     state_->document = std::move(*parsed);
     state_->requestedIdentity = state_->document->identity;
     state_->draft.reset(*state_->document);
@@ -401,7 +409,106 @@ QString SchemaInspectorWidget::statusMessage() const {
     return state_->statusLabel != nullptr ? state_->statusLabel->text() : QString{};
 }
 
+void SchemaInspectorWidget::setModelIconProvider(
+    std::function<QIcon(const QJsonObject&)> provider) {
+    state_->iconProvider = std::move(provider);
+}
+
+void SchemaInspectorWidget::clearPlacementModels() {
+    delete std::exchange(state_->placement, nullptr);
+}
+
+void SchemaInspectorWidget::showPlacementModels(const QJsonArray& models, const QString& query) {
+    clearPlacementModels();
+    if (models.isEmpty() || models.size() > 256)
+        return;
+    auto* box = new QGroupBox(tr("New equipment"), this);
+    state_->placement = box;
+    box->setLayout(new QVBoxLayout);
+    static_cast<QVBoxLayout*>(layout())->insertWidget(0, box);
+    auto* selector = new QComboBox(box);
+    selector->setObjectName(QStringLiteral("aimora.placement.model"));
+    selector->setAccessibleName(tr("Model"));
+    auto* label = new QLabel(tr("Model"), box);
+    label->setBuddy(selector);
+    box->layout()->addWidget(label);
+    box->layout()->addWidget(selector);
+    const auto term = query.trimmed().toLower();
+    int current = 0;
+    for (const auto value : models) {
+        const auto model = value.toObject();
+        const auto title = model.value(QStringLiteral("label")).toString();
+        if (title.isEmpty())
+            continue;
+        selector->addItem(
+            state_->iconProvider ? state_->iconProvider(model) : QIcon{}, title, model);
+        if (!term.isEmpty() && (title.toLower().startsWith(term) ||
+                                model.value(QStringLiteral("aliases")).toArray().contains(term)))
+            current = selector->count() - 1;
+    }
+    if (selector->count() == 0)
+        return;
+    auto* fields = new QWidget(box);
+    box->layout()->addWidget(fields);
+    auto* form = new QFormLayout(fields);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    auto* terminals = new QLabel(box);
+    terminals->setWordWrap(true);
+    terminals->setTextFormat(Qt::PlainText);
+    box->layout()->addWidget(terminals);
+    const auto refresh = [this, selector, fields, form, terminals] {
+        while (form->rowCount() > 0)
+            form->removeRow(0);
+        const auto model = selector->currentData().toJsonObject();
+        QStringList roles;
+        for (const auto role : model.value(QStringLiteral("terminals")).toArray())
+            roles.append(role.toString());
+        terminals->setText(roles.join(QStringLiteral(" · ")) + QLatin1Char('\n') +
+                           model.value(QStringLiteral("study")).toString());
+        const auto updateInputs = [this, model, fields] {
+            QJsonObject inputs;
+            for (const auto* edit : fields->findChildren<QLineEdit*>())
+                inputs.insert(edit->objectName(), edit->text().trimmed());
+            for (const auto* choice : fields->findChildren<QComboBox*>())
+                inputs.insert(choice->objectName(), choice->currentText());
+            emit placementModelChanged(model, inputs);
+        };
+        for (const auto value : model.value(QStringLiteral("required")).toArray()) {
+            const auto field = value.toObject();
+            const auto name =
+                QStringLiteral("nameplate.") + field.value(QStringLiteral("field")).toString();
+            auto title = field.value(QStringLiteral("label")).toString();
+            const auto unit = field.value(QStringLiteral("unit")).toString();
+            if (!unit.isEmpty())
+                title += QStringLiteral(" (%1)").arg(unit);
+            const auto choices = field.value(QStringLiteral("choices")).toArray();
+            if (!choices.isEmpty()) {
+                auto* choice = new QComboBox(fields);
+                choice->setObjectName(name);
+                choice->addItem(QString{});
+                for (const auto item : choices)
+                    choice->addItem(item.toString());
+                form->addRow(title, choice);
+                connect(choice, &QComboBox::currentIndexChanged, fields, updateInputs);
+            } else {
+                auto* edit = new QLineEdit(fields);
+                edit->setObjectName(name);
+                edit->setPlaceholderText(tr("Required"));
+                form->addRow(title, edit);
+                connect(edit, &QLineEdit::textChanged, fields, updateInputs);
+            }
+        }
+        updateInputs();
+    };
+    selector->setCurrentIndex(current);
+    connect(selector, &QComboBox::currentIndexChanged, box, refresh);
+    refresh();
+    box->show();
+}
+
 void SchemaInspectorWidget::renderDocument() {
+    state_->modelPreview = nullptr;
     state_->editors.clear();
     clearLayout(state_->sectionLayout);
     if (!state_->document.has_value()) {
@@ -422,7 +529,8 @@ void SchemaInspectorWidget::renderDocument() {
 
     QList<const InspectionSection*> sections;
     for (const InspectionSection& section : document.sections) {
-        sections.append(&section);
+        if (section.available || state_->models.isEmpty())
+            sections.append(&section);
     }
     const auto hasEditable = [](const InspectionSection* section) {
         return std::any_of(section->fields.cbegin(), section->fields.cend(),
@@ -436,6 +544,7 @@ void SchemaInspectorWidget::renderDocument() {
         group->setAccessibleName(section.title);
         auto* form = new QFormLayout{group};
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         if (!section.available) {
             group->setCheckable(true);
             group->setChecked(false);
@@ -477,7 +586,14 @@ void SchemaInspectorWidget::renderDocument() {
                     editor->addItem(tr("Mixed values"), QVariant{});
                 }
                 for (const InspectionChoice& choice : field.choices) {
-                    editor->addItem(choice.label, choice.value.toVariant());
+                    QIcon icon;
+                    if (field.path == QStringLiteral("model.id") && state_->iconProvider) {
+                        for (const auto option : std::as_const(state_->models)) {
+                            if (option.toObject().value(QStringLiteral("id")) == choice.value)
+                                icon = state_->iconProvider(option.toObject());
+                        }
+                    }
+                    editor->addItem(icon, choice.label, choice.value.toVariant());
                     if (!value.mixed && choice.value == value.value) {
                         editor->setCurrentIndex(editor->count() - 1);
                     }
@@ -597,11 +713,76 @@ void SchemaInspectorWidget::renderDocument() {
             } else {
                 form->addRow(field.label, editorContainer);
             }
+            if (field.path == QStringLiteral("model.id") && !state_->models.isEmpty()) {
+                state_->modelPreview = new QLabel(group);
+                state_->modelPreview->setWordWrap(true);
+                state_->modelPreview->setTextFormat(Qt::PlainText);
+                state_->modelPreview->setObjectName(
+                    QStringLiteral("aimora.inspector.model.preview"));
+                form->addRow(state_->modelPreview);
+            }
         }
         state_->sectionLayout->addWidget(group);
     }
     state_->sectionLayout->addStretch(1);
+    previewSelectedModel();
     updateActions();
+}
+
+void SchemaInspectorWidget::previewSelectedModel() {
+    if (!state_->modelPreview || !state_->document)
+        return;
+    const auto selector = state_->editors.value(QStringLiteral("model.id")).editor;
+    const auto* combo = qobject_cast<QComboBox*>(selector);
+    if (!combo)
+        return;
+    const auto id = combo->currentData().toString();
+    for (const auto option : std::as_const(state_->models)) {
+        const auto model = option.toObject();
+        if (model.value(QStringLiteral("id")).toString() != id)
+            continue;
+        const auto paths = jsonStringArray(model.value(QStringLiteral("paths")));
+        QStringList conflicts;
+        QHash<QString, QJsonValue> staged;
+        for (const auto& change : state_->draft.edits())
+            staged.insert(change.path, change.value);
+        QHash<QGroupBox*, bool> visible;
+        for (auto it = state_->editors.cbegin(); it != state_->editors.cend(); ++it) {
+            auto* container = it->editor->parentWidget();
+            auto* group = qobject_cast<QGroupBox*>(container->parentWidget());
+            auto* form = group ? qobject_cast<QFormLayout*>(group->layout()) : nullptr;
+            if (!form)
+                continue;
+            if (!it.key().startsWith(QStringLiteral("nameplate."))) {
+                visible[group] = true;
+                continue;
+            }
+            const auto value =
+                staged.value(it.key(), state_->document->values.value(it.key()).value);
+            bool supplied = !value.toString().isEmpty();
+            for (const auto row : value.toArray()) {
+                const auto cells = row.toObject();
+                for (auto cell = cells.begin(); cell != cells.end(); ++cell)
+                    supplied |= cell.key() != QStringLiteral("row_id") &&
+                                !cell.value().toString().isEmpty();
+            }
+            const bool applicable = paths.contains(it.key());
+            if (!applicable && supplied)
+                conflicts.append(it->field.label);
+            form->setRowVisible(container, applicable || supplied);
+            visible[group] |= applicable || supplied;
+        }
+        for (auto it = visible.cbegin(); it != visible.cend(); ++it)
+            it.key()->setVisible(it.value());
+        const auto terminals = jsonStringArray(model.value(QStringLiteral("terminals")));
+        auto summary =
+            tr("%1 · %2").arg(combo->currentText(), terminals.join(QStringLiteral(" · ")));
+        if (!conflicts.isEmpty())
+            summary += tr("\nClear incompatible values before applying: %1")
+                           .arg(conflicts.join(QStringLiteral(", ")));
+        state_->modelPreview->setText(summary);
+        return;
+    }
 }
 
 void SchemaInspectorWidget::updateActions() {
@@ -657,6 +838,8 @@ void SchemaInspectorWidget::stageScalar(const QString& path) {
     }
     const QString unit = iterator->unit != nullptr ? iterator->unit->currentText() : QString{};
     state_->draft.setEdit(path, edited, unit);
+    if (path == QStringLiteral("model.id") || path.startsWith(QStringLiteral("nameplate.")))
+        previewSelectedModel();
     setStatus(tr("%1 local change(s) pending Julia validation.").arg(state_->draft.size()));
     updateActions();
 }
@@ -668,6 +851,7 @@ void SchemaInspectorWidget::stageTable(const QString& path) {
         return;
     }
     state_->draft.setEdit(path, iterator->table->rows());
+    previewSelectedModel();
     setStatus(tr("%1 local change(s) pending Julia validation.").arg(state_->draft.size()));
     updateActions();
 }

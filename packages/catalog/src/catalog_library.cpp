@@ -5,11 +5,13 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -19,8 +21,10 @@
 #include <QPolygonF>
 #include <QPushButton>
 #include <QResource>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSet>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItem>
@@ -508,6 +512,7 @@ struct CatalogLibraryWidget::State {
     std::optional<CatalogDocument> document;
     CatalogEntryModel* sourceModel{nullptr};
     std::optional<QJsonObject> placement;
+    QString placementQuery;
     CatalogFilterModel* filterModel{nullptr};
     QLineEdit* search{nullptr};
     QComboBox* scope{nullptr};
@@ -759,6 +764,8 @@ bool CatalogLibraryWidget::selectEntry(const QString& catalogId) {
 }
 
 void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
+    if (auto* popup = findChild<QFrame*>(QStringLiteral("aimora.catalog.quick")))
+        popup->close();
     state_->placement = equipment;
     state_->availableOnly->setEnabled(!equipment.isEmpty());
     if (equipment.isEmpty())
@@ -769,6 +776,7 @@ void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
         const bool available = entry.value(QStringLiteral("available")).toBool();
         const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled, QPalette::Text);
         item->setData(available, PlacementAvailableRole);
+        item->setDragEnabled(available);
         const auto& definition = state_->document->entries.at(row);
         const auto category = definition.category;
         const auto availability = available ? tr("Place") : tr("View only");
@@ -859,11 +867,116 @@ void CatalogLibraryWidget::updateStatus() {
         tr("%1 of %2 entries").arg(state_->filterModel->rowCount()).arg(entryCount()));
 }
 
+QIcon CatalogLibraryWidget::placementIcon(const QString& catalogId) const {
+    for (int row = 0; row < state_->sourceModel->rowCount(); ++row) {
+        const auto* item = state_->sourceModel->item(row);
+        if (item->data(IdRole).toString() == catalogId)
+            return item->icon();
+    }
+    return {};
+}
+
+QJsonArray CatalogLibraryWidget::placementModels(const QString& catalogId) const {
+    if (!state_->placement)
+        return {};
+    return state_->placement->value(catalogId).toObject().value(QStringLiteral("models")).toArray();
+}
+
+QString CatalogLibraryWidget::placementQuery() const {
+    return state_->placementQuery;
+}
+
+QIcon CatalogLibraryWidget::modelPreview(const QJsonObject& model) const {
+    return symbolPreview(model, palette().color(QPalette::Text));
+}
+
+void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition) {
+    auto* popup = new QFrame(this, Qt::Popup);
+    popup->setObjectName(QStringLiteral("aimora.catalog.quick"));
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+    popup->setFrameShape(QFrame::StyledPanel);
+    auto* layout = new QVBoxLayout(popup);
+    auto* search = new QLineEdit(popup);
+    search->setObjectName(QStringLiteral("aimora.catalog.quick.search"));
+    search->setAccessibleName(tr("Quick insert equipment"));
+    search->setPlaceholderText(tr("Equipment name or alias"));
+    auto* results = new QListView(popup);
+    results->setObjectName(QStringLiteral("aimora.catalog.quick.results"));
+    results->setAccessibleName(tr("Matching equipment"));
+    results->setFocusPolicy(Qt::NoFocus);
+    results->setIconSize(QSize(42, 30));
+    auto* model = new CatalogFilterModel(popup);
+    model->setSourceModel(state_->sourceModel);
+    model->setSortRole(GroupRole);
+    model->sort(0);
+    results->setModel(model);
+    auto* hint = new QLabel(popup);
+    hint->setTextFormat(Qt::PlainText);
+    hint->setWordWrap(true);
+    layout->addWidget(search);
+    layout->addWidget(results);
+    layout->addWidget(hint);
+    const auto explain = [results, hint] {
+        const auto current = results->currentIndex();
+        hint->setText(!current.isValid() ? tr("No matches. Try a different name or alias.")
+                      : current.data(PlacementAvailableRole).toBool()
+                          ? tr("Enter to preview · R to rotate · Esc to cancel")
+                          : current.data(Qt::ToolTipRole).toString());
+    };
+    connect(results->selectionModel(), &QItemSelectionModel::currentChanged, popup, explain);
+    const auto filter = [results, model, explain](const QString& text) {
+        model->setSearch(text);
+        results->setCurrentIndex(model->index(0, 0));
+        explain();
+    };
+    connect(search, &QLineEdit::textChanged, popup, filter);
+    filter({});
+    for (const int step : {-1, 1}) {
+        auto* shortcut = new QShortcut(QKeySequence(step < 0 ? Qt::Key_Up : Qt::Key_Down), popup);
+        connect(shortcut, &QShortcut::activated, popup, [results, model, step] {
+            if (model->rowCount() > 0) {
+                const int row =
+                    std::clamp(results->currentIndex().row() + step, 0, model->rowCount() - 1);
+                results->setCurrentIndex(model->index(row, 0));
+            }
+        });
+    }
+    auto* cancel = new QShortcut(QKeySequence(Qt::Key_Escape), popup);
+    connect(cancel, &QShortcut::activated, popup, &QWidget::close);
+    const auto choose = [this, popup, results, search] {
+        const auto index = results->currentIndex();
+        if (!index.data(PlacementAvailableRole).toBool())
+            return;
+        const QString id = index.data(IdRole).toString();
+        const bool assembly = index.data(KindRole).toString() == QStringLiteral("assembly");
+        state_->placementQuery = search->text();
+        popup->close();
+        emit placementRequested(id, assembly);
+    };
+    connect(search, &QLineEdit::returnPressed, popup, choose);
+    connect(results, &QListView::doubleClicked, popup, choose);
+    const auto area = screen()->availableGeometry();
+    popup->resize(QSize(360, 312).boundedTo(area.size()));
+    popup->move(std::clamp(globalPosition.x(), area.left(), area.right() + 1 - popup->width()),
+                std::clamp(globalPosition.y(), area.top(), area.bottom() + 1 - popup->height()));
+    popup->show();
+    search->setFocus(Qt::PopupFocusReason);
+}
+
+bool CatalogLibraryWidget::previewDroppedModel(const QString& catalogId) {
+    if (placementModels(catalogId).isEmpty())
+        return false;
+    state_->placementQuery = state_->search->text();
+    emit placementRequested(catalogId, false);
+    return true;
+}
+
 void CatalogLibraryWidget::requestSelectedPlacement() {
     const QModelIndex index = state_->entries->currentIndex();
     if(!index.isValid() || !state_->place->isEnabled()) {
         return;
     }
+    state_->placementQuery = state_->search->text();
     emit placementRequested(
         index.data(IdRole).toString(),
         index.data(KindRole).toString() == QStringLiteral("assembly")

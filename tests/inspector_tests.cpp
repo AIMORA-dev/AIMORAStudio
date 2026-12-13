@@ -3,10 +3,13 @@
 #include "aimora/studio/inspector/schema_inspector_widget.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QTableView>
 #include <QtTest>
 
@@ -117,6 +120,8 @@ class InspectorTests final : public QObject {
     void parsesSchemaAndBuildsDeterministicTransaction();
     void rendersNativeEditorsAndStagesLocally();
     void rejectsUnstableTableRows();
+    void stagesPlacementInputsWithoutChangingSelection();
+    void previewsWindingInputsAndReverts();
 };
 
 void InspectorTests::parsesSchemaAndBuildsDeterministicTransaction() {
@@ -163,6 +168,98 @@ void InspectorTests::rendersNativeEditorsAndStagesLocally() {
                  .value(QStringLiteral("path"))
                  .toString(),
              QStringLiteral("ratings.voltage"));
+}
+
+void InspectorTests::stagesPlacementInputsWithoutChangingSelection() {
+    SchemaInspectorWidget widget;
+    QVERIFY(widget.setDocument(inspectionFixture()));
+    const auto original = widget.pendingCommitRequest();
+    QSignalSpy changes{&widget, &SchemaInspectorWidget::placementModelChanged};
+    const QJsonObject rating{{QStringLiteral("field"), QStringLiteral("tertiary.rating")},
+                             {QStringLiteral("label"), QStringLiteral("Tertiary rating")},
+                             {QStringLiteral("unit"), QStringLiteral("MVA")}};
+    const QJsonArray models{
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("Two windings")}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("Three windings")},
+                    {QStringLiteral("aliases"), QJsonArray{QStringLiteral("3w")}},
+                    {QStringLiteral("required"), QJsonArray{rating}}}};
+    widget.showPlacementModels(models, QStringLiteral("3W"));
+    auto* selector = widget.findChild<QComboBox*>(QStringLiteral("aimora.placement.model"));
+    QVERIFY(selector);
+    QCOMPARE(selector->currentIndex(), 1);
+    const auto key = QStringLiteral("nameplate.tertiary.rating");
+    auto* input = widget.findChild<QLineEdit*>(key);
+    QVERIFY(input);
+    input->setText(QStringLiteral("0.1"));
+    QCOMPARE(changes.last().last().toJsonObject().value(key).toString(), QStringLiteral("0.1"));
+    selector->setCurrentIndex(0);
+    QVERIFY(!widget.findChild<QLineEdit*>(key));
+    QVERIFY(changes.last().last().toJsonObject().isEmpty());
+    widget.clearPlacementModels();
+    QVERIFY(!widget.findChild<QComboBox*>(QStringLiteral("aimora.placement.model")));
+    QCOMPARE(widget.pendingCommitRequest(), original);
+}
+
+void InspectorTests::previewsWindingInputsAndReverts() {
+    auto document = inspectionFixture();
+    auto sections = document.value(QStringLiteral("sections")).toArray();
+    auto general = sections.first().toObject();
+    const auto modelKey = QStringLiteral("model.id");
+    const auto ratingKey = QStringLiteral("nameplate.tertiary.rating");
+    const auto two = QStringLiteral("two");
+    const auto three = QStringLiteral("three");
+    auto selectorField = field(modelKey, QStringLiteral("Model"), QStringLiteral("choice"));
+    selectorField.insert(
+        QStringLiteral("choices"),
+        QJsonArray{
+            QJsonObject{{QStringLiteral("value"), two}, {QStringLiteral("label"), two}},
+            QJsonObject{{QStringLiteral("value"), three}, {QStringLiteral("label"), three}}});
+    general.insert(
+        QStringLiteral("fields"),
+        QJsonArray{selectorField,
+                   field(ratingKey, QStringLiteral("Rated power"), QStringLiteral("text"))});
+    sections[0] = general;
+    document.insert(QStringLiteral("sections"), sections);
+    document.insert(QStringLiteral("values"),
+                    QJsonObject{{modelKey, value(two)}, {ratingKey, value(QString{})}});
+    document.insert(
+        QStringLiteral("model_options"),
+        QJsonArray{
+            QJsonObject{{QStringLiteral("id"), two}, {QStringLiteral("paths"), QJsonArray{}}},
+            QJsonObject{{QStringLiteral("id"), three},
+                        {QStringLiteral("paths"), QJsonArray{ratingKey}},
+                        {QStringLiteral("terminals"), QJsonArray{QStringLiteral("tertiary")}}}});
+    SchemaInspectorWidget widget;
+    QVERIFY(widget.setDocument(document));
+    widget.show();
+    const auto editor = [&widget, &ratingKey] {
+        return widget.findChild<QLineEdit*>(QStringLiteral("aimora.inspector.field.") + ratingKey);
+    };
+    QVERIFY(editor() && !editor()->isVisible());
+    auto* selector =
+        widget.findChild<QComboBox*>(QStringLiteral("aimora.inspector.field.model.id"));
+    QVERIFY(selector && selector->isVisible());
+    selector->setCurrentIndex(1);
+    QVERIFY(editor()->isVisible());
+    auto* preview = widget.findChild<QLabel*>(QStringLiteral("aimora.inspector.model.preview"));
+    QVERIFY(preview && preview->text().contains(QStringLiteral("tertiary")));
+    editor()->setText(QStringLiteral("0.1"));
+    QVERIFY(QMetaObject::invokeMethod(editor(), "editingFinished"));
+    selector->setCurrentIndex(0);
+    QVERIFY(editor()->isVisible());
+    QVERIFY(preview->text().contains(QStringLiteral("Rated power")));
+    editor()->clear();
+    QVERIFY(QMetaObject::invokeMethod(editor(), "editingFinished"));
+    QVERIFY(!editor()->isVisible());
+    QVERIFY(!preview->text().contains(QStringLiteral("Rated power")));
+    QVERIFY(!widget.hasLocalEdits());
+    selector->setCurrentIndex(1);
+    QVERIFY(widget.hasLocalEdits());
+    auto* revert = widget.findChild<QPushButton*>(QStringLiteral("aimora.inspector.revert"));
+    QVERIFY(revert);
+    revert->click();
+    QVERIFY(editor() && !editor()->isVisible());
+    QVERIFY(!widget.hasLocalEdits());
 }
 
 void InspectorTests::rejectsUnstableTableRows() {

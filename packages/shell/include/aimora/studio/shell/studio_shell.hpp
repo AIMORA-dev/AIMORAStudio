@@ -11,6 +11,7 @@
 
 #include <QDockWidget>
 #include <QHash>
+#include <QIcon>
 #include <QJsonArray>
 #include <QKeySequence>
 #include <QList>
@@ -116,9 +117,17 @@ class DrawingWorkspace final : public QWidget {
     [[nodiscard]] QWidget* interactionSurface() const noexcept;
     [[nodiscard]] quint64 dispatchedCanonicalEditCount() const noexcept;
     [[nodiscard]] bool requestPathVertexRemoval(canvas::SceneItemId itemId, int vertexIndex);
-    [[nodiscard]] bool
-    requestEquipmentPlacement(const QString& catalogId, bool assembly, const QPointF& scenePoint);
-    void startEquipmentPlacement(const QString& catalogId, bool assembly);
+    [[nodiscard]] bool requestEquipmentPlacement(const QString& catalogId,
+                                                 bool assembly,
+                                                 const QPointF& scenePoint,
+                                                 int rotation = 0);
+    void setModelDropHandler(std::function<bool(const QString&)> handler);
+    bool startEquipmentPlacement(const QString& catalogId, bool assembly, const QIcon& icon = {});
+    void setPlacementEndHandler(std::function<void()> handler);
+    void
+    updatePlacementModel(const QJsonObject& model, const QJsonObject& inputs, const QIcon& icon);
+    void setQuickInsertHandler(std::function<void(const QPoint&)> handler);
+    bool quickInsert(const QPointF& pixelPoint);
     [[nodiscard]] QSize sizeHint() const override;
 
   protected:
@@ -174,7 +183,14 @@ class DrawingWorkspace final : public QWidget {
     bool zoomOptionPending_{false};
     bool fitDrawingOnResize_{false};
     bool inspectionPressPending_{false};
+    void clearEquipmentPlacement();
+    std::function<bool(const QString&)> modelDropHandler_;
+    std::function<void()> placementEndHandler_;
+    QJsonObject placementAttributes_;
     QString equipmentToPlace_;
+    QIcon equipmentIcon_;
+    int placementRotation_{0};
+    std::function<void(const QPoint&)> quickInsertHandler_;
     bool placeAssembly_{false};
     quint64 dispatchedCanonicalEditCount_{0};
 };

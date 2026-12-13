@@ -299,6 +299,29 @@ set(AIMORA_NATIVE_JULIA_EXECUTABLE "" CACHE FILEPATH "Julia executable for opt-i
 set(AIMORA_NATIVE_SERVICE_PROJECT "" CACHE PATH "Canonical AIMORAService checkout for native integration")
 set(AIMORA_NATIVE_DRAWING_FIXTURE "" CACHE FILEPATH "Canonical project fixture script for native integration")
 set(AIMORA_NATIVE_INTEGRATION_CASE "" CACHE STRING "Optional QtTest function to run in the Julia-connected integration lane")
+if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
+    # The equipment tests create writable copies of sibling examples and need no generator.
+    set(equipment_cases transformer_inputs winding_metadata industrial_equipment industrial_placement)
+    if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
+        list(APPEND equipment_cases series_rlc_inspector)
+    endif()
+    foreach(equipment_case IN LISTS equipment_cases)
+        add_test(NAME "aimora.julia-equipment.${equipment_case}" COMMAND
+            "${AIMORA_NATIVE_JULIA_EXECUTABLE}" --startup-file=no
+            "--project=${AIMORA_NATIVE_SERVICE_PROJECT}"
+            "${AIMORA_NATIVE_SERVICE_PROJECT}/test/${equipment_case}.jl")
+        set_tests_properties("aimora.julia-equipment.${equipment_case}" PROPERTIES
+            LABELS "equipment;integration;julia" RUN_SERIAL TRUE
+            ENVIRONMENT "JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+    endforeach()
+    if(NOT AIMORA_NATIVE_DRAWING_FIXTURE)
+        add_test(NAME aimora.julia-drafting.quickInsertEquipment
+            COMMAND aimora_studio_julia_drafting_tests quickInsertEquipment)
+        set_tests_properties(aimora.julia-drafting.quickInsertEquipment PROPERTIES
+            LABELS "equipment;integration;julia" RUN_SERIAL TRUE
+            ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
+    endif()
+endif()
 if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT AND AIMORA_NATIVE_DRAWING_FIXTURE)
     file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/julia_drafting_integration_tests.cpp"
         native_test_declarations REGEX "^    void [A-Za-z][A-Za-z0-9_]*\\(\\)")

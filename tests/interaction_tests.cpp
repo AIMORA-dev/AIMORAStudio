@@ -8,9 +8,12 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QTemporaryDir>
 #include <QWheelEvent>
 #include <QtTest>
@@ -45,6 +48,47 @@ class InteractionTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void droppingModelFamilyWaitsForInspectorAndPreservesLocation() {
+        aimora::studio::shell::DrawingWorkspace workspace;
+        workspace.resize(800, 600);
+        workspace.setScene(makeScene());
+        workspace.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&workspace));
+        auto* surface = workspace.interactionSurface();
+        QVector<aimora::studio::commands::CanonicalEditRequest> edits;
+        workspace.setCanonicalEditHandler([&](const auto& request) {
+            edits.append(request);
+            return true;
+        });
+        workspace.setModelDropHandler(
+            [&](const QString& id) { return workspace.startEquipmentPlacement(id, false); });
+        QMimeData data;
+        data.setData(QStringLiteral("application/vnd.aimora.catalog-entry+json"),
+                     R"({"catalog_id":"asset.transformer","kind":"equipment"})");
+        const QPoint pixel{255, 215};
+        const auto location = workspace.precisionViewport().scenePoint(pixel, surface->size());
+        workspace.setGridSnapEnabled(false);
+        workspace.setObjectSnapEnabled(false);
+        QDragEnterEvent enter(pixel, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(surface, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(pixel, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(surface, &drop);
+        QVERIFY(drop.isAccepted());
+        QVERIFY(edits.isEmpty());
+        const QJsonObject model{{QStringLiteral("id"), QStringLiteral("transformer.three_winding")},
+                                {QStringLiteral("version"), QStringLiteral("1.0.0")}};
+        const QJsonObject inputs{
+            {QStringLiteral("nameplate.tertiary.rating"), QStringLiteral("0.1")}};
+        workspace.updatePlacementModel(model, inputs, {});
+        QTest::keyClick(surface, Qt::Key_Return);
+        QCOMPARE(edits.size(), 1);
+        QCOMPARE(edits.first().points.first(), location);
+        QCOMPARE(edits.first().attributes.value(QStringLiteral("model_id")),
+                 model.value(QStringLiteral("id")));
+        QCOMPARE(edits.first().attributes.value(QStringLiteral("model_inputs")).toObject(), inputs);
+    }
+
     void firstGripDragKeepsTheViewportUntilRelease() {
         aimora::studio::shell::DrawingWorkspace workspace;
         workspace.resize(800, 600);
@@ -122,6 +166,7 @@ class InteractionTests final : public QObject {
             QVERIFY(prompt.contains(QStringLiteral("place")));
             QVERIFY(workspace.executeCommandText(QStringView{u"wire"}));
             QVERIFY(prompt.contains(QStringLiteral("Wire")));
+            QVERIFY(!workspace.startEquipmentPlacement(QStringLiteral("asset.transformer"), false));
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{170, 100});
             QVERIFY(prompt.contains(QStringLiteral("no pin")));
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, QPoint{266, 240});
