@@ -70,6 +70,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
   private:
     static void
     captureWindow(QWidget& window, const QString& series, int frame, const QString& name) {
+        if (qEnvironmentVariableIsSet("AIMORA_EQUIPMENT_PROGRESS"))
+            qInfo() << "Drawing stage" << series << frame << name;
         const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
         if (output.isEmpty())
             return;
@@ -551,11 +553,34 @@ class JuliaDraftingIntegrationTests final : public QObject {
         auto configuration =
             aimora::studio::shell::localDrawingServiceConfiguration(julia, serviceProject);
         QVERIFY(configuration.has_value());
+        // Match the low compilation cost of the Core connected drawing checks.
+        // Leave the application launcher and the separate Julia tests unchanged.
+        configuration->programArguments.prepend(QStringLiteral("-O0"));
         configuration->allowedRoots = {root.path()};
         configuration->maximumAutomaticRestarts = 0;
+        QElapsedTimer elapsed;
         ServiceProcess service{*configuration};
+        elapsed.start();
+        const bool progress = qEnvironmentVariableIsSet("AIMORA_EQUIPMENT_PROGRESS");
+        if (progress)
+            connect(&service,
+                    &ServiceProcess::stateChanged,
+                    &service,
+                    [&elapsed](ServiceProcess::State state) {
+                        qInfo() << "Drawing Service state" << static_cast<int>(state)
+                                << elapsed.elapsed();
+                    });
         service.start();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 120000);
+        if (progress)
+            connect(service.client(),
+                    &ServiceClient::responseReceived,
+                    &service,
+                    [&elapsed](const QString&, bool ok, const QJsonObject& response) {
+                        qInfo() << "Drawing Service response" << ok
+                                << response.contains(QStringLiteral("drawing_scene"))
+                                << elapsed.elapsed();
+                    });
         QSettings settings{root.filePath(QStringLiteral("insert.ini")), QSettings::IniFormat};
         aimora::studio::themes::ThemeSettings themeSettings{settings};
         aimora::studio::themes::ThemeController theme{*qApp, themeSettings};

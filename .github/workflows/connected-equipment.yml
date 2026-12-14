@@ -9,6 +9,7 @@ on:
       - packages/inspector/**
       - packages/shell/**
       - tests/CMakeLists.txt
+      - tests/connected_equipment.py
       - tests/julia_drafting_integration_tests.cpp
 
 permissions:
@@ -128,50 +129,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw ('Windows Qt startup failed with 0x{0:X8}' -f $LASTEXITCODE)
           }
-      - name: Require each connected test and both Qt journeys
-        shell: bash
-        run: |
-          set -eu
-          suite='^aimora[.]julia-(equipment[.]|drafting[.]quickInsertEquipment$)'
-          ctest --test-dir build -C Release -R "$suite" --show-only=json-v1 > discovered.json
-          python - <<'PY'
-          import json
-          expected = {"aimora.julia-equipment." + name for name in (
-              "transformer_inputs", "winding_metadata", "industrial_equipment", "industrial_placement")}
-          expected.add("aimora.julia-drafting.quickInsertEquipment")
-          with open("discovered.json", encoding="utf-8") as file:
-              found = [test["name"] for test in json.load(file)["tests"]]
-          if sorted(found) != sorted(expected):
-              raise SystemExit(f"Unexpected connected tests {found}")
-          PY
-          if ! ctest --test-dir build -C Release -R "$suite" --no-tests=error --output-on-failure --test-output-size-passed 1048576 --output-junit "$PWD/equipment.xml"; then
-            if test -f build/equipment-journeys.xml; then
-              tail -80 build/equipment-journeys.xml
-            fi
-            exit 1
-          fi
-          python - <<'PY'
-          import json, xml.etree.ElementTree as ET
-          with open("discovered.json", encoding="utf-8") as file:
-              expected = sorted(test["name"] for test in json.load(file)["tests"])
-          tests = ET.parse("equipment.xml").findall("testcase")
-          if sorted(test.get("name") for test in tests) != expected:
-              raise SystemExit("Execution does not match discovery")
-          for test in tests:
-              name = test.get("name")
-              output = test.findtext("system-out", "")
-              if test.get("status") != "run" or any(test.find(tag) is not None for tag in ("skipped", "failure", "error")):
-                  raise SystemExit(f"Unsuccessful or skipped test {name}")
-              if name.endswith("quickInsertEquipment"):
-                  report = ET.parse("build/equipment-journeys.xml").getroot()
-                  if report.get("name") != "JuliaDraftingIntegrationTests":
-                      raise SystemExit("Unexpected Qt test class")
-                  results = report.findall("./TestFunction[@name='quickInsertEquipment']/Incident")
-                  rows = sorted(item.findtext("DataTag", "") for item in results)
-                  if rows != ["blank", "pump-station"] or any(item.get("type") != "pass" for item in results):
-                      raise SystemExit(f"Missing or unsuccessful Qt journeys {rows}")
-                  print("Qt journeys passed", rows)
-              elif "Test Summary:" not in output or "Broken" in output:
-                  raise SystemExit(f"Missing or incomplete Julia result {name}")
-              print(name, "passed")
-          PY
+      - name: Require each connected Service test
+        run: python AIMORAStudio/tests/connected_equipment.py service
+      - name: Require connected Qt journey blank
+        run: python AIMORAStudio/tests/connected_equipment.py blank
+      - name: Preserve blank progress
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connected-${{ matrix.os }}-blank
+          path: progress-blank.txt
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Require connected Qt journey pump-station
+        run: python AIMORAStudio/tests/connected_equipment.py pump-station
+      - name: Preserve pump-station progress
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connected-${{ matrix.os }}-pump-station
+          path: progress-pump-station.txt
+          retention-days: 7
+          if-no-files-found: warn
