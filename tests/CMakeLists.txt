@@ -306,13 +306,15 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
         list(APPEND equipment_cases series_rlc_inspector)
     endif()
+    # CTest's dashboard default can interrupt a progressing cold Julia run.
+    # The Qt journeys check readiness and each individual response separately.
     foreach(equipment_case IN LISTS equipment_cases)
         add_test(NAME "aimora.julia-equipment.${equipment_case}" COMMAND
             "${AIMORA_NATIVE_JULIA_EXECUTABLE}" --startup-file=no
             "--project=${AIMORA_NATIVE_SERVICE_PROJECT}"
             "${AIMORA_NATIVE_SERVICE_PROJECT}/test/${equipment_case}.jl")
         set_tests_properties("aimora.julia-equipment.${equipment_case}" PROPERTIES
-            LABELS "equipment;integration;julia" RUN_SERIAL TRUE
+            LABELS "equipment;integration;julia" RUN_SERIAL TRUE TIMEOUT 0
             ENVIRONMENT "JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
     endforeach()
     if(NOT AIMORA_NATIVE_DRAWING_FIXTURE)
@@ -320,7 +322,7 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
             COMMAND aimora_studio_julia_drafting_tests quickInsertEquipment
                 -o -,txt -o "${CMAKE_BINARY_DIR}/equipment-journeys.xml,xml")
         set_tests_properties(aimora.julia-drafting.quickInsertEquipment PROPERTIES
-            LABELS "equipment;integration;julia" RUN_SERIAL TRUE
+            LABELS "equipment;integration;julia" RUN_SERIAL TRUE TIMEOUT 0
             ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
     endif()
 endif()
