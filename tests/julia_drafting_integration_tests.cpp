@@ -68,10 +68,25 @@ class JuliaDraftingIntegrationTests final : public QObject {
     Q_OBJECT
 
   private:
+    // Qt test output may be routed solely to XML on Windows. Flush a synthetic
+    // milestone independently of the test logger, even if the runner stops early.
+    static void drawingProgress(const QString& event) {
+        const auto path = qEnvironmentVariable("AIMORA_EQUIPMENT_PROGRESS_FILE");
+        if (!path.isEmpty()) {
+            QFile file(path);
+            const auto line = event.toUtf8() + '\n';
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+            QCOMPARE(file.write(line), line.size());
+            QVERIFY(file.flush());
+        }
+        qInfo().noquote() << event;
+    }
+
     static void
     captureWindow(QWidget& window, const QString& series, int frame, const QString& name) {
         if (qEnvironmentVariableIsSet("AIMORA_EQUIPMENT_PROGRESS"))
-            qInfo() << "Drawing stage" << series << frame << name;
+            drawingProgress(
+                QStringLiteral("Drawing stage %1 %2 %3").arg(series).arg(frame).arg(name));
         const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
         if (output.isEmpty())
             return;
@@ -567,8 +582,9 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     &ServiceProcess::stateChanged,
                     &service,
                     [&elapsed](ServiceProcess::State state) {
-                        qInfo() << "Drawing Service state" << static_cast<int>(state)
-                                << elapsed.elapsed();
+                        drawingProgress(QStringLiteral("Drawing Service state %1 %2")
+                                            .arg(static_cast<int>(state))
+                                            .arg(elapsed.elapsed()));
                     });
         service.start();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 120000);
@@ -577,9 +593,11 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     &ServiceClient::responseReceived,
                     &service,
                     [&elapsed](const QString&, bool ok, const QJsonObject& response) {
-                        qInfo() << "Drawing Service response" << ok
-                                << response.contains(QStringLiteral("drawing_scene"))
-                                << elapsed.elapsed();
+                        drawingProgress(
+                            QStringLiteral("Drawing Service response %1 %2 %3")
+                                .arg(int(ok))
+                                .arg(int(response.contains(QStringLiteral("drawing_scene"))))
+                                .arg(elapsed.elapsed()));
                     });
         QSettings settings{root.filePath(QStringLiteral("insert.ini")), QSettings::IniFormat};
         aimora::studio::themes::ThemeSettings themeSettings{settings};

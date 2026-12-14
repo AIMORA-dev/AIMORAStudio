@@ -53,21 +53,24 @@ def journey(row):
     subprocess.run(["cmake", "-S", "AIMORAStudio", "-B", "build",
                     "-DAIMORA_NATIVE_EQUIPMENT_ROW=" + row], check=True)
     report = Path(f"ctest-{row}.xml").resolve()
-    with Path(f"progress-{row}.txt").open("w", encoding="utf-8", buffering=1) as progress:
+    path = Path(f"progress-{row}.txt").resolve()
+    path.write_text("", encoding="utf-8")
+    with path.open("a", encoding="utf-8", buffering=1) as progress:
         def record(text):
             print(text, flush=True)
             print(text, file=progress)
 
         record("Starting " + row)
         command = CTEST + ["-R", "^" + re.escape(QT) + "$", "-V", "--output-junit", report]
-        with subprocess.Popen(command, env=dict(os.environ, AIMORA_EQUIPMENT_PROGRESS="1"),
+        env = dict(os.environ, AIMORA_EQUIPMENT_PROGRESS="1", AIMORA_EQUIPMENT_PROGRESS_FILE=str(path))
+        with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace") as process:
             for line in process.stdout:
                 # Do not publish process arguments, environment or protocol payloads.
                 event = re.search(r'Drawing (?:Service (?:state|response)|stage) [a-zA-Z0-9 ".-]+$', line)
                 if event:
-                    record(event.group().rstrip())
+                    print(event.group().rstrip(), flush=True)
                 elif re.search(r"FAIL!|QFATAL|Loc:|Test #.*(?:Passed|Failed|Exception)", line):
                     print(line.rstrip(), flush=True)
             status = process.wait()
@@ -81,6 +84,12 @@ def journey(row):
         results = xml.findall("./TestFunction[@name='quickInsertEquipment']/Incident")
         if [(i.findtext("DataTag"), i.get("type")) for i in results] != [(row, "pass")]:
             raise SystemExit(f"Missing or unsuccessful Qt journey {row}")
+        events = path.read_text(encoding="utf-8").splitlines()
+        series = "blank" if row == "blank" else "panel"
+        for pattern in (r"Drawing Service state 0 [0-9]+", r"Drawing Service response 1 1 [0-9]+",
+                        rf"Drawing stage {series} [0-9]+ reopened"):
+            if not any(re.fullmatch(pattern, line) for line in events):
+                raise SystemExit(f"Missing progress for {row} matching {pattern}")
         record("Qt journey passed " + row)
 
 
