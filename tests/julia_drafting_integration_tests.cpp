@@ -440,6 +440,30 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != wired, 180000);
         QVERIFY(QLineF(position(port(from)), destination - QPointF{10, 0}).length() < 1.5);
         capture(QStringLiteral("moved"));
+        const auto firstTap = QStringLiteral("B1 · tap1");
+        const auto wayTap = QStringLiteral("B1 · tap4");
+        const auto incoming = QStringLiteral("Q1 · incoming");
+        place(base - QPointF{190, 40},
+              QStringLiteral("busbar span"),
+              firstTap,
+              {-100, 0},
+              industrial);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(port(wayTap).value(QStringLiteral("open")).toBool());
+        wire(wayTap, incoming);
+        if (QTest::currentTestFailed())
+            return;
+        const auto common = node(wayTap);
+        QVERIFY(!common.isEmpty() && common != node(breaker));
+        const auto branch = QStringLiteral("Q2 · incoming");
+        place(base - QPointF{280, 0}, QStringLiteral("breaker"), branch, {-10, 0}, false);
+        if (QTest::currentTestFailed())
+            return;
+        wire(branch, firstTap);
+        if (QTest::currentTestFailed())
+            return;
+        QCOMPARE(node(firstTap), common);
         const auto savedScene = latest().value(QStringLiteral("drawing_scene"));
         QVERIFY(window.saveDrawingProject());
         QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
@@ -456,6 +480,9 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                       180000);
         }
         QCOMPARE(latest().value(QStringLiteral("drawing_scene")), savedScene);
+        for (const auto& label : {firstTap, wayTap, incoming, branch})
+            QCOMPARE(node(label), common);
+        QVERIFY(port(QStringLiteral("B1 · tap5")).value(QStringLiteral("open")).toBool());
         for (const auto& label : {breaker, from, to, load})
             QVERIFY(!port(label).value(QStringLiteral("open")).toBool(true));
         capture(QStringLiteral("reopened"));

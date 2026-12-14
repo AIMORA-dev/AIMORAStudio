@@ -53,6 +53,7 @@ enum CatalogRole {
     CategoryRole,
     KindRole,
     SearchRole,
+    ModelSearchRole,
     PlacementAvailableRole,
     GroupRole,
     LabelRole,
@@ -390,7 +391,8 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
            && index.data(CategoryRole).toString() != category_) {
             return false;
         }
-        const QString searchText = index.data(SearchRole).toString();
+        const QString searchText = index.data(SearchRole).toString() + QLatin1Char(' ') +
+                                   index.data(ModelSearchRole).toString();
         return std::all_of(
             searchTerms_.cbegin(),
             searchTerms_.cend(),
@@ -794,6 +796,14 @@ void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
         const QJsonObject entry = equipment.value(item->data(IdRole).toString()).toObject();
         const bool available = entry.value(QStringLiteral("available")).toBool();
         const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled, QPalette::Text);
+        QStringList terms;
+        for (const auto& model : entry.value(QStringLiteral("models")).toArray()) {
+            const auto variant = model.toObject();
+            terms.append(variant.value(QStringLiteral("label")).toString());
+            for (const auto& alias : variant.value(QStringLiteral("aliases")).toArray())
+                terms.append(alias.toString());
+        }
+        item->setData(terms.join(QLatin1Char(' ')), ModelSearchRole);
         item->setData(available, PlacementAvailableRole);
         item->setDragEnabled(available);
         const auto& definition = state_->document->entries.at(row);
@@ -1023,7 +1033,7 @@ void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition,
                                            : reason);
         } else
             hint->setText(
-                variant.isEmpty()
+                variant.value(QStringLiteral("required")).toArray().isEmpty()
                     ? tr("Enter or click to place · Shift+Enter to repeat · Esc to cancel")
                     : tr("Enter to set required inputs for this model"));
     };
@@ -1055,12 +1065,14 @@ void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition,
         const QString id = index.data(IdRole).toString();
         const bool assembly = index.data(KindRole).toString() == QStringLiteral("assembly");
         state_->placementQuery = search->text();
-        const bool needsInputs = !detailed(id).isEmpty();
+        const auto modelVariant = detailed(id);
+        const bool needsInputs =
+            !modelVariant.value(QStringLiteral("required")).toArray().isEmpty();
         popup->close();
         if (needsInputs)
             emit placementRequested(id, assembly);
         else
-            emit quickPlacementRequested(id, assembly);
+            emit quickPlacementRequested(id, assembly, modelVariant);
     };
     connect(search,
             &QLineEdit::returnPressed,

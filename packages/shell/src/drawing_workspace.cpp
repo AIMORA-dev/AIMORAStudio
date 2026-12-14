@@ -2983,7 +2983,14 @@ void DrawingWorkspace::closeQuickInsert() {
     interactionSurface_->update();
 }
 
-bool DrawingWorkspace::placeQuickEquipment(const QString& id, bool assembly) {
+bool DrawingWorkspace::placeQuickEquipment(const QString& id,
+                                           bool assembly,
+                                           const QJsonObject& model) {
+    placementAttributes_ = {};
+    if (!model.isEmpty())
+        placementAttributes_ = {
+            {QStringLiteral("model_id"), model.value(QStringLiteral("id"))},
+            {QStringLiteral("model_version"), model.value(QStringLiteral("version"))}};
     interactionSurface_->setFocus(Qt::ShortcutFocusReason);
     equipmentIcon_ = quickIcon_;
     placementPin_ = quickPin_;

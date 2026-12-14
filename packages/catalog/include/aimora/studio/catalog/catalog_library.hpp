@@ -85,7 +85,7 @@ class CatalogLibraryWidget final : public QWidget {
   signals:
     void quickPreviewChanged(const QIcon& icon, const QPointF& offset);
     void quickInsertClosed();
-    void quickPlacementRequested(const QString& catalogId, bool assembly);
+    void quickPlacementRequested(const QString& catalogId, bool assembly, const QJsonObject& model);
     void canvasCommandRequested(const QString& text);
     void placementRequested(const QString& catalogId, bool assembly);
 

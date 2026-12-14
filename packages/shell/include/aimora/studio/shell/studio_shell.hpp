@@ -137,7 +137,7 @@ class DrawingWorkspace final : public QWidget {
     }
     void previewQuickInsert(const QIcon& icon, const QPointF& offset);
     void closeQuickInsert();
-    bool placeQuickEquipment(const QString& id, bool assembly);
+    bool placeQuickEquipment(const QString& id, bool assembly, const QJsonObject& model = {});
     bool quickInsert(const QPointF& pixelPoint, const QString& seed = {});
     [[nodiscard]] QSize sizeHint() const override;
 
