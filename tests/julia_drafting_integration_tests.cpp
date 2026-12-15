@@ -751,7 +751,9 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                  Qt::MatchExactly)
                      .isEmpty());
         {
-            if (industrial) {
+            const auto placeAndUndo = [&](const QString& query,
+                                          const QString& tag,
+                                          const QString& label) {
                 const auto before = window.semanticRevision();
                 const auto count = workspace->dispatchedCanonicalEditCount();
                 const auto where = QPoint(surface->width() / 5, surface->height() * 5 / 6);
@@ -759,19 +761,30 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 QTRY_VERIFY(QApplication::activePopupWidget());
                 auto* search = QApplication::activePopupWidget()->findChild<QLineEdit*>();
                 QVERIFY(search);
-                QTest::keyClicks(search, "transformer");
+                QTest::keyClicks(search, query);
                 QTest::keyClick(search, Qt::Key_Return);
                 QTRY_VERIFY(!QApplication::activePopupWidget());
                 QCOMPARE(workspace->dispatchedCanonicalEditCount(), count + 1);
                 QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
                 QTRY_VERIFY_WITH_TIMEOUT(
-                    heading->text().startsWith(QStringLiteral("T2 · Two-winding nameplate")),
-                    120000);
+                    heading->text().startsWith(tag + QStringLiteral(" · ") + label), 120000);
                 QCOMPARE(workspace->selection().size(), 1);
-                capture(QStringLiteral("default-transformer"));
+                if (industrial)
+                    capture(QStringLiteral("default-transformer"));
                 QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
-                QTRY_VERIFY_WITH_TIMEOUT(
-                    items->findItems(QStringLiteral("T2"), Qt::MatchExactly).isEmpty(), 180000);
+                QTRY_VERIFY_WITH_TIMEOUT(items->findItems(tag, Qt::MatchExactly).isEmpty(), 180000);
+            };
+            if (industrial) {
+                placeAndUndo(QStringLiteral("transformer"),
+                             QStringLiteral("T2"),
+                             QStringLiteral("Two-winding nameplate"));
+            } else {
+                placeAndUndo(QStringLiteral("step source"),
+                             QStringLiteral("V1"),
+                             QStringLiteral("Ideal step voltage source"));
+                placeAndUndo(QStringLiteral("circuit ground"),
+                             QStringLiteral("G1"),
+                             QStringLiteral("Circuit voltage reference"));
             }
             const auto placed = window.semanticRevision();
             const auto original = items->findItems(
