@@ -769,7 +769,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 QTRY_VERIFY_WITH_TIMEOUT(
                     heading->text().startsWith(tag + QStringLiteral(" · ") + label), 120000);
                 QCOMPARE(workspace->selection().size(), 1);
-                if (industrial)
+                if (tag == QStringLiteral("T2"))
                     capture(QStringLiteral("default-transformer"));
                 QVERIFY(workspace->executeCommandText(QStringView{u"undo"}));
                 QTRY_VERIFY_WITH_TIMEOUT(items->findItems(tag, Qt::MatchExactly).isEmpty(), 180000);
@@ -778,6 +778,15 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 placeAndUndo(QStringLiteral("transformer"),
                              QStringLiteral("T2"),
                              QStringLiteral("Two-winding nameplate"));
+                placeAndUndo(QStringLiteral("isolator"),
+                             QStringLiteral("QS1"),
+                             QStringLiteral("Open disconnector"));
+                placeAndUndo(QStringLiteral("alternator"),
+                             QStringLiteral("G1"),
+                             QStringLiteral("Synchronous generator"));
+                placeAndUndo(QStringLiteral("mains"),
+                             QStringLiteral("V1"),
+                             QStringLiteral("AC grid supply"));
             } else {
                 placeAndUndo(QStringLiteral("step source"),
                              QStringLiteral("V1"),
