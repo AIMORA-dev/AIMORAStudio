@@ -133,21 +133,31 @@ jobs:
         run: python AIMORAStudio/tests/connected_equipment.py service
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
+      - name: Summarize blank outcomes
+        if: always()
+        run: python AIMORAStudio/tests/connected_equipment.py outcomes blank
       - name: Preserve blank progress
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: connected-${{ matrix.os }}-blank
-          path: progress-blank.txt
+          path: |
+            progress-blank.txt
+            outcomes-blank.json
           retention-days: 7
           if-no-files-found: warn
       - name: Require connected Qt journey pump-station
         run: python AIMORAStudio/tests/connected_equipment.py pump-station
+      - name: Summarize pump-station outcomes
+        if: always()
+        run: python AIMORAStudio/tests/connected_equipment.py outcomes pump-station
       - name: Preserve pump-station progress
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: connected-${{ matrix.os }}-pump-station
-          path: progress-pump-station.txt
+          path: |
+            progress-pump-station.txt
+            outcomes-pump-station.json
           retention-days: 7
           if-no-files-found: warn

@@ -82,6 +82,49 @@ class JuliaDraftingIntegrationTests final : public QObject {
         qInfo().noquote() << event;
     }
 
+    // A modal error during this validation is itself a failure. Record the event
+    // and let the test report it instead of waiting for an unattended dialog.
+    class ValidationEvents final : public QObject {
+      public:
+        bool unexpectedDialog = false;
+        explicit ValidationEvents(ServiceClient& client) : client_(client) {
+            qApp->installEventFilter(this);
+            connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* target) {
+                mark(qobject_cast<QLineEdit*>(target) ? QStringLiteral("focus-editor")
+                                                      : QStringLiteral("focus-other"));
+            });
+            // The Inspector was bound first. This direct callback runs after it.
+            connect(
+                &client_, &ServiceClient::responseReceived, this, [this](const QString&, bool ok) {
+                    mark(ok ? QStringLiteral("accepted-return")
+                            : QStringLiteral("rejected-return"));
+                    QTimer::singleShot(0, this, [this] { mark(QStringLiteral("queued-return")); });
+                });
+        }
+        void mark(const QString& event) const {
+            if (qEnvironmentVariableIsSet("AIMORA_EQUIPMENT_PROGRESS"))
+                drawingProgress(QStringLiteral("Drawing validation %1 %2")
+                                    .arg(event)
+                                    .arg(client_.pendingRequestCount()));
+        }
+
+      private:
+        bool eventFilter(QObject* object, QEvent* event) override {
+            if (event->type() != QEvent::Show)
+                return false;
+            if (auto* box = qobject_cast<QDialog*>(object); box && box->isModal()) {
+                unexpectedDialog = true;
+                mark(qobject_cast<QMessageBox*>(box) ? QStringLiteral("unexpected-message")
+                                                     : QStringLiteral("unexpected-dialog"));
+                QTimer::singleShot(0, box, &QDialog::reject);
+            } else if (object->objectName() == QStringLiteral("aimora.inspector.fieldError")) {
+                mark(QStringLiteral("inline-visible"));
+            }
+            return false;
+        }
+        ServiceClient& client_;
+    };
+
     static void
     captureWindow(QWidget& window, const QString& series, int frame, const QString& name) {
         if (qEnvironmentVariableIsSet("AIMORA_EQUIPMENT_PROGRESS"))
@@ -610,6 +653,19 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                             .arg(static_cast<int>(state))
                                             .arg(elapsed.elapsed()));
                     });
+        if (progress) {
+            auto* child = service.findChild<QProcess*>();
+            QVERIFY(child);
+            connect(child,
+                    qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                    &service,
+                    [&elapsed](int code, QProcess::ExitStatus status) {
+                        drawingProgress(QStringLiteral("Drawing Service exit %1 %2 %3")
+                                            .arg(code)
+                                            .arg(static_cast<int>(status))
+                                            .arg(elapsed.elapsed()));
+                    });
+        }
         service.start();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 120000);
         if (progress)
@@ -988,17 +1044,34 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 enter(QStringLiteral("tertiary.rating"), QStringLiteral("0.09"), Qt::Key_Return);
                 QCOMPARE(pendingValue(QStringLiteral("tertiary.rating")).toString(),
                          QStringLiteral("0.09"));
+                ValidationEvents events{*service.client()};
+                connect(inspector,
+                        &aimora::studio::inspector::SchemaInspectorWidget::pendingModelChanged,
+                        &events,
+                        [&events](const QString&, const QJsonObject& option) {
+                            events.mark(option.isEmpty() ? QStringLiteral("restore-scene")
+                                                         : QStringLiteral("preview-scene"));
+                        });
+                events.mark(QStringLiteral("apply-missing"));
                 QTest::mouseClick(apply, Qt::LeftButton);
+                events.mark(QStringLiteral("apply-return"));
                 auto* status = window.findChild<QLabel*>(QStringLiteral("aimora.inspector.status"));
                 QVERIFY(status);
                 QTRY_VERIFY_WITH_TIMEOUT(
-                    status->text().contains(QStringLiteral("tertiary.voltage")), 120000);
+                    events.unexpectedDialog ||
+                        status->text().contains(QStringLiteral("tertiary.voltage")),
+                    120000);
+                QVERIFY(!events.unexpectedDialog);
+                QVERIFY(status->text().contains(QStringLiteral("tertiary.voltage")));
+                events.mark(QStringLiteral("message-checked"));
+                QCOMPARE(service.client()->pendingRequestCount(), qsizetype{0});
                 QCOMPARE(window.semanticRevision(), placed);
                 QCOMPARE(geometryKey(), basicKey);
                 QVERIFY(workspace->pendingEquipmentPins().isEmpty());
                 auto* issue =
                     window.findChild<QLabel*>(QStringLiteral("aimora.inspector.fieldError"));
                 QVERIFY(issue && issue->isVisible());
+                events.mark(QStringLiteral("inline-checked"));
                 capture(QStringLiteral("validation"));
                 enter(QStringLiteral("tertiary.voltage"), QStringLiteral("0.23"), Qt::Key_Tab);
                 enter(QStringLiteral("tertiary.rating"), QStringLiteral("0.1"), Qt::Key_unknown);
@@ -1008,6 +1081,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
                          QStringLiteral("0.1"));
                 QCOMPARE(geometryKey(), proposed);
                 QCOMPARE(workspace->pendingEquipmentPins().size(), 3);
+                QVERIFY(!events.unexpectedDialog);
+                events.mark(QStringLiteral("corrected"));
             } else {
                 enter(QStringLiteral("dissipation"), QStringLiteral("2"), Qt::Key_unknown);
             }
@@ -1175,12 +1250,16 @@ class JuliaDraftingIntegrationTests final : public QObject {
         if (industrial && !output.isEmpty())
             QVERIFY(QFile::copy(path, QDir(output).filePath(QStringLiteral("sized.aimora.yaml"))));
         exerciseFeeder(window, *service.client(), path, industrial);
+        if (progress)
+            drawingProgress(QStringLiteral("Drawing shutdown requested"));
         service.stop();
         // QTRY stops polling after an earlier failed check, even during teardown.
         const bool stopped = QTest::qWaitFor(
             [&service] { return service.state() == ServiceProcess::State::Stopped; }, 15000);
         qInfo() << "Service stopped" << stopped;
         QVERIFY(stopped);
+        if (progress)
+            drawingProgress(QStringLiteral("Drawing shutdown complete"));
     }
 
     void nativeUnboundRouteAliasesRecoverAndPersist() {

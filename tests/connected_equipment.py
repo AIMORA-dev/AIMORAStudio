@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
 
 QT = "aimora.julia-drafting.quickInsertEquipment"
@@ -47,6 +48,46 @@ def service():
     verify(report, SERVICE)
 
 
+def outcomes(row):
+    """Emit only known result codes. Never upload XML with paths, messages or host data."""
+    result = {"row": row}
+    for key, file in (("ctest", Path(f"ctest-{row}.xml")),
+                      ("qt", Path(f"build/equipment-journeys-{row}.xml"))):
+        try:
+            root = ET.parse(file).getroot()
+        except FileNotFoundError:
+            result[key] = "missing"
+            continue
+        except ET.ParseError:
+            result[key] = "incomplete"
+            continue
+        result[key] = "unexpected"
+        if key == "ctest":
+            cases = root.findall("testcase")
+            if len(cases) != 1 or cases[0].get("name") != QT:
+                continue
+            case = cases[0]
+            for tag in ("error", "failure", "skipped"):
+                if case.find(tag) is not None:
+                    result[key] = tag
+                    break
+            else:
+                if case.get("status") == "run":
+                    result[key] = "pass"
+        elif root.get("name") == "JuliaDraftingIntegrationTests":
+            events = root.findall("./TestFunction[@name='quickInsertEquipment']/Incident")
+            if len(events) == 1 and events[0].findtext("DataTag") == row:
+                code = events[0].get("type")
+                if code in ("pass", "fail", "skip", "xfail", "xpass", "fatal"):
+                    result[key] = code
+                    line = events[0].get("line", "")
+                    if code != "pass" and re.fullmatch(r"[0-9]{1,6}", line):
+                        result["qt_line"] = int(line)
+    text = json.dumps(result, sort_keys=True)
+    Path(f"outcomes-{row}.json").write_text(text + "\n", encoding="utf-8")
+    print(text, flush=True)
+
+
 def journey(row):
     # Reconfigure only the test selector. Each process owns one Qt application
     # and one Service. A completed row is uploaded before the next row starts.
@@ -63,18 +104,45 @@ def journey(row):
         record("Starting " + row)
         command = CTEST + ["-R", "^" + re.escape(QT) + "$", "-V", "--output-junit", report]
         env = dict(os.environ, AIMORA_EQUIPMENT_PROGRESS="1", AIMORA_EQUIPMENT_PROGRESS_FILE=str(path))
-        with subprocess.Popen(command, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, encoding="utf-8", errors="replace") as process:
-            for line in process.stdout:
-                # Do not publish process arguments, environment or protocol payloads.
-                event = re.search(r'Drawing (?:Service (?:state|response)|stage) [a-zA-Z0-9 ".-]+$', line)
-                if event:
-                    print(event.group().rstrip(), flush=True)
-                elif re.search(r"FAIL!|QFATAL|Loc:|Test #.*(?:Passed|Failed|Exception)", line):
-                    print(line.rstrip(), flush=True)
-            status = process.wait()
+        # Qt already flushes milestones to the file. A grandchild inheriting a
+        # pipe must not keep the parent waiting for EOF after CTest has exited.
+        done = threading.Event()
+
+        def trace():
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                while True:
+                    end = done.is_set()
+                    while True:
+                        position = stream.tell()
+                        line = stream.readline()
+                        if not line.endswith("\n"):
+                            stream.seek(position)
+                            break
+                        if re.fullmatch(r'Drawing (?:Service (?:state|response|exit) [-0-9 ]+|shutdown (?:requested|complete)|validation [a-z-]+ [0-9]+|stage (?:panel|blank|transformer) [0-9]+ [a-zA-Z0-9.-]+)', line.rstrip()):
+                            print(line.rstrip(), flush=True)
+                    if end:
+                        break
+                    done.wait(5)
+
+        listener = threading.Thread(target=trace)
+        listener.start()
+        log = Path(f"build/ctest-{row}.log")
+        try:
+            with log.open("wb") as stream, subprocess.Popen(
+                command, env=env, stdout=stream, stderr=subprocess.STDOUT
+            ) as process:
+                record("CTest started")
+                status = process.wait()
+        finally:
+            done.set()
+            listener.join()
         record(f"CTest exit {status}")
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                # The local log can contain paths and process arguments.
+                if re.fullmatch(r"[ 0-9/]*Test #[0-9]+: " + re.escape(QT) +
+                                r"[. ]+(?:Passed|[*]+Failed)[ 0-9.]+sec", line.rstrip()):
+                    print(line.rstrip(), flush=True)
         if status:
             raise SystemExit(status)
         verify(report, [QT])
@@ -86,15 +154,23 @@ def journey(row):
             raise SystemExit(f"Missing or unsuccessful Qt journey {row}")
         events = path.read_text(encoding="utf-8").splitlines()
         series = "blank" if row == "blank" else "panel"
-        for pattern in (r"Drawing Service state 0 [0-9]+", r"Drawing Service response 1 1 [0-9]+",
+        for pattern in (r"Drawing Service exit -?[0-9]+ [01] [0-9]+", r"Drawing Service state 0 [0-9]+", r"Drawing Service response 1 1 [0-9]+",
                         rf"Drawing stage {series} [0-9]+ reopened"):
             if not any(re.fullmatch(pattern, line) for line in events):
                 raise SystemExit(f"Missing progress for {row} matching {pattern}")
+        if row == "pump-station":
+            for event in ("rejected-return", "inline-checked", "corrected"):
+                if f"Drawing validation {event} 0" not in events:
+                    raise SystemExit("Missing validation event " + event)
+        if "Drawing shutdown complete" not in events:
+            raise SystemExit("Missing Service shutdown confirmation")
         record("Qt journey passed " + row)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["service"]:
+    if len(sys.argv) == 3 and sys.argv[1] == "outcomes" and sys.argv[2] in ROWS:
+        outcomes(sys.argv[2])
+    elif sys.argv[1:] == ["service"]:
         service()
     elif len(sys.argv) == 2 and sys.argv[1] in ROWS:
         journey(sys.argv[1])
