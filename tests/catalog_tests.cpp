@@ -35,6 +35,8 @@ class CatalogTests final : public QObject {
     void publishesStableDragPayload();
     void quickInsertSharesAvailabilityAndLeavesLibraryFiltersAlone();
     void explainsViewOnlySearchResults();
+    void exactEquipmentAliasesPrecedeAvailablePartialMatches();
+    void choosesBusbarContactsBeforePlacement();
     void rejectsDuplicateEntries();
     void searchesByNameBeforeDescriptionAndTracksAvailability();
 };
@@ -162,6 +164,123 @@ void CatalogTests::explainsViewOnlySearchResults() {
     QVERIFY(!widget.statusMessage().contains(QStringLiteral("View only")));
     widget.setSearchQuery(QStringLiteral("nonexistent match"));
     QVERIFY(!widget.statusMessage().contains(reason));
+}
+
+void CatalogTests::exactEquipmentAliasesPrecedeAvailablePartialMatches() {
+    CatalogLibraryWidget widget;
+    const auto id = [](const QString& name) {
+        return QStringLiteral("aimora://catalog/system/") + name + QStringLiteral("@1.0.0");
+    };
+    const auto ct = id(QStringLiteral("measurement.current_transformer"));
+    const auto vt = id(QStringLiteral("measurement.voltage_transformer"));
+    const auto feeder = id(QStringLiteral("assembly.feeder_bay"));
+    const auto cable = id(QStringLiteral("network.cable"));
+    const auto motor = id(QStringLiteral("machine.induction_motor"));
+    const auto reason = QStringLiteral("View only. Choose an available item.");
+    const QJsonObject blocked{{QStringLiteral("available"), false},
+                              {QStringLiteral("reason"), reason}};
+    const QJsonObject available{{QStringLiteral("available"), true}};
+    const QJsonObject variant{{QStringLiteral("aliases"),
+                               QJsonArray{QStringLiteral("cb"), QStringLiteral("open breaker")}}};
+    auto breaker = available;
+    breaker.insert(QStringLiteral("models"), QJsonArray{variant});
+    widget.setPlacementContext({{ct, blocked},
+                                {vt, blocked},
+                                {feeder, blocked},
+                                {breakerId, breaker},
+                                {motor, available},
+                                {cable, available}});
+    widget.show();
+    QSignalSpy immediate{&widget, &CatalogLibraryWidget::quickPlacementRequested};
+    QSignalSpy staged{&widget, &CatalogLibraryWidget::placementRequested};
+    widget.showQuickInsert(widget.mapToGlobal(QPoint(12, 12)));
+    auto* popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    auto* search = popup->findChild<QLineEdit*>();
+    auto* list =
+        popup->findChild<QAbstractItemView*>(QStringLiteral("aimora.catalog.quick.results"));
+    auto* hint = popup->findChild<QLabel*>(QStringLiteral("aimora.catalog.quick.hint"));
+    QVERIFY(search && list && hint);
+    const auto check = [&](const QString& term, const QString& expected, const QString& label) {
+        widget.setSearchQuery(term);
+        QCOMPARE(widget.visibleEntryIds().value(0), expected);
+        QCOMPARE(widget.selectedEntryId(), expected);
+        search->setText(term);
+        QVERIFY(list->currentIndex().data().toString().startsWith(label));
+        QCOMPARE(hint->text(), reason);
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(immediate.count(), 0);
+        QCOMPARE(staged.count(), 0);
+        QVERIFY(popup->isVisible());
+    };
+    check(QStringLiteral("CT"), ct, QStringLiteral("Current transformer"));
+    check(QStringLiteral("vT"), vt, QStringLiteral("Voltage transformer"));
+    check(QStringLiteral(" PT "), vt, QStringLiteral("Voltage transformer"));
+    check(QStringLiteral("feeder"), feeder, QStringLiteral("Feeder bay"));
+    widget.setSearchQuery(QStringLiteral("OPEN breaker"));
+    QCOMPARE(widget.selectedEntryId(), breakerId);
+    search->setText(QStringLiteral("CB"));
+    QTest::keyClick(search, Qt::Key_Return);
+    QCOMPARE(immediate.count(), 1);
+    QCOMPARE(immediate.first().first().toString(), breakerId);
+}
+
+void CatalogTests::choosesBusbarContactsBeforePlacement() {
+    CatalogLibraryWidget widget;
+    const auto bus = QStringLiteral("aimora://catalog/system/power.busbar@1.0.0");
+    const auto option = [](QString name, QString alias, int count) {
+        QJsonArray roles, points;
+        for (int i = 0; i < count; ++i) {
+            roles.append(QString::number(i));
+            points.append(QJsonArray{i * 4 - 8, 0});
+        }
+        const QJsonObject line{
+            {QStringLiteral("kind"), QStringLiteral("line")},
+            {QStringLiteral("points"), QJsonArray{QJsonArray{-8, 0}, QJsonArray{8, 0}}}};
+        return QJsonObject{{QStringLiteral("label"), name},
+                           {QStringLiteral("aliases"), QJsonArray{alias}},
+                           {QStringLiteral("terminals"), roles},
+                           {QStringLiteral("terminal_points"), points},
+                           {QStringLiteral("bounds"), QJsonArray{-10, 10, -10, 10}},
+                           {QStringLiteral("geometry"), QJsonArray{line}}};
+    };
+    auto single = option(QStringLiteral("Single bus terminal"), QStringLiteral("bus terminal"), 1);
+    const auto span = option(QStringLiteral("Five-tap busbar"), QStringLiteral("busbar span"), 5);
+    single.insert(QStringLiteral("available"), true);
+    single.insert(QStringLiteral("models"), QJsonArray{single, span});
+    widget.setPlacementContext({{bus, single}});
+    widget.show();
+    QSignalSpy immediate{&widget, &CatalogLibraryWidget::quickPlacementRequested};
+    QSignalSpy previews{&widget, &CatalogLibraryWidget::quickPreviewChanged};
+    widget.showQuickInsert(widget.mapToGlobal(QPoint(12, 12)), QStringLiteral("busbar"));
+    auto* popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    auto* search = popup->findChild<QLineEdit*>();
+    auto* choice = popup->findChild<QComboBox*>(QStringLiteral("aimora.catalog.quick.model"));
+    QVERIFY(search && choice && choice->isVisible());
+    QCOMPARE(choice->count(), 2);
+    QVERIFY(choice->currentText().contains(QStringLiteral("1 terminal")));
+    QVERIFY(choice->itemText(1).contains(QStringLiteral("5 terminals")));
+    QVERIFY(choice->itemIcon(0).pixmap(42, 30).toImage() !=
+            choice->itemIcon(1).pixmap(42, 30).toImage());
+    search->setText(QStringLiteral("busbar span"));
+    QCOMPARE(choice->currentIndex(), 1);
+    search->setText(QStringLiteral("busbar"));
+    QCOMPARE(choice->currentIndex(), 0);
+    choice->setFocus();
+    QTest::keyClick(choice, Qt::Key_Down);
+    QCOMPARE(choice->currentIndex(), 1);
+    auto* results =
+        popup->findChild<QAbstractItemView*>(QStringLiteral("aimora.catalog.quick.results"));
+    QVERIFY(results && !previews.isEmpty());
+    const auto graphic = choice->itemIcon(1).pixmap(42, 30).toImage();
+    QCOMPARE(
+        results->currentIndex().data(Qt::DecorationRole).value<QIcon>().pixmap(42, 30).toImage(),
+        graphic);
+    QCOMPARE(previews.last().first().value<QIcon>().pixmap(42, 30).toImage(), graphic);
+    QTest::keyClick(search, Qt::Key_Return);
+    QCOMPARE(immediate.count(), 1);
+    QCOMPARE(immediate.first().at(2).toJsonObject(), span);
 }
 
 void CatalogTests::rejectsDuplicateEntries() {

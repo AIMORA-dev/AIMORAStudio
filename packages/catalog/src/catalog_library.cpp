@@ -54,6 +54,7 @@ enum CatalogRole {
     KindRole,
     SearchRole,
     ModelSearchRole,
+    KeywordRole,
     PlacementAvailableRole,
     GroupRole,
     LabelRole,
@@ -278,6 +279,7 @@ class CatalogEntryModel final : public QStandardItemModel {
             item->setEditable(false);
             item->setData(entry.id, IdRole);
             item->setData(entry.scope, ScopeRole);
+            item->setData(entry.keywords, KeywordRole);
             item->setData(entry.label.toLower(), LabelRole);
             item->setData(entry.category, CategoryRole);
             item->setData(entry.category + QLatin1Char(' ') + entry.label, GroupRole);
@@ -326,6 +328,22 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
   public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
 
+    void showVariant(const QModelIndex& current, const QIcon& icon) {
+        const QModelIndex previous = previewIndex_;
+        previewIndex_ = current;
+        previewIcon_ = icon;
+        if (previous.isValid() && previous != current)
+            emit dataChanged(previous, previous, {Qt::DecorationRole});
+        if (current.isValid())
+            emit dataChanged(current, current, {Qt::DecorationRole});
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override {
+        if (role == Qt::DecorationRole && index == previewIndex_ && !previewIcon_.isNull())
+            return previewIcon_;
+        return QSortFilterProxyModel::data(index, role);
+    }
+
     void setAvailableOnly(bool enabled) {
         beginFilterChange();
         availableOnly_ = enabled;
@@ -339,11 +357,26 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
     }
 
     bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
-        // An exact equipment name must never insert a different, available
-        // device that only mentions the name in its description.
-        const bool exact = !phrase_.isEmpty() && left.data(LabelRole).toString() == phrase_;
-        if (exact != (!phrase_.isEmpty() && right.data(LabelRole).toString() == phrase_))
-            return exact;
+        if (!phrase_.isEmpty()) {
+            const auto rank = [this](const QModelIndex& index) {
+                const auto label = index.data(LabelRole).toString();
+                if (label == phrase_)
+                    return 0;
+                if (index.data(ModelSearchRole)
+                        .toStringList()
+                        .contains(phrase_, Qt::CaseInsensitive))
+                    return 1;
+                // Shared keywords also describe associated parts. Prefer the
+                // named family (Feeder bay over a cable tagged "feeder").
+                if (index.data(KeywordRole).toStringList().contains(phrase_, Qt::CaseInsensitive))
+                    return label.split(QLatin1Char(' ')).contains(phrase_) ? 2 : 3;
+                return label.split(QLatin1Char(' ')).contains(phrase_) ? 4 : 5;
+            };
+            const auto a = rank(left);
+            const auto b = rank(right);
+            if (a != b)
+                return a < b;
+        }
         const bool available = left.data(PlacementAvailableRole).toBool();
         if (available != right.data(PlacementAvailableRole).toBool())
             return available;
@@ -391,8 +424,9 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
            && index.data(CategoryRole).toString() != category_) {
             return false;
         }
-        const QString searchText = index.data(SearchRole).toString() + QLatin1Char(' ') +
-                                   index.data(ModelSearchRole).toString();
+        const QString searchText =
+            index.data(SearchRole).toString() + QLatin1Char(' ') +
+            index.data(ModelSearchRole).toStringList().join(QLatin1Char(' '));
         return std::all_of(
             searchTerms_.cbegin(),
             searchTerms_.cend(),
@@ -403,6 +437,8 @@ class CatalogFilterModel final : public QSortFilterProxyModel {
     }
 
   private:
+    QPersistentModelIndex previewIndex_;
+    QIcon previewIcon_;
     QString phrase_;
     bool availableOnly_{false};
     QStringList searchTerms_;
@@ -629,6 +665,7 @@ CatalogLibraryWidget::CatalogLibraryWidget(QWidget* parent)
 
     connect(state_->search, &QLineEdit::textChanged, this, [this](const QString& text) {
         state_->filterModel->setSearch(text);
+        state_->entries->setCurrentIndex(state_->filterModel->index(0, 0));
         state_->entries->scrollToTop();
         updateStatus();
     });
@@ -803,7 +840,7 @@ void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
             for (const auto& alias : variant.value(QStringLiteral("aliases")).toArray())
                 terms.append(alias.toString());
         }
-        item->setData(terms.join(QLatin1Char(' ')), ModelSearchRole);
+        item->setData(terms, ModelSearchRole);
         item->setData(available, PlacementAvailableRole);
         item->setDragEnabled(available);
         const auto& definition = state_->document->entries.at(row);
@@ -993,34 +1030,34 @@ void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition,
     model->sort(0);
     results->setModel(model);
     auto* hint = new QLabel(popup);
+    hint->setObjectName(QStringLiteral("aimora.catalog.quick.hint"));
     hint->setTextFormat(Qt::PlainText);
     hint->setWordWrap(true);
     layout->addWidget(search);
     layout->addWidget(results);
+    auto* models = new QComboBox(popup);
+    models->setObjectName(QStringLiteral("aimora.catalog.quick.model"));
+    models->setAccessibleName(tr("Equipment model and terminal count"));
+    models->setIconSize(QSize(42, 30));
+    models->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    layout->addWidget(models);
     layout->addWidget(hint);
     const auto isCommand = [search, commands] {
         return commands.contains(search->text().trimmed(), Qt::CaseInsensitive);
     };
-    const auto detailed = [this, search](const QString& id) {
-        const auto models = placementModels(id);
-        const auto term = search->text().trimmed().toLower();
-        for (qsizetype i = 1; i < models.size(); ++i) {
-            const auto variant = models.at(i).toObject();
-            if (variant.value(QStringLiteral("aliases")).toArray().contains(term) ||
-                variant.value(QStringLiteral("label")).toString().toLower() == term)
-                return variant;
-        }
-        return QJsonObject{};
+    const auto detailed = [models] {
+        return models->currentIndex() > 0 ? models->currentData().toJsonObject() : QJsonObject{};
     };
-    const auto explain = [this, results, hint, isCommand, detailed] {
+    const auto explain = [this, results, model, hint, isCommand, detailed] {
         const auto current = results->currentIndex();
         const auto id = current.data(IdRole).toString();
         const bool available = current.data(PlacementAvailableRole).toBool();
-        const auto variant = detailed(id);
+        const auto variant = detailed();
         const auto preview = variant.isEmpty() ? placementIcon(id) : modelPreview(variant);
         const auto details = variant.isEmpty() && state_->placement
                                  ? state_->placement->value(id).toObject()
                                  : variant;
+        model->showVariant(current, available ? preview : QIcon{});
         emit quickPreviewChanged(available && !isCommand() ? preview : QIcon{},
                                  previewPinOffset(details));
         if (isCommand())
@@ -1037,35 +1074,64 @@ void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition,
                     ? tr("Enter or click to place · Shift+Enter to repeat · Esc to cancel")
                     : tr("Enter to set required inputs for this model"));
     };
-    connect(results->selectionModel(), &QItemSelectionModel::currentChanged, popup, explain);
-    const auto filter = [results, model, explain](const QString& text) {
+    const auto populate = [this, models, results, search, explain] {
+        const QSignalBlocker blocker(models);
+        models->clear();
+        const auto current = results->currentIndex();
+        const auto variants = placementModels(current.data(IdRole).toString());
+        const auto term = search->text().simplified().toLower();
+        int match = 0;
+        for (const auto& value : variants) {
+            const auto variant = value.toObject();
+            const auto label = variant.value(QStringLiteral("label")).toString();
+            const auto count = variant.value(QStringLiteral("terminals")).toArray().size();
+            const auto caption = count == 1 ? tr("%1 · 1 terminal").arg(label)
+                                            : tr("%1 · %2 terminals").arg(label).arg(count);
+            if (!term.isEmpty() &&
+                (label.toLower() == term ||
+                 variant.value(QStringLiteral("aliases")).toArray().contains(term)))
+                match = models->count();
+            models->addItem(modelPreview(variant), caption, variant);
+        }
+        models->setCurrentIndex(match);
+        models->setVisible(variants.size() > 1 && current.data(PlacementAvailableRole).toBool());
+        explain();
+    };
+    connect(models, &QComboBox::currentIndexChanged, popup, explain);
+    connect(models, &QComboBox::activated, search, [search] { search->setFocus(); });
+    connect(results->selectionModel(), &QItemSelectionModel::currentChanged, popup, populate);
+    const auto filter = [results, model, populate](const QString& text) {
         model->setSearch(text);
         results->setCurrentIndex(model->index(0, 0));
-        explain();
+        populate();
     };
     connect(search, &QLineEdit::textChanged, popup, filter);
     search->setText(seed);
     filter(seed);
-    const auto navigate = [popup, results, model](Qt::Key key, int step) {
-        new QShortcut(QKeySequence(key), popup, [results, model, step] {
+    const auto navigate = [search, results, model](Qt::Key key, int step) {
+        auto* shortcut = new QShortcut(QKeySequence(key), search, [results, model, step] {
             if (model->rowCount() > 0) {
                 const int row =
                     std::clamp(results->currentIndex().row() + step, 0, model->rowCount() - 1);
                 results->setCurrentIndex(model->index(row, 0));
             }
         });
+        shortcut->setContext(Qt::WidgetShortcut);
     };
     navigate(Qt::Key_Up, -1);
     navigate(Qt::Key_Down, 1);
     auto* cancel = new QShortcut(QKeySequence(Qt::Key_Escape), popup);
     connect(cancel, &QShortcut::activated, popup, &QWidget::close);
-    const auto choose = [this, popup, search, detailed](const QModelIndex& index) {
+    const auto choose = [this, popup, search, results, detailed](const QModelIndex& index) {
         if (!popup->isVisible() || !index.data(PlacementAvailableRole).toBool())
             return;
         const QString id = index.data(IdRole).toString();
         const bool assembly = index.data(KindRole).toString() == QStringLiteral("assembly");
-        state_->placementQuery = search->text();
-        const auto modelVariant = detailed(id);
+        results->setCurrentIndex(index);
+        const auto modelVariant = detailed();
+        state_->placementQuery = modelVariant.isEmpty()
+                                     ? QString{}
+                                     : modelVariant.value(QStringLiteral("label")).toString();
         const bool needsInputs =
             !modelVariant.value(QStringLiteral("required")).toArray().isEmpty();
         popup->close();

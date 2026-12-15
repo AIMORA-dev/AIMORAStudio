@@ -254,6 +254,30 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QCOMPARE(search->text(), mouse ? QString{} : name.left(1));
             QTest::keyClicks(search, mouse ? name : name.mid(1));
             QTRY_VERIFY(list->currentIndex().isValid());
+            if (name == QStringLiteral("busbar")) {
+                auto* models =
+                    popup->findChild<QComboBox*>(QStringLiteral("aimora.catalog.quick.model"));
+                QVERIFY(models && models->isVisible());
+                QCOMPARE(models->count(), 2);
+                QVERIFY(models->currentText().contains(QStringLiteral("1 terminal")));
+                models->setFocus();
+                QTest::keyClick(models, Qt::Key_Down);
+                QVERIFY(models->currentText().contains(QStringLiteral("5 terminals")));
+                QCOMPARE(models->currentData()
+                             .toJsonObject()
+                             .value(QStringLiteral("terminals"))
+                             .toArray()
+                             .size(),
+                         5);
+                QVERIFY(models->itemIcon(0).pixmap(42, 30).toImage() !=
+                        models->itemIcon(1).pixmap(42, 30).toImage());
+                QCOMPARE(list->currentIndex()
+                             .data(Qt::DecorationRole)
+                             .value<QIcon>()
+                             .pixmap(42, 30)
+                             .toImage(),
+                         models->itemIcon(1).pixmap(42, 30).toImage());
+            }
             const auto item = list->visualRect(list->currentIndex()).center();
             QTest::mouseMove(list->viewport(), item);
             capture(name + QStringLiteral("-preview"));
@@ -461,7 +485,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
         const auto wayTap = QStringLiteral("B1 · tap4");
         const auto incoming = QStringLiteral("Q1 · incoming");
         place(base - QPointF{190, 40},
-              QStringLiteral("busbar span"),
+              industrial ? QStringLiteral("busbar") : QStringLiteral("busbar span"),
               firstTap,
               {-100, 0},
               industrial);
@@ -623,6 +647,59 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTRY_VERIFY(QApplication::activePopupWidget());
         auto* field = QApplication::activePopupWidget()->findChild<QLineEdit*>();
         QVERIFY(field);
+        if (industrial) {
+            auto* popup = QApplication::activePopupWidget();
+            auto* list =
+                popup->findChild<QListView*>(QStringLiteral("aimora.catalog.quick.results"));
+            auto* hint = popup->findChild<QLabel*>(QStringLiteral("aimora.catalog.quick.hint"));
+            QVERIFY(list && hint);
+            const auto count = window.drawingWorkspace()->dispatchedCanonicalEditCount();
+            const auto query = [&](const QString& text,
+                                   const QString& expected,
+                                   bool blocked = false) {
+                if (QTest::currentTestFailed())
+                    return;
+                field->selectAll();
+                QTest::keyClicks(field, text);
+                const auto current = list->currentIndex();
+                if (expected.isEmpty())
+                    QVERIFY(!current.isValid());
+                else
+                    QCOMPARE(current.data().toString().section(QLatin1Char('\n'), 0, 0), expected);
+                if (blocked || expected.isEmpty()) {
+                    QVERIFY(!hint->text().isEmpty());
+                    if (blocked)
+                        QVERIFY(current.data().toString().contains(QStringLiteral("View only")));
+                    QTest::keyClick(field, Qt::Key_Return);
+                    QCOMPARE(QApplication::activePopupWidget(), popup);
+                    QCOMPARE(window.drawingWorkspace()->dispatchedCanonicalEditCount(), count);
+                    QCOMPARE(window.semanticRevision(), revision);
+                }
+            };
+            query(QStringLiteral("CT"), QStringLiteral("Current transformer"), true);
+            query(QStringLiteral("VT"), QStringLiteral("Voltage transformer"), true);
+            query(QStringLiteral("PT"), QStringLiteral("Voltage transformer"), true);
+            query(QStringLiteral("feeder"), QStringLiteral("Feeder bay"), true);
+            query(QStringLiteral("CB"), QStringLiteral("Circuit breaker"));
+            query(QStringLiteral("breaker"), QStringLiteral("Circuit breaker"));
+            query(QStringLiteral("busbar"), QStringLiteral("Busbar"));
+            query(QStringLiteral("busbar span"), QStringLiteral("Busbar"));
+            query(QStringLiteral("bus duct"), {});
+            query(QStringLiteral("line"), QStringLiteral("Overhead line"), true);
+            query(QStringLiteral("cable"), QStringLiteral("Power cable"));
+            query(QStringLiteral("disconnector"), QStringLiteral("Disconnector"));
+            query(QStringLiteral("generator"), QStringLiteral("Synchronous generator"));
+            query(QStringLiteral("motor"), QStringLiteral("Induction motor"));
+            query(QStringLiteral("relay"), {});
+            query(QStringLiteral("fuse"), {});
+            query(QStringLiteral("BCTRAN"), {});
+            query(QStringLiteral("transformer"), QStringLiteral("Power transformer"));
+            query(QStringLiteral("grid"), QStringLiteral("AC grid supply"));
+            query(QStringLiteral("load"), QStringLiteral("Static load"));
+            if (QTest::currentTestFailed())
+                return;
+            field->selectAll();
+        }
         QTest::keyClicks(field, "overhead line");
         QTest::keyClick(field, Qt::Key_Return);
         QVERIFY(QApplication::activePopupWidget());
