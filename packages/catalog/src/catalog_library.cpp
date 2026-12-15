@@ -1122,7 +1122,7 @@ void CatalogLibraryWidget::showQuickInsert(const QPoint& globalPosition,
     navigate(Qt::Key_Down, 1);
     auto* cancel = new QShortcut(QKeySequence(Qt::Key_Escape), popup);
     connect(cancel, &QShortcut::activated, popup, &QWidget::close);
-    const auto choose = [this, popup, search, results, detailed](const QModelIndex& index) {
+    const auto choose = [this, popup, results, detailed](const QModelIndex& index) {
         if (!popup->isVisible() || !index.data(PlacementAvailableRole).toBool())
             return;
         const QString id = index.data(IdRole).toString();
