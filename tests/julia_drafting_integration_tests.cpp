@@ -635,6 +635,47 @@ class JuliaDraftingIntegrationTests final : public QObject {
         QTRY_VERIFY(QApplication::activePopupWidget());
         QTest::keyClick(QApplication::activePopupWidget()->findChild<QLineEdit*>(), Qt::Key_Escape);
         QTRY_VERIFY(!QApplication::activePopupWidget());
+        if (!industrial) {
+            const auto dispatched = window.drawingWorkspace()->dispatchedCanonicalEditCount();
+            const auto checkRated = [&](const QString& query,
+                                        const QString& expected,
+                                        const QString& fieldName,
+                                        const QString& initial,
+                                        const QString& ratingName) {
+                QTest::keyClick(surface, Qt::Key_Insert);
+                QTRY_VERIFY(QApplication::activePopupWidget());
+                auto* search = QApplication::activePopupWidget()->findChild<QLineEdit*>();
+                QVERIFY(search);
+                QTest::keyClicks(search, query);
+                QTest::keyClick(search, Qt::Key_Return);
+                QTRY_VERIFY(!QApplication::activePopupWidget());
+                const auto selector = QStringLiteral("aimora.placement.model");
+                auto* model = window.findChild<QComboBox*>(selector);
+                QVERIFY(model && model->isVisible());
+                QCOMPARE(model->currentData().toJsonObject().value(QStringLiteral("id")).toString(),
+                         expected);
+                auto* value = window.findChild<QLineEdit*>(fieldName);
+                auto* rating = window.findChild<QLineEdit*>(ratingName);
+                QVERIFY(value && rating);
+                QCOMPARE(value->text(), initial);
+                QVERIFY(rating->text().isEmpty());
+                QTest::keyClick(surface, Qt::Key_Escape);
+                QTRY_VERIFY(!window.findChild<QComboBox*>(selector));
+                QCOMPARE(window.drawingWorkspace()->dispatchedCanonicalEditCount(), dispatched);
+                QCOMPARE(window.semanticRevision(), revision);
+            };
+            checkRated(QStringLiteral("rated coil"),
+                       QStringLiteral("inductor.rated_linear"),
+                       QStringLiteral("nameplate.inductance"),
+                       QStringLiteral("0.005"),
+                       QStringLiteral("nameplate.current"));
+            checkRated(QStringLiteral("rated capacitor"),
+                       QStringLiteral("capacitor.rated_linear"),
+                       QStringLiteral("nameplate.capacitance"),
+                       QStringLiteral("0.000005"),
+                       QStringLiteral("nameplate.voltage"));
+            point = QPoint(surface->width() * 3 / 4, surface->height() * 5 / 6);
+        }
         QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, point));
         QTest::keyClick(surface, industrial ? Qt::Key_Insert : Qt::Key_R);
         QTRY_VERIFY(QApplication::activePopupWidget());
