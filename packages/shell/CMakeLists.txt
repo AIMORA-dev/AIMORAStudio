@@ -44,3 +44,7 @@ target_link_libraries(
 )
 
 aimora_target_defaults(aimora_studio_shell)
+
+qt_add_resources(aimora_print_fonts resources/print_fonts.qrc)
+target_sources(aimora_studio_shell PRIVATE ${aimora_print_fonts})
+install(FILES resources/dejavu/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/AIMORAStudio/DejaVu)

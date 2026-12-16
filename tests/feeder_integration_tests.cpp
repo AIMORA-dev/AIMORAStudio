@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
@@ -135,10 +136,12 @@ class FeederIntegrationTests final : public QObject {
             (edit ? setup : run)->trigger();
             QVERIFY(submitted);
         };
+        enum class Activation { Return, KeypadEnter, DoubleClick };
         const auto solve = [&](const QString& name,
                                double voltage,
                                double loading,
-                               const QString& label) {
+                               const QString& label,
+                               Activation activation = Activation::Return) {
             if (QTest::currentTestFailed())
                 return;
             bool received = false;
@@ -151,7 +154,10 @@ class FeederIntegrationTests final : public QObject {
                 received = true;
                 if (auto* error = qobject_cast<QMessageBox*>(dialog))
                     qWarning() << error->text();
-                QTimer::singleShot(0, dialog, &QDialog::reject);
+                const auto cleanup = qScopeGuard([dialog] {
+                    if (dialog->isVisible())
+                        dialog->reject();
+                });
                 QCOMPARE(dialog->objectName(), QStringLiteral("feeder.results"));
                 auto* tabs = dialog->findChild<QTabWidget*>();
                 QVERIFY(tabs && tabs->count() == 3);
@@ -176,7 +182,25 @@ class FeederIntegrationTests final : public QObject {
                 QCOMPARE(matches.size(), 1);
                 branches->setCurrentItem(matches.first());
                 branches->setFocus();
-                QTest::keyClick(branches, Qt::Key_Return);
+                const auto* cell = branches->item(matches.first()->row(), 3);
+                QVERIFY(cell);
+                const double raw = cell->data(Qt::UserRole).toDouble();
+                QVERIFY(std::abs(raw - loading) < 0.00001);
+                QCOMPARE(cell->text(), QString::number(raw, 'f', 2));
+                QCOMPARE(cell->toolTip().toDouble(), raw);
+                QSignalSpy accepted{dialog, &QDialog::accepted};
+                QSignalSpy rejected{dialog, &QDialog::rejected};
+                if (activation == Activation::DoubleClick) {
+                    const auto point = branches->visualItemRect(matches.first()).center();
+                    QTest::mouseClick(branches->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                    QTest::mouseDClick(branches->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+                } else if (activation == Activation::KeypadEnter) {
+                    QTest::keyClick(branches, Qt::Key_Enter, Qt::KeypadModifier);
+                } else {
+                    QTest::keyClick(branches, Qt::Key_Return);
+                }
+                QCOMPARE(accepted.count(), 1);
+                QCOMPARE(rejected.count(), 0);
                 QCOMPARE(dialog->result(), int(QDialog::Accepted));
             });
             choose(name, false);
@@ -190,6 +214,17 @@ class FeederIntegrationTests final : public QObject {
             auto* tree = dock->findChild<QTreeWidget*>();
             QVERIFY(tree && tree->currentItem());
             QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(), QStringLiteral("W21"));
+            QJsonObject scene;
+            for (const auto& reply : replies) {
+                const auto payload = reply.at(2).toJsonObject();
+                if (payload.contains(QStringLiteral("branches")))
+                    scene = payload.value(QStringLiteral("drawing_scene")).toObject();
+            }
+            const auto owners = decodeDrawingScene(scene, Qt::black).ownerIds;
+            const auto selection = window.drawingWorkspace()->selection().selectedIds();
+            QVERIFY(!selection.isEmpty());
+            for (const auto id : selection)
+                QCOMPARE(owners.value(id), QStringLiteral("W21"));
             if (!output.isEmpty())
                 QVERIFY(window.grab().save(QDir(output).filePath(label + QStringLiteral(".png"))));
         };
@@ -257,6 +292,10 @@ class FeederIntegrationTests final : public QObject {
                 const auto pdf = plotSheetSetPdf(pages, revision, style);
                 QVERIFY2(pdf.error.isEmpty(), qPrintable(pdf.error));
                 QVERIFY(pdf.bytes.startsWith("%PDF"));
+                QCOMPARE(pdf.bytes.count("/Type /Page\n"), 2);
+                QVERIFY(pdf.bytes.contains("/FontFile2"));
+                QVERIFY(pdf.bytes.contains("/ToUnicode"));
+                QVERIFY(!pdf.bytes.contains("/Subtype /Image"));
                 if (!output.isEmpty()) {
                     QFile document(QDir(output).filePath(file));
                     QVERIFY(document.open(QIODevice::WriteOnly));
@@ -269,13 +308,13 @@ class FeederIntegrationTests final : public QObject {
         const auto peak = QStringLiteral("Peak");
         const auto before = window.semanticRevision();
         solve(base, 0.39259685, 55.70873, QStringLiteral("base"));
-        solve(peak, 0.38850879, 83.70728, QStringLiteral("peak"));
+        solve(peak, 0.38850879, 83.70728, QStringLiteral("peak"), Activation::KeypadEnter);
         if (QTest::currentTestFailed())
             return;
         choose(base, true);
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
         QVERIFY(!results->isEnabled());
-        solve(base, 0.39179711, 60.18036, QStringLiteral("edited"));
+        solve(base, 0.39179711, 60.18036, QStringLiteral("edited"), Activation::DoubleClick);
         if (QTest::currentTestFailed())
             return;
         plot(QStringLiteral("edited.pdf"));

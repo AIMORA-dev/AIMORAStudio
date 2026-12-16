@@ -8,6 +8,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QJsonArray>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -20,6 +21,26 @@
 #include <cmath>
 
 namespace aimora::studio::shell {
+namespace {
+class FeederResultTable final : public QTableWidget {
+  public:
+    using QTableWidget::QTableWidget;
+
+  protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        // On macOS Return normally starts cell editing, even for this read-only table.
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+            (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            event->accept();
+            if (!event->isAutoRepeat() && currentIndex().isValid())
+                emit cellActivated(currentRow(), currentColumn());
+            return;
+        }
+        QTableWidget::keyPressEvent(event);
+    }
+};
+} // namespace
+
 void StudioMainWindow::chooseFeederCase(bool edit) {
     const auto cases = transientSetup_.value(QStringLiteral("balanced_feeder")).toObject();
     const QString revision = semanticRevision_;
@@ -148,8 +169,8 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
         const auto rows = result.value(key).toArray();
         if (rows.isEmpty() || rows.size() > 100000 || headers.size() != keys.size())
             return false;
-        auto* grid =
-            new QTableWidget{static_cast<int>(rows.size()), static_cast<int>(keys.size()), tabs};
+        auto* grid = new FeederResultTable{
+            static_cast<int>(rows.size()), static_cast<int>(keys.size()), tabs};
         grid->setAccessibleName(title);
         grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
         grid->setHorizontalHeaderLabels(headers);
@@ -166,11 +187,19 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
                 if (j < textColumns ? value.toString().isEmpty()
                                     : !value.isDouble() || !std::isfinite(value.toDouble()))
                     return false;
-                grid->setItem(i,
-                              j,
-                              new QTableWidgetItem{
-                                  j < textColumns ? value.toString()
-                                                  : QString::number(value.toDouble(), 'g', 10)});
+                auto* item = new QTableWidgetItem;
+                grid->setItem(i, j, item);
+                if (j < textColumns) {
+                    item->setText(value.toString());
+                } else {
+                    const auto number = value.toDouble();
+                    item->setData(Qt::UserRole, number);
+                    item->setToolTip(QString::number(number, 'g', 17));
+                    item->setText(keys.at(j) == QStringLiteral("loading_percent")
+                                      ? QString::number(number, 'f', 2)
+                                      : QString::number(number, 'g', 6));
+                    item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                }
             }
         }
         connect(grid, &QTableWidget::cellActivated, &dialog, [&, key, grid](int row, int) {

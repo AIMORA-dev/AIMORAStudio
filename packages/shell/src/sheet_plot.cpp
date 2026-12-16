@@ -6,6 +6,7 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QFontDatabase>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,10 +21,32 @@
 #include <tuple>
 #include <vector>
 
+static void initializePrintResources() {
+    Q_INIT_RESOURCE(print_fonts);
+}
+
 namespace aimora::studio::shell {
 namespace {
 constexpr qreal pointsPerMm = 72.0 / 25.4;
 const auto family = QStringLiteral("DejaVu Sans");
+// Register before measuring glyphs, including when a preview precedes printing.
+bool printFontsReady() {
+    static const bool ready = [] {
+        initializePrintResources();
+        for (const auto& face : {QStringLiteral("DejaVuSans"),
+                                 QStringLiteral("DejaVuSans-Bold"),
+                                 QStringLiteral("DejaVuSans-Oblique"),
+                                 QStringLiteral("DejaVuSans-BoldOblique")}) {
+            const int id = QFontDatabase::addApplicationFont(
+                QStringLiteral(":/print/dejavu/%1.ttf").arg(face));
+            if (id < 0 || !QFontDatabase::applicationFontFamilies(id).contains(family))
+                return false;
+        }
+        return true;
+    }();
+    return ready;
+}
+
 QString message(const char* label) {
     return QCoreApplication::translate("DrawingSheet", label);
 }
@@ -39,6 +62,8 @@ bool supported(const QString& text, const QFont& font) {
     return true;
 }
 bool printable(const canvas::RetainedScene& scene) {
+    if (!printFontsReady())
+        return false;
     for (const auto& text : scene.texts()) {
         QFont font{family};
         font.setBold(text.bold);
@@ -230,6 +255,11 @@ from Tavmjong Bah. For further information, contact: tavmjong @ free
 <?xpacket end="w"?>)xmp";
 } // namespace
 DrawingSceneDecodeResult decodePlotScene(const QJsonObject& payload, PlotStyle style) {
+    if (!printFontsReady()) {
+        DrawingSceneDecodeResult failure;
+        failure.error = message("Could not load the bundled DejaVu Sans print fonts.");
+        return failure;
+    }
     return decodeDrawingScene(payload, Qt::black, style.lineweights, Qt::white, style.ink, family);
 }
 void paintSheet(QPainter& painter, const canvas::RetainedScene& scene, QSizeF area) {

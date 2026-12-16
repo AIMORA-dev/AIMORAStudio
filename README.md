@@ -190,4 +190,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the frozen ownership and future produ
 
 This repository's AIMORA-authored content is distributed under the PolyForm Noncommercial License 1.0.0. Research, education, personal study, public-interest noncommercial use, and other purposes permitted by that licence are free; commercial use requires a separate written agreement with Ahmed Elkholy <ahmed_elkholy@f-eng.tanta.edu.eg>. There is no licence key, activation, telemetry, or technical feature restriction. Clearly identified third-party material retains its own terms, and copies received under an earlier licence retain those prior grants.
 
+Sheet previews and PDF export use the four bundled DejaVu Sans faces. The unmodified fonts come from [DejaVu Fonts](https://dejavu-fonts.github.io/) via Arch Linux `ttf-dejavu 2.37+18+g9b5d1b2f-8`. The [font licence and notices](packages/shell/resources/dejavu/LICENSE) travel with the application and are installed under `share/licenses/AIMORAStudio/DejaVu`. Studio registers the faces for its own process only.
+
 Qt is an independent third-party dependency. Each distributed build must record the exact Qt edition, version, modules, licence route, notices, source/relinking obligations where applicable, and dependency inventory. This repository does not provide legal advice.

@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/print">
+        <file>dejavu/DejaVuSans.ttf</file>
+        <file>dejavu/DejaVuSans-Bold.ttf</file>
+        <file>dejavu/DejaVuSans-Oblique.ttf</file>
+        <file>dejavu/DejaVuSans-BoldOblique.ttf</file>
+        <file>dejavu/LICENSE</file>
+    </qresource>
+</RCC>

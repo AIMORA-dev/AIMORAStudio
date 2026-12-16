@@ -253,11 +253,7 @@ class ShellTests final : public QObject {
         const auto revision = QStringLiteral("sha256:example");
         const auto view = QStringLiteral("view.bay");
         const auto pdf = plotSheetPdf(*drawing.scene, revision, view);
-        if (!QFontDatabase::families().contains(QStringLiteral("DejaVu Sans"))) {
-            QVERIFY(!pdf.error.isEmpty());
-            QVERIFY(pdf.bytes.isEmpty());
-            return;
-        }
+        QVERIFY(QFontDatabase::families().contains(QStringLiteral("DejaVu Sans")));
         QVERIFY2(pdf.error.isEmpty(), qPrintable(pdf.error));
         QVERIFY(pdf.bytes.contains("/MediaBox [0 0 1190.551181 841.889764]"));
         QVERIFY(pdf.bytes.contains("/TrimBox [0 0 1190.551181 841.889764]"));

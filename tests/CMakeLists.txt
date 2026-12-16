@@ -310,7 +310,9 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
         set_target_properties(aimora_studio_feeder_tests PROPERTIES AUTOMOC ON)
         target_link_libraries(aimora_studio_feeder_tests PRIVATE aimora_studio_shell Qt6::Test)
         aimora_target_defaults(aimora_studio_feeder_tests)
-        add_test(NAME aimora.julia-drafting.feeder COMMAND aimora_studio_feeder_tests)
+        add_test(NAME aimora.julia-drafting.feeder COMMAND "${CMAKE_COMMAND}"
+            "-DFEEDER_TEST=$<TARGET_FILE:aimora_studio_feeder_tests>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_feeder.cmake")
         set_tests_properties(aimora.julia-drafting.feeder PROPERTIES
             LABELS "equipment;integration;julia" RUN_SERIAL TRUE TIMEOUT 0
             ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
