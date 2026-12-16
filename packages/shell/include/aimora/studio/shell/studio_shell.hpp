@@ -322,11 +322,14 @@ class StudioMainWindow final : public QMainWindow {
     void refreshDrawingAliasLabels();
     void handleProjectServiceUnavailable();
     void runTransientStudy();
+    void chooseFeederCase(bool edit);
+    bool showFeederResult(const QJsonObject& result);
     void showTransientStudy(const QJsonObject& result);
     void updateTransientStudy(const QJsonObject& result);
     void showTransientSetup();
     void updateProjectBrowser(const QJsonArray& rows);
     void updateDrawingViews(const QJsonArray& views, bool canEditSheets);
+    void editBoardSection();
     void createDrawingSheet();
 
     [[nodiscard]] QMenu* menu(QStringView menuId) const;
@@ -380,6 +383,7 @@ class StudioMainWindow final : public QMainWindow {
     QString pendingProjectSave_;
     bool closeAfterProjectSave_{false};
     QString pendingTransientStudy_;
+    QString pendingFeederCase_;
     QJsonObject transientSetup_;
     QJsonObject lastTransientResult_;
     QTreeWidget* projectBrowser_{nullptr};

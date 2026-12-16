@@ -302,9 +302,18 @@ set(AIMORA_NATIVE_DRAWING_FIXTURE "" CACHE FILEPATH "Canonical project fixture s
 set(AIMORA_NATIVE_INTEGRATION_CASE "" CACHE STRING "Optional QtTest function to run in the Julia-connected integration lane")
 if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     # The equipment tests create writable copies of sibling examples and need no generator.
-    set(equipment_cases transformer_inputs winding_metadata industrial_equipment industrial_placement)
+    set(equipment_cases transformer_inputs winding_metadata industrial_equipment industrial_placement
+        balanced_feeder)
     if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
-        list(APPEND equipment_cases series_rlc_inspector)
+        list(APPEND equipment_cases series_rlc_inspector balanced_operating_points)
+        add_executable(aimora_studio_feeder_tests feeder_integration_tests.cpp)
+        set_target_properties(aimora_studio_feeder_tests PROPERTIES AUTOMOC ON)
+        target_link_libraries(aimora_studio_feeder_tests PRIVATE aimora_studio_shell Qt6::Test)
+        aimora_target_defaults(aimora_studio_feeder_tests)
+        add_test(NAME aimora.julia-drafting.feeder COMMAND aimora_studio_feeder_tests)
+        set_tests_properties(aimora.julia-drafting.feeder PROPERTIES
+            LABELS "equipment;integration;julia" RUN_SERIAL TRUE TIMEOUT 0
+            ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
     endif()
     # CTest's dashboard default can interrupt a progressing cold Julia run.
     # The Qt journeys check readiness and each individual response separately.

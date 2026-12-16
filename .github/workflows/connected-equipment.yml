@@ -29,9 +29,9 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "c39b260a11dc07bd45b47cdc08beac085ee82a44"
-      RESOURCES_SHA: "cca5e5030f4c380797082323c67df10f0dc2308a"
-      ENGINE_SHA: "0530d6d63a833d53340d6628cb410491444c64db"
+      PLATFORM_SHA: "e7995abefbd7bf276d409aa9210e7e941724cb12"
+      RESOURCES_SHA: "3fa67014daeb4cdea256f4a569af0ce41522410a"
+      ENGINE_SHA: "2ad9619dfdc9c5ed1ab6e17c031febf639a73649"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

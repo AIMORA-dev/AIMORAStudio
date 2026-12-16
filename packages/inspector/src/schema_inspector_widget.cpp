@@ -657,8 +657,25 @@ void SchemaInspectorWidget::renderDocument() {
         for (const InspectionField& field : section.fields) {
             const InspectionValue value = document.values.value(field.path);
             auto* editorContainer = new QWidget{group};
-            auto* editorLayout = new QHBoxLayout{editorContainer};
+            // Keep a wrapped caption and its editor in one spanning row so the
+            // form cannot size the caption wider than the Inspector viewport.
+            auto* editorLayout = new QHBoxLayout;
             editorLayout->setContentsMargins(0, 0, 0, 0);
+            QLabel* caption = nullptr;
+            const bool appliedVersion = field.readOnly &&
+                                        field.path == QStringLiteral("model.version") &&
+                                        !state_->models.isEmpty();
+            if (!appliedVersion && field.label.size() > 20) {
+                auto* column = new QVBoxLayout{editorContainer};
+                column->setContentsMargins(0, 0, 0, 0);
+                caption = new QLabel{field.label, editorContainer};
+                caption->setWordWrap(true);
+                caption->setTextFormat(Qt::PlainText);
+                column->addWidget(caption);
+                column->addLayout(editorLayout);
+            } else {
+                editorContainer->setLayout(editorLayout);
+            }
             EditorBinding binding{
                 .field = field,
                 .editor = nullptr,
@@ -813,17 +830,13 @@ void SchemaInspectorWidget::renderDocument() {
                 binding.editor->setAccessibleDescription(details);
             }
             state_->editors.insert(field.path, binding);
-            if (field.readOnly && field.path == QStringLiteral("model.version") &&
-                !state_->models.isEmpty()) {
+            if (appliedVersion) {
                 form->addRow(tr("Applied version"), editorContainer);
-            } else if (field.label.size() > 20) {
-                auto* caption = new QLabel(field.label, group);
-                caption->setWordWrap(true);
-                caption->setTextFormat(Qt::PlainText);
+            } else if (caption) {
                 caption->setBuddy(binding.editor);
-                form->addRow(caption, editorContainer);
+                form->addRow(editorContainer);
             } else if (field.readOnly && binding.editor->sizeHint().width() > 220) {
-                auto* caption = new QLabel{field.label, group};
+                caption = new QLabel{field.label, group};
                 caption->setBuddy(binding.editor);
                 form->addRow(caption);
                 form->addRow(editorContainer);

@@ -4,6 +4,7 @@
 #include "aimora/studio/renderer/scene_surface.hpp"
 #include "aimora/studio/shell/drawing_scene_transport.hpp"
 #include "aimora/studio/shell/local_service_configuration.hpp"
+#include "aimora/studio/shell/sheet_plot.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 #include "aimora/studio/themes/theme_system.hpp"
 
@@ -12,6 +13,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
@@ -41,6 +43,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
@@ -439,6 +442,77 @@ class JuliaDraftingIntegrationTests final : public QObject {
         const auto feed = node(supply);
         capture(QStringLiteral("start"));
         if (industrial) {
+            const auto selectBoard = [&]() {
+                QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel({125, 223}));
+                QCOMPARE(workspace->selection().size(), 1);
+            };
+            auto* board = window.commandAction(QStringView{u"electrical.board"});
+            QVERIFY(board && board->isEnabled());
+            selectBoard();
+            const auto editBoard = [&](bool convert, bool cancel) {
+                const auto initialRevision = window.semanticRevision();
+                bool ready = false;
+                QObject timerContext;
+                QTimer::singleShot(0, &timerContext, [&]() {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog)
+                        return;
+                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                    if (buttons && !buttons->button(QDialogButtonBox::Ok)->isEnabled()) {
+                        if (convert) {
+                            auto* leads =
+                                dialog->findChild<QComboBox*>(QStringLiteral("aimora.board.lead"));
+                            if (leads && leads->count() == 6 && leads->currentIndex() == -1) {
+                                QTest::keyClick(leads, Qt::Key_Down);
+                                ready = leads->currentText().contains(bus);
+                            }
+                        } else {
+                            auto* x =
+                                dialog->findChild<QLineEdit*>(QStringLiteral("aimora.board.x"));
+                            auto* count =
+                                dialog->findChild<QSpinBox*>(QStringLiteral("aimora.board.count"));
+                            auto* step = dialog->findChild<QLineEdit*>(
+                                QStringLiteral("aimora.board.spacing"));
+                            if (x && count && step) {
+                                QTest::keyClicks(x, "140");
+                                QTest::keyClick(count, Qt::Key_Up);
+                                QTest::keyClicks(step, "140");
+                                ready = count->value() == 2 && step->isEnabled();
+                            }
+                        }
+                    }
+                    ready = ready && buttons->button(QDialogButtonBox::Ok)->isEnabled();
+                    if (cancel || !ready)
+                        dialog->reject();
+                    else
+                        QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
+                });
+                board->trigger();
+                QVERIFY(ready);
+                if (cancel)
+                    QCOMPARE(window.semanticRevision(), initialRevision);
+                else
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != initialRevision, 180000);
+            };
+            editBoard(true, true);
+            if (QTest::currentTestFailed())
+                return;
+            editBoard(true, false);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(
+                port(QStringLiteral("Connected board tap")).value(QStringLiteral("id")).toString(),
+                bus);
+            selectBoard();
+            editBoard(false, false);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(
+                port(QStringLiteral("Available board tap")).value(QStringLiteral("id")).toString(),
+                bus);
+            QVERIFY(
+                port(QStringLiteral("Available board tap")).value(QStringLiteral("open")).toBool());
+            capture(QStringLiteral("registered-board"));
             QVERIFY(!bus.isEmpty() && !feed.isEmpty() && bus != feed);
             QVERIFY(port(spare).value(QStringLiteral("open")).toBool());
             const auto before = window.semanticRevision();
@@ -548,6 +622,31 @@ class JuliaDraftingIntegrationTests final : public QObject {
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(node(firstTap), common);
+        const auto newWay = QStringLiteral("Q3 · incoming");
+        if (industrial) {
+            const auto before = window.semanticRevision();
+            const auto where = pixel({140, 270});
+            QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
+            QTest::keyClick(surface, Qt::Key_R);
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, where);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
+            QCOMPARE(position(port(newWay)), QPointF(140, 260));
+            auto* action = window.commandAction(QStringView{u"electrical.connect"});
+            QVERIFY(action && action->isEnabled());
+            action->trigger();
+            const auto started = window.semanticRevision();
+            for (const QPointF target : {QPointF{140, 223}, position(port(newWay))}) {
+                QTest::mouseMove(surface, pixel(target));
+                capture(QStringLiteral("board-snap"));
+                QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel(target));
+            }
+            QTest::keyClick(surface, Qt::Key_Return);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != started, 180000);
+            QCOMPARE(node(newWay), bus);
+            QCOMPARE(position(port(QStringLiteral("Available board tap"))), QPointF(280, 223));
+            capture(QStringLiteral("board-way"));
+        }
         const auto savedScene = latest().value(QStringLiteral("drawing_scene"));
         QVERIFY(window.saveDrawingProject());
         QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
@@ -564,6 +663,73 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                       180000);
         }
         QCOMPARE(latest().value(QStringLiteral("drawing_scene")), savedScene);
+        if (industrial) {
+            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, pixel({500, 115})));
+            const auto revision = window.semanticRevision();
+            for (const auto& mode : {QStringLiteral("dark"), QStringLiteral("light")}) {
+                const auto key = QStringLiteral("view.theme.") + mode;
+                auto* changeTheme = window.commandAction(QStringView{key});
+                QVERIFY(changeTheme);
+                changeTheme->trigger();
+                QTRY_VERIFY(changeTheme->isChecked());
+                capture(QStringLiteral("board-") + mode);
+                QCOMPARE(window.semanticRevision(), revision);
+                QCOMPARE(window.property("aimoraCrossedLabel").toString(), QString{});
+            }
+            QString project;
+            for (const auto& message : replies) {
+                const auto id =
+                    message.at(2).toJsonObject().value(QStringLiteral("project_id")).toString();
+                if (!id.isEmpty())
+                    project = id;
+            }
+            QVERIFY(!project.isEmpty());
+            QSignalSpy plots{&client, &ServiceClient::responseReceived};
+            const QJsonObject range{{QStringLiteral("first"), 1}, {QStringLiteral("last"), 2}};
+            const auto id = client.sendRequest(Method::ProjectDescribe,
+                                               {{QStringLiteral("project_id"), project},
+                                                {QStringLiteral("base_revision"), revision},
+                                                {QStringLiteral("sheet_range"), range}});
+            QVERIFY(!id.isEmpty());
+            const auto result = [&]() {
+                for (const auto& reply : plots)
+                    if (reply.at(0).toString() == id)
+                        return reply.at(2).toJsonObject();
+                return QJsonObject{};
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(!result().isEmpty(), 180000);
+            QCOMPARE(result().value(QStringLiteral("revision")).toString(), revision);
+            const auto rows = result().value(QStringLiteral("pages")).toArray();
+            QCOMPARE(rows.size(), 2);
+            using namespace aimora::studio::shell;
+            const PlotStyle style{PlotInk::Monochrome, true};
+            QList<std::shared_ptr<const aimora::studio::canvas::RetainedScene>> retained;
+            QList<PlotPage> pages;
+            for (const auto& value : rows) {
+                const auto row = value.toObject();
+                const auto decoded =
+                    decodePlotScene(row.value(QStringLiteral("scene")).toObject(), style);
+                QVERIFY2(decoded.scene, qPrintable(decoded.error));
+                QVERIFY(decoded.unsupportedOwnerIds.isEmpty());
+                qInfo() << "Sheet review" << row.value(QStringLiteral("view")).toString()
+                        << "crossing" << decoded.crossedLabel << "clip"
+                        << mayClipLabel(*decoded.scene) << "overlap"
+                        << mayOverlapLabels(*decoded.scene);
+                retained.append(decoded.scene);
+                pages.append(
+                    {std::cref(*decoded.scene), row.value(QStringLiteral("view")).toString()});
+            }
+            const auto pdf = plotSheetSetPdf(pages, revision, style);
+            QVERIFY2(pdf.error.isEmpty(), qPrintable(pdf.error));
+            QVERIFY(pdf.bytes.startsWith("%PDF"));
+            const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
+            if (!output.isEmpty()) {
+                QFile document(QDir(output).filePath(QStringLiteral("board.pdf")));
+                QVERIFY(document.open(QIODevice::WriteOnly));
+                QCOMPARE(document.write(pdf.bytes), pdf.bytes.size());
+            }
+            QCOMPARE(window.semanticRevision(), revision);
+        }
         for (const auto& label : {firstTap, wayTap, incoming, branch})
             QCOMPARE(node(label), common);
         QVERIFY(port(QStringLiteral("B1 · tap5")).value(QStringLiteral("open")).toBool());
@@ -571,6 +737,8 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QVERIFY(!port(label).value(QStringLiteral("open")).toBool(true));
         capture(QStringLiteral("reopened"));
         if (industrial) {
+            QCOMPARE(node(newWay), bus);
+            QCOMPARE(position(port(QStringLiteral("Available board tap"))), QPointF(280, 223));
             QCOMPARE(node(spare), node(verticalFrom));
             QCOMPARE(node(verticalTo), node(verticalLoad));
             QCOMPARE(node(upstream), bus);

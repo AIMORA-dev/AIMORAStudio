@@ -878,6 +878,14 @@ void StudioMainWindow::createMenus() {
         ->setStatusTip(
             tr("Pick the first pin, add bends, pick the other pin or junction and press Enter."));
     commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
+    auto* board = registerAction(QStringLiteral("electrical.board"),
+                                 tr("Convert Board or Add Taps…"),
+                                 QStringLiteral("Electrical"));
+    board->setEnabled(false);
+    board->setStatusTip(
+        tr("Select a horizontal board stroke. Confirm a lead or add taps to a converted board."));
+    menu(QStringView{u"electrical"})->addAction(board);
+    connect(board, &QAction::triggered, this, &StudioMainWindow::editBoardSection);
     for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
                               qMakePair(QStringLiteral("network.overhead_line"), tr("Overhead Line"))}) {
         QAction* action = registerAction(QStringLiteral("equipment.") + entry.first,

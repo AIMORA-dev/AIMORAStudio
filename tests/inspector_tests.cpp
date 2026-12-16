@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTableView>
 #include <QtTest>
 
@@ -120,6 +121,7 @@ class InspectorTests final : public QObject {
   private slots:
     void parsesSchemaAndBuildsDeterministicTransaction();
     void rendersNativeEditorsAndStagesLocally();
+    void wrapsBreakerRatingsAtDockWidth();
     void rejectsUnstableTableRows();
     void editsTableCellsByPointerAndKeyboard();
     void stagesPlacementInputsWithoutChangingSelection();
@@ -147,6 +149,40 @@ void InspectorTests::parsesSchemaAndBuildsDeterministicTransaction() {
              QStringLiteral("general.name"));
     QCOMPARE(edits.at(1).toObject().value(QStringLiteral("display_unit")).toString(),
              QStringLiteral("kV"));
+}
+
+void InspectorTests::wrapsBreakerRatingsAtDockWidth() {
+    auto document = inspectionFixture();
+    auto general = document.value(QStringLiteral("sections")).toArray().first().toObject();
+    const auto path = QStringLiteral("nameplate.voltage");
+    const auto label = QStringLiteral("Rated line voltage (kV) > 0 · required for Closed breaker "
+                                      "with nameplate, Open breaker with nameplate");
+    general.insert(QStringLiteral("fields"),
+                   QJsonArray{field(path, label, QStringLiteral("text"))});
+    document.insert(QStringLiteral("sections"), QJsonArray{general});
+    document.insert(QStringLiteral("values"), QJsonObject{{path, value(QStringLiteral("0.4"))}});
+    SchemaInspectorWidget widget;
+    QVERIFY(widget.setDocument(document));
+    widget.resize(280, 480);
+    widget.show();
+    auto* area = widget.findChild<QScrollArea*>();
+    auto* editor = widget.findChild<QLineEdit*>(QStringLiteral("aimora.inspector.field.") + path);
+    QVERIFY(area && editor);
+    QLabel* caption = nullptr;
+    for (auto* candidate : widget.findChildren<QLabel*>())
+        if (candidate->buddy() == editor)
+            caption = candidate;
+    QVERIFY(caption);
+    QCOMPARE(caption->text(), label);
+    for (int width : {280, 360, 280}) {
+        widget.resize(width, 480);
+        QTRY_VERIFY(caption->isVisible());
+        QTRY_VERIFY(caption->mapTo(area->viewport(), caption->rect().topRight()).x() <
+                    area->viewport()->width());
+        QTRY_VERIFY(caption->height() >= caption->heightForWidth(caption->width()));
+        QVERIFY(caption->mapTo(area->viewport(), caption->rect().bottomLeft()).y() <
+                editor->mapTo(area->viewport(), QPoint{}).y());
+    }
 }
 
 void InspectorTests::rendersNativeEditorsAndStagesLocally() {

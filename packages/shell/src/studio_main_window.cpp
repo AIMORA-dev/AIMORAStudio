@@ -519,11 +519,20 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 updateTransientStudy(transientSetup_);
                 statusBar()->clearMessage();
                 if (!ok) {
-                    QMessageBox::warning(this, tr("Transient Study"), errorMessage);
+                    QMessageBox::warning(this, tr("Study"), errorMessage);
                 } else if (result.value(QStringLiteral("revision")).toString() == semanticRevision_) {
+                    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+                        if (result.value(QStringLiteral("scenario")).toString() != pendingFeederCase_ ||
+                            !result.value(QStringLiteral("drawing_scene")).isObject() ||
+                            !showFeederResult(result)) {
+                            statusBar()->showMessage(tr("Check the feeder result and refresh the drawing."));
+                        }
+                        return;
+                    }
                     lastTransientResult_ = result;
+                    lastTransientResult_.remove(QStringLiteral("drawing_scene"));
                     commandAction(QStringView{u"results.last-transient"})->setEnabled(true);
-                    showTransientStudy(result);
+                    showTransientStudy(lastTransientResult_);
                 } else {
                     statusBar()->showMessage(tr("The circuit changed. Run the study again."));
                 }
@@ -612,8 +621,11 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 result.value(QStringLiteral("drawing_selection_sets")).toArray().toVariantList());
             commandAction(QStringView{u"layer.current"})->setEnabled(!drawingLayers_.isEmpty());
             const QJsonArray operations = result.value(QStringLiteral("edit_operations")).toArray();
-            commandAction(QStringView{u"electrical.connect"})->setEnabled(
-                operations.contains(QStringLiteral("conductor.connect")));
+            commandAction(QStringView{u"electrical.board"})
+                ->setEnabled(operations.contains(QStringLiteral("busbar.convert")) &&
+                             operations.contains(QStringLiteral("busbar.add_taps")));
+            commandAction(QStringView{u"electrical.connect"})
+                ->setEnabled(operations.contains(QStringLiteral("conductor.connect")));
             for (const QString& id : {QStringLiteral("edit.undo"), QStringLiteral("edit.redo")}) {
                 if (QAction* action = commandAction(QStringView{id}); action != nullptr) {
                     const QString availability = id == QStringLiteral("edit.undo")
@@ -702,6 +714,8 @@ void StudioMainWindow::updateProjectBrowser(const QJsonArray& rows) {
 void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     if (result.contains(QStringLiteral("can_run_transient"))) {
         transientSetup_ = QJsonObject{
+            {QStringLiteral("can_edit_demand"), result.value(QStringLiteral("can_edit_demand"))},
+            {QStringLiteral("balanced_feeder"), result.value(QStringLiteral("balanced_feeder"))},
             {QStringLiteral("can_run_transient"), result.value(QStringLiteral("can_run_transient"))},
             {QStringLiteral("transient_readiness"), result.value(QStringLiteral("transient_readiness"))},
             {QStringLiteral("transient_settings"), result.value(QStringLiteral("transient_settings"))},
@@ -709,6 +723,27 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     }
     const bool ready = transientSetup_.value(QStringLiteral("can_run_transient")).toBool();
     QAction* run = commandAction(QStringView{u"study.run-transient"});
+    QAction* setup = commandAction(QStringView{u"study.transient-setup"});
+    QAction* results = commandAction(QStringView{u"results.last-transient"});
+    const bool feeder = transientSetup_.value(QStringLiteral("balanced_feeder")).isObject();
+    run->setText(feeder ? tr("Run Balanced Power Flow…") : tr("Run Transient Study"));
+    setup->setText(feeder ? tr("Edit Load Demand…") : tr("Series RLC Transient Setup"));
+    if (feeder) {
+        const bool available = pendingTransientStudy_.isEmpty() && projectClient_ != nullptr &&
+                               projectClient_->isReady();
+        const bool writable = transientSetup_.value(QStringLiteral("can_edit_demand")).toBool();
+        setup->setEnabled(available && writable && semanticEditClient_ != nullptr);
+        run->setEnabled(available);
+        run->setToolTip(!pendingTransientStudy_.isEmpty() ? tr("Running balanced power flow…")
+            : writable ? tr("Choose Base or Peak to check supply and run. Use Setup to edit load demand.")
+                       : tr("Choose Base or Peak to run. Open a writable copy to edit demand."));
+        if (lastTransientResult_.value(QStringLiteral("revision")).toString() != semanticRevision_)
+            lastTransientResult_ = {};
+        results->setEnabled(!lastTransientResult_.isEmpty() && available);
+        results->setText(tr("Last Power Flow Result"));
+        results->setIconText(tr("Results"));
+        return;
+    }
     run->setEnabled(ready && pendingTransientStudy_.isEmpty() && projectClient_ != nullptr &&
         projectClient_->capabilities().contains(QStringLiteral("study.transient")));
     const auto reason = transientSetup_.value(QStringLiteral("transient_readiness")).toString();
@@ -716,9 +751,8 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
                     : !reason.isEmpty()               ? reason
                     : run->isEnabled()                ? tr("Ready to run.")
                                                       : tr("Transient study unavailable."));
-    commandAction(QStringView{u"study.transient-setup"})->setEnabled(
+    setup->setEnabled(
         transientSetup_.value(QStringLiteral("transient_settings")).isObject());
-    QAction* results = commandAction(QStringView{u"results.last-transient"});
     const QString revision = lastTransientResult_.value(QStringLiteral("revision")).toString();
     results->setIconText(!revision.isEmpty() && revision != semanticRevision_ ? tr("Stale results")
                                                                               : tr("Results"));
@@ -727,6 +761,10 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
 }
 
 void StudioMainWindow::showTransientSetup() {
+    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+        chooseFeederCase(true);
+        return;
+    }
     const QJsonObject settings = transientSetup_.value(QStringLiteral("transient_settings")).toObject();
     const double timestep = settings.value(QStringLiteral("timestep_s")).toString().toDouble();
     const double duration = settings.value(QStringLiteral("duration_s")).toString().toDouble();
@@ -742,6 +780,10 @@ void StudioMainWindow::runTransientStudy() {
         semanticRevision_.isEmpty() || !pendingTransientStudy_.isEmpty()) {
         return;
     }
+    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+        chooseFeederCase(false);
+        return;
+    }
     pendingTransientStudy_ = projectClient_->sendRequest(
         protocol::generated::Method::StudyRun,
         QJsonObject{{QStringLiteral("project_id"), semanticProjectId_},
@@ -753,6 +795,14 @@ void StudioMainWindow::runTransientStudy() {
 }
 
 void StudioMainWindow::showTransientStudy(const QJsonObject& result) {
+    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+        if (!showFeederResult(result)) {
+            lastTransientResult_ = {};
+            updateTransientStudy(transientSetup_);
+            statusBar()->showMessage(tr("The feeder result is incomplete or stale. Run it again."));
+        }
+        return;
+    }
     const QJsonArray time = result.value(QStringLiteral("time_s")).toArray();
     const QJsonObject voltage = result.value(QStringLiteral("voltage")).toObject();
     const QJsonObject current = result.value(QStringLiteral("current")).toObject();
@@ -939,6 +989,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     drawingLayers_ = {};
     currentDrawingLayerId_.clear();
     commandAction(QStringView{u"layer.current"})->setEnabled(false);
+    commandAction(QStringView{u"electrical.board"})->setEnabled(false);
     commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
     for (const QString& id : {QStringLiteral("draw.line"),
                               QStringLiteral("draw.polyline"),
@@ -1107,9 +1158,15 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                     catalogLibrary_->setPlacementContext(result.value(QStringLiteral("equipment_library")).toObject());
                     drawingWorkspace_->setEquipmentContext(
                         result.value(QStringLiteral("equipment_library")).toObject());
-                    commandAction(QStringView{u"electrical.connect"})->setEnabled(
-                        result.value(QStringLiteral("edit_operations")).toArray().contains(
-                            QStringLiteral("conductor.connect")));
+                    const auto boardOperations =
+                        result.value(QStringLiteral("edit_operations")).toArray();
+                    commandAction(QStringView{u"electrical.board"})
+                        ->setEnabled(boardOperations.contains(QStringLiteral("busbar.convert")) &&
+                                     boardOperations.contains(QStringLiteral("busbar.add_taps")));
+                    commandAction(QStringView{u"electrical.connect"})
+                        ->setEnabled(result.value(QStringLiteral("edit_operations"))
+                                         .toArray()
+                                         .contains(QStringLiteral("conductor.connect")));
                 }
                 if (result.value(QStringLiteral("measurement_text")).isString()) {
                     const QString measurement =
@@ -1408,6 +1465,128 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
     }
 }
 
+void StudioMainWindow::editBoardSection() {
+    const auto selected = drawingWorkspace_->selection().selectedIds();
+    const auto items = activeDrawingScenePayload_.value(QStringLiteral("items")).toArray();
+    QJsonObject line;
+    for (const auto& value : items) {
+        const auto item = value.toObject();
+        if (selected.size() == 1 &&
+            item.value(QStringLiteral("item_id")).toString().toULongLong() == selected.first() &&
+            item.value(QStringLiteral("kind")).toString() == QStringLiteral("line")) {
+            line = item;
+            break;
+        }
+    }
+    const auto points = line.value(QStringLiteral("points")).toArray();
+    if (points.size() != 2 || points.first().toArray().at(1) != points.last().toArray().at(1)) {
+        statusBar()->showMessage(
+            tr("Select one horizontal board line, then choose Convert Board or Add Taps."));
+        return;
+    }
+    const auto revision = semanticRevision_;
+    const auto view = semanticDrawingViewId_;
+    const auto project = semanticProjectId_;
+    const auto first = points.first().toArray();
+    const double x1 = first.at(0).toDouble();
+    const double x2 = points.last().toArray().at(0).toDouble();
+    const double left = std::min(x1, x2);
+    const double right = std::max(x1, x2);
+    const QString node = line.value(QStringLiteral("bus_section_node")).toString();
+    const bool convert = node.isEmpty();
+    QDialog dialog{this};
+    dialog.setObjectName(QStringLiteral("aimora.board"));
+    dialog.setWindowTitle(convert ? tr("Convert Board Line") : tr("Add Board Taps"));
+    QFormLayout form{&dialog};
+    form.addRow(tr("Board"),
+                new QLabel{line.value(QStringLiteral("owner_id")).toString(), &dialog});
+    form.addRow(tr("Drawing X range"), new QLabel{tr("%1 to %2").arg(left).arg(right), &dialog});
+    QComboBox leads;
+    QLineEdit start;
+    QSpinBox count;
+    QLineEdit spacing;
+    QCheckBox replaceUnused{tr("Replace unused taps and keep connected ways")};
+    commands::CanonicalEditRequest request;
+    request.semanticIds.append(line.value(QStringLiteral("owner_id")).toString());
+    if (convert) {
+        request.commandId = QStringLiteral("busbar.convert");
+        for (const auto& value : items) {
+            const auto item = value.toObject();
+            const auto circuit = item.value(QStringLiteral("electrical_node")).toString();
+            const auto path = item.value(QStringLiteral("points")).toArray();
+            if (circuit.isEmpty() || path.isEmpty())
+                continue;
+            const auto end = path.last().toArray();
+            if (end.at(1) != first.at(1) || end.at(0).toDouble() < left ||
+                end.at(0).toDouble() > right)
+                continue;
+            const auto owner = item.value(QStringLiteral("owner_id")).toString();
+            leads.addItem(tr("%1 · %2").arg(owner, circuit), owner);
+        }
+        if (leads.count() == 0) {
+            statusBar()->showMessage(
+                tr("No visible lead ends on this line. Crossings cannot establish a board."));
+            return;
+        }
+        leads.setObjectName(QStringLiteral("aimora.board.lead"));
+        leads.setPlaceholderText(tr("Choose an existing lead"));
+        leads.setCurrentIndex(-1);
+        form.addRow(tr("Lead and node"), &leads);
+        form.addRow(new QLabel{tr("Register taps at the chosen node’s lead ends on this line.\n"
+                                  "Existing wiring and labels stay in place."),
+                               &dialog});
+    } else {
+        request.commandId = QStringLiteral("busbar.add_taps");
+        form.addRow(tr("Node"), new QLabel{node, &dialog});
+        start.setObjectName(QStringLiteral("aimora.board.x"));
+        count.setObjectName(QStringLiteral("aimora.board.count"));
+        spacing.setObjectName(QStringLiteral("aimora.board.spacing"));
+        count.setRange(1, 64);
+        spacing.setEnabled(false);
+        form.addRow(tr("First X"), &start);
+        form.addRow(tr("New taps"), &count);
+        form.addRow(tr("Spacing to right"), &spacing);
+        form.addRow(&replaceUnused);
+        form.addRow(new QLabel{tr("Use Wire to connect equipment to the new taps."), &dialog});
+    }
+    QDialogButtonBox buttons{QDialogButtonBox::Ok | QDialogButtonBox::Cancel};
+    auto* accept = buttons.button(QDialogButtonBox::Ok);
+    accept->setText(convert ? tr("Convert") : tr("Add Taps"));
+    const auto updateInput = [&]() {
+        spacing.setEnabled(count.value() > 1);
+        accept->setEnabled(convert
+                               ? leads.currentIndex() >= 0
+                               : !start.text().trimmed().isEmpty() &&
+                                     (count.value() == 1 || !spacing.text().trimmed().isEmpty()));
+    };
+    connect(&leads, &QComboBox::currentIndexChanged, &dialog, updateInput);
+    connect(&count, &QSpinBox::valueChanged, &dialog, updateInput);
+    connect(&start, &QLineEdit::textChanged, &dialog, updateInput);
+    connect(&spacing, &QLineEdit::textChanged, &dialog, updateInput);
+    updateInput();
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form.addRow(&buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (convert) {
+        request.semanticIds.append(leads.currentData().toString());
+    } else {
+        request.attributes.insert(QStringLiteral("replace_unused"), replaceUnused.isChecked());
+        request.attributes.insert(QStringLiteral("first_x"), start.text().trimmed());
+        request.attributes.insert(QStringLiteral("count"), count.value());
+        request.attributes.insert(QStringLiteral("spacing"),
+                                  count.value() == 1 ? QStringLiteral("0")
+                                                     : spacing.text().trimmed());
+    }
+    if (revision != semanticRevision_ || view != semanticDrawingViewId_ ||
+        project != semanticProjectId_ || selected != drawingWorkspace_->selection().selectedIds() ||
+        !dispatchSemanticEdit(request)) {
+        statusBar()->showMessage(
+            tr("Board edit unavailable. Reselect the board after the current edit finishes."));
+    }
+}
+
 void StudioMainWindow::createDrawingSheet() {
     QDialog dialog{this};
     dialog.setWindowTitle(tr("New Drawing Sheet"));
@@ -1699,6 +1878,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         operation = QStringLiteral("conductor.connect");
     }
     static const QSet<QString> supportedOperations{
+        QStringLiteral("study.edit_demand"),
         QStringLiteral("measure.distance"),
         QStringLiteral("measure.area"),
         QStringLiteral("block.create"),
@@ -1720,6 +1900,8 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("clipboard.paste"),
         QStringLiteral("equipment.place"),
         QStringLiteral("conductor.connect"),
+        QStringLiteral("busbar.convert"),
+        QStringLiteral("busbar.add_taps"),
         QStringLiteral("junction.update"),
         QStringLiteral("projection.edit"),
         QStringLiteral("route.edit"),
