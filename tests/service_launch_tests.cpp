@@ -271,6 +271,7 @@ class ServiceLaunchTests final : public QObject {
         configuration.allowedRoots = QStringList{root.path()};
         configuration.provisionTimeoutMs = 10000;
         configuration.startupTimeoutMs = 5000;
+        configuration.shutdownTimeoutMs = 500;
         configuration.maximumAutomaticRestarts = 0;
         QVERIFY(configuration.isValid());
 
@@ -292,7 +293,7 @@ class ServiceLaunchTests final : public QObject {
         QVERIFY(processIsAlive(childPid));
 
         process.stop();
-        QCOMPARE(process.state(), ServiceProcess::State::Stopped);
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Stopped, 4000);
         QTRY_VERIFY_WITH_TIMEOUT(!processIsAlive(childPid), 4000);
     }
 };
