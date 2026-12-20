@@ -255,12 +255,39 @@ class FeederIntegrationTests final : public QObject {
         auto* calculate = window.commandAction(QStringView{u"calculator.cable"});
         QVERIFY(calculate && calculate->isEnabled());
         const auto initial = window.semanticRevision();
+        const auto armDialog = [](QObject& scope, auto callback) {
+            QTimer::singleShot(0, &scope, callback);
+        };
         auto interact = [&](const QString& saved, bool commit, bool locked) {
             bool completed = false;
-            QTimer::singleShot(0, &window, [&]() {
+            QPushButton* embedded = nullptr;
+            if (commit) {
+                auto* inspector = window.schemaInspector();
+                const auto ready = [&]() {
+                    const auto* document = inspector->document();
+                    embedded = inspector->findChild<QPushButton*>(
+                        QStringLiteral("aimora.inspector.calculate"));
+                    return document && document->identity.assetId == QStringLiteral("W21") &&
+                           !inspector->hasLocalEdits() && embedded && embedded->isEnabled() &&
+                           embedded->isVisible() &&
+                           embedded->size().expandedTo(embedded->minimumSizeHint()) ==
+                               embedded->size() &&
+                           embedded->visibleRegion().contains(embedded->rect().center()) &&
+                           inspector->childAt(
+                               embedded->mapTo(inspector, embedded->rect().center())) == embedded;
+                };
+                QTRY_VERIFY_WITH_TIMEOUT(ready(), 90000);
+            }
+            QVERIFY(calculate->isEnabled());
+            QSignalSpy triggered{calculate, &QAction::triggered};
+            // Cancel the callback if the modal window fails to open.
+            QObject interaction;
+            armDialog(interaction, [&]() {
                 auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
                 auto close = qScopeGuard([dialog]() { dialog->reject(); });
+                QCOMPARE(dialog->objectName(), QStringLiteral("calculator.cable.dialog"));
+                QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(&window));
                 auto* id = dialog->findChild<QLineEdit*>(QStringLiteral("calculator.asset"));
                 auto* scenario =
                     dialog->findChild<QComboBox*>(QStringLiteral("calculator.scenario"));
@@ -308,8 +335,9 @@ class FeederIntegrationTests final : public QObject {
                         QVERIFY(dialog->grab().save(
                             QDir(output).filePath(QStringLiteral("preview.png"))));
                     if (commit) {
-                        close.dismiss();
                         QTest::mouseClick(apply, Qt::LeftButton);
+                        QCOMPARE(dialog->result(), int(QDialog::Accepted));
+                        close.dismiss();
                     } else {
                         QTest::keyClicks(length, QStringLiteral("0"));
                         QVERIFY(!apply->isEnabled());
@@ -322,13 +350,13 @@ class FeederIntegrationTests final : public QObject {
                 completed = true;
             });
             if (commit) {
-                auto* embedded =
-                    window.findChild<QPushButton*>(QStringLiteral("aimora.inspector.calculate"));
-                QVERIFY(embedded);
+                QSignalSpy clicked{embedded, &QPushButton::clicked};
                 QTest::mouseClick(embedded, Qt::LeftButton);
+                QCOMPARE(clicked.count(), 1);
             } else {
                 calculate->trigger();
             }
+            QCOMPARE(triggered.count(), 1);
             QVERIFY(completed);
         };
         interact(QStringLiteral("85 m"), false, false);
@@ -337,8 +365,47 @@ class FeederIntegrationTests final : public QObject {
         QCOMPARE(window.semanticRevision(), initial);
         QVERIFY(!window.isWindowModified());
         QVERIFY(window.drawingWorkspace()->replaceSelectionForSemanticIds({QStringLiteral("W21")}));
-        QTRY_VERIFY_WITH_TIMEOUT(
-            window.findChild<QPushButton*>(QStringLiteral("aimora.inspector.calculate")), 90000);
+        // A pending Inspector edit must refuse launch without leaving a queued
+        // interaction that could operate on the next dialog.
+        {
+            auto* inspector = window.schemaInspector();
+            const auto designator = [inspector] {
+                return inspector->findChild<QLineEdit*>(
+                    QStringLiteral("aimora.inspector.field.asset.name"));
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(designator() && designator()->isEnabled() &&
+                                         designator()->text() == QStringLiteral("W21"),
+                                     90000);
+            designator()->setText(QStringLiteral("W21B"));
+            QVERIFY(inspector->hasLocalEdits());
+            QVERIFY(calculate->isEnabled());
+            bool entered = false;
+            {
+                QObject refused;
+                armDialog(refused, [&entered]() {
+                    entered = true;
+                    if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                        dialog->reject();
+                });
+                calculate->trigger();
+            }
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            QVERIFY(!entered);
+            QVERIFY(!QApplication::activeModalWidget());
+            auto* command = window.findChild<QLineEdit*>(QStringLiteral("aimora.command-line"));
+            QVERIFY(command && command->property("aimoraInputRejected").toBool());
+            QVERIFY(command->accessibleDescription().contains(
+                QStringLiteral("pending Inspector changes")));
+            QCOMPARE(window.semanticRevision(), initial);
+            QVERIFY(inspector->hasLocalEdits());
+            auto* revert =
+                inspector->findChild<QPushButton*>(QStringLiteral("aimora.inspector.revert"));
+            QVERIFY(revert && revert->isEnabled());
+            QTest::mouseClick(revert, Qt::LeftButton);
+            QVERIFY(!inspector->hasLocalEdits());
+            QVERIFY(designator());
+            QCOMPARE(designator()->text(), QStringLiteral("W21"));
+        }
         interact(QStringLiteral("85 m"), true, false);
         if (QTest::currentTestFailed())
             return;
@@ -375,10 +442,13 @@ class FeederIntegrationTests final : public QObject {
             const auto base = window.semanticRevision();
             auto record = [&](bool saved) {
                 bool completed = false;
-                QTimer::singleShot(0, &window, [&]() {
+                QObject interaction;
+                armDialog(interaction, [&]() {
                     auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
                     QVERIFY(dialog);
                     auto close = qScopeGuard([dialog]() { dialog->reject(); });
+                    QCOMPARE(dialog->objectName(), QStringLiteral("calculator.cable.dialog"));
+                    QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(&window));
                     auto* id = dialog->findChild<QLineEdit*>(QStringLiteral("calculator.asset"));
                     auto* scenario =
                         dialog->findChild<QComboBox*>(QStringLiteral("calculator.scenario"));
@@ -410,12 +480,15 @@ class FeederIntegrationTests final : public QObject {
                         if (!output.isEmpty())
                             QVERIFY(dialog->grab().save(
                                 QDir(output).filePath(asset + QStringLiteral(".png"))));
-                        close.dismiss();
                         QTest::mouseClick(apply, Qt::LeftButton);
+                        QCOMPARE(dialog->result(), int(QDialog::Accepted));
+                        close.dismiss();
                     }
                     completed = true;
                 });
+                QSignalSpy triggered{calculate, &QAction::triggered};
                 calculate->trigger();
+                QCOMPARE(triggered.count(), 1);
                 QVERIFY(completed);
             };
             record(false);
