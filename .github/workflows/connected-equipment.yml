@@ -33,7 +33,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PLATFORM_SHA: "c3d8f99c934312b73229ae60f8b74c8cc57896b4"
       RESOURCES_SHA: "9452b5491d4853f9bf60ccae247db918170a2f06"
-      ENGINE_SHA: "a1b9b9517c4a8eb75c62f673afc93a0b056a9e10"
+      ENGINE_SHA: "b6a546343913c2d543cf4abcc3c0b5e400076f4c"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
