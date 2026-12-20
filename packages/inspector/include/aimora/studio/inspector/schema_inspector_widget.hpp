@@ -40,6 +40,7 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] QString statusMessage() const;
 
   signals:
+    void calculationRequested();
     void equipmentTransformRequested(bool scale);
     void pendingModelChanged(const QString& projection, const QJsonObject& option);
     void placementModelChanged(const QJsonObject& model, const QJsonObject& inputs);

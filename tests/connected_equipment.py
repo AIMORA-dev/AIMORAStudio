@@ -13,7 +13,7 @@ QT = "aimora.julia-drafting.quickInsertEquipment"
 ROWS = ("blank", "pump-station")
 SERVICE = {"aimora.julia-equipment." + part for part in (
     "transformer_inputs", "winding_metadata", "industrial_equipment", "industrial_placement",
-    "balanced_feeder",
+    "balanced_feeder", "cable_draft",
 )}
 CTEST = ["ctest", "--test-dir", "build", "-C", "Release", "--no-tests=error"]
 

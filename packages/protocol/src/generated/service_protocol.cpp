@@ -34,6 +34,10 @@ QString methodName(Method method) {
         return QStringLiteral("inspector.redo");
     case Method::SemanticCommit:
         return QStringLiteral("semantic.commit");
+    case Method::CalculatorCableDraft:
+        return QStringLiteral("calculator.cable_draft");
+    case Method::CalculatorPreview:
+        return QStringLiteral("calculator.preview");
     case Method::StudyRun:
         return QStringLiteral("study.run");
     case Method::ArtifactOpen:
@@ -94,6 +98,12 @@ std::optional<Method> parseMethod(QStringView value) {
     }
     if(value == QStringView{u"semantic.commit"}) {
         return Method::SemanticCommit;
+    }
+    if(value == QStringView{u"calculator.cable_draft"}) {
+        return Method::CalculatorCableDraft;
+    }
+    if(value == QStringView{u"calculator.preview"}) {
+        return Method::CalculatorPreview;
     }
     if(value == QStringView{u"study.run"}) {
         return Method::StudyRun;

@@ -182,7 +182,7 @@ void StudioMainWindow::createPanels() {
     button(results, tr("Results"), 5, 2);
     const auto refresh = [state, run, study, this]() {
         state->setAccessibleName(tr("Study readiness"));
-        study->setText(transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()
+        study->setText(hasConductorStudy() ? tr("Unbalanced power flow") : !feederScenarios().isEmpty()
                            ? tr("Balanced power flow")
                            : transientSetup_.value(QStringLiteral("can_run_transient")).toBool()
                            ? tr("Series RLC transient")

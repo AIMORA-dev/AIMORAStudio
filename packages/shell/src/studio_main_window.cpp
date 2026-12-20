@@ -189,6 +189,22 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                 commandLine_->setText(text);
                 QMetaObject::invokeMethod(commandLine_, "returnPressed");
             });
+    connect(
+        schemaInspector_, &inspector::SchemaInspectorWidget::calculationRequested, this, [this] {
+            const auto* doc = schemaInspector_->document();
+            const auto identity =
+                drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
+            auto* calculator = commandAction(QStringView{u"calculator.cable"});
+            if (!calculator || !calculator->isEnabled() || !doc || !identity ||
+                identity->assetId != doc->identity.assetId ||
+                identity->projectId != doc->identity.projectId ||
+                identity->projectionId != doc->identity.projectionId ||
+                identity->viewId != doc->identity.viewId) {
+                showDrawingRejection(tr("Select the equipment again in a connected feeder."));
+                return;
+            }
+            calculator->trigger();
+        });
     connect(schemaInspector_,
             &inspector::SchemaInspectorWidget::equipmentTransformRequested,
             this,
@@ -521,7 +537,7 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                 if (!ok) {
                     QMessageBox::warning(this, tr("Study"), errorMessage);
                 } else if (result.value(QStringLiteral("revision")).toString() == semanticRevision_) {
-                    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+                    if (!feederScenarios().isEmpty()) {
                         if (result.value(QStringLiteral("scenario")).toString() != pendingFeederCase_ ||
                             !result.value(QStringLiteral("drawing_scene")).isObject() ||
                             !showFeederResult(result)) {
@@ -599,7 +615,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
                     return view.toObject().value(QStringLiteral("space")) ==
                            QStringLiteral("model");
                 }) > 1;
-            if (transientSetup_.value(QStringLiteral("transient_settings")).isObject() ||
+            if (hasConductorStudy() ||
+                transientSetup_.value(QStringLiteral("transient_settings")).isObject() ||
                 (multiModel && !result.value(QStringLiteral("equipment")).toArray().isEmpty())) {
                 panel(u"panel.project-browser")->show();
                 static_cast<void>(drawingWorkspace_->zoomToExtents());
@@ -715,6 +732,8 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     if (result.contains(QStringLiteral("can_run_transient"))) {
         transientSetup_ = QJsonObject{
             {QStringLiteral("can_edit_demand"), result.value(QStringLiteral("can_edit_demand"))},
+            {QStringLiteral("conductor_feeder"), result.value(QStringLiteral("conductor_feeder"))},
+            {QStringLiteral("switchable_links"), result.value(QStringLiteral("switchable_links"))},
             {QStringLiteral("balanced_feeder"), result.value(QStringLiteral("balanced_feeder"))},
             {QStringLiteral("can_run_transient"), result.value(QStringLiteral("can_run_transient"))},
             {QStringLiteral("transient_readiness"), result.value(QStringLiteral("transient_readiness"))},
@@ -725,8 +744,17 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     QAction* run = commandAction(QStringView{u"study.run-transient"});
     QAction* setup = commandAction(QStringView{u"study.transient-setup"});
     QAction* results = commandAction(QStringView{u"results.last-transient"});
-    const bool feeder = transientSetup_.value(QStringLiteral("balanced_feeder")).isObject();
-    run->setText(feeder ? tr("Run Balanced Power Flow…") : tr("Run Transient Study"));
+    const bool feeder = !feederScenarios().isEmpty();
+    commandAction(QStringView{u"calculator.cable"})
+        ->setEnabled(feeder && !hasConductorStudy() && pendingTransientStudy_.isEmpty() && projectClient_ &&
+                     projectClient_->isReady() &&
+                     projectClient_->capabilities().contains(QStringLiteral("calculator.branch")));
+    auto* switching = commandAction(QStringView{u"study.switch-link"});
+    switching->setEnabled(
+        feeder && !hasConductorStudy() && !transientSetup_.value(QStringLiteral("switchable_links")).toObject().isEmpty() &&
+        transientSetup_.value(QStringLiteral("can_edit_demand")).toBool() &&
+        pendingTransientStudy_.isEmpty() && projectClient_ && projectClient_->isReady());
+    run->setText(hasConductorStudy() ? tr("Run Unbalanced Power Flow…") : feeder ? tr("Run Balanced Power Flow…") : tr("Run Transient Study"));
     setup->setText(feeder ? tr("Edit Load Demand…") : tr("Series RLC Transient Setup"));
     if (feeder) {
         const bool available = pendingTransientStudy_.isEmpty() && projectClient_ != nullptr &&
@@ -737,6 +765,10 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
         run->setToolTip(!pendingTransientStudy_.isEmpty() ? tr("Running balanced power flow…")
             : writable ? tr("Choose Base or Peak to check supply and run. Use Setup to edit load demand.")
                        : tr("Choose Base or Peak to run. Open a writable copy to edit demand."));
+        if (hasConductorStudy()) {
+            setup->setText(tr("Edit Leg Demand…"));
+            run->setToolTip(tr("Choose Base or Peak to solve the individual conductors."));
+        }
         if (lastTransientResult_.value(QStringLiteral("revision")).toString() != semanticRevision_)
             lastTransientResult_ = {};
         results->setEnabled(!lastTransientResult_.isEmpty() && available);
@@ -761,7 +793,7 @@ void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
 }
 
 void StudioMainWindow::showTransientSetup() {
-    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+    if (!feederScenarios().isEmpty()) {
         chooseFeederCase(true);
         return;
     }
@@ -780,7 +812,7 @@ void StudioMainWindow::runTransientStudy() {
         semanticRevision_.isEmpty() || !pendingTransientStudy_.isEmpty()) {
         return;
     }
-    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+    if (!feederScenarios().isEmpty()) {
         chooseFeederCase(false);
         return;
     }
@@ -795,7 +827,7 @@ void StudioMainWindow::runTransientStudy() {
 }
 
 void StudioMainWindow::showTransientStudy(const QJsonObject& result) {
-    if (transientSetup_.value(QStringLiteral("balanced_feeder")).isObject()) {
+    if (!feederScenarios().isEmpty()) {
         if (!showFeederResult(result)) {
             lastTransientResult_ = {};
             updateTransientStudy(transientSetup_);
@@ -865,8 +897,9 @@ void StudioMainWindow::showTransientStudy(const QJsonObject& result) {
 }
 
 void StudioMainWindow::handleProjectServiceUnavailable() {
+    clearConductorResults();
     if (!pendingTransientStudy_.isEmpty()) {
-        statusBar()->showMessage(tr("Connection lost before the transient study returned results."));
+        statusBar()->showMessage(tr("Connection lost before the study returned results."));
     }
     const bool saveInterrupted = !pendingProjectSave_.isEmpty();
     const bool interrupted = saveInterrupted || !pendingSemanticRequests_.isEmpty();
@@ -1878,6 +1911,9 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         operation = QStringLiteral("conductor.connect");
     }
     static const QSet<QString> supportedOperations{
+        QStringLiteral("study.switch_link"),
+        QStringLiteral("calculator.apply_length"),
+        QStringLiteral("calculator.record_series"),
         QStringLiteral("study.edit_demand"),
         QStringLiteral("measure.distance"),
         QStringLiteral("measure.area"),

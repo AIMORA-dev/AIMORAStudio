@@ -28,7 +28,7 @@ foreach(relative_path IN LISTS required_protocol_paths)
     endif()
 endforeach()
 
-set(expected_schema_sha "55f4078e06e01c03cbe00db1d0b7e228474dc3cbd0971f6806ce56c317ac32e9")
+set(expected_schema_sha "8b9bf9dac40e5ac186fb0fe21b5399f916d91acf1c4a8f78cd5a98b36b7af829")
 file(
     READ
     "${AIMORA_SOURCE_DIR}/packages/protocol/include/aimora/studio/protocol/generated/service_protocol.hpp"

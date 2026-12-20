@@ -10,6 +10,8 @@ on:
       - packages/shell/**
       - tests/CMakeLists.txt
       - tests/connected_equipment.py
+      - tests/check_feeder.cmake
+      - tests/feeder_integration_tests.cpp
       - tests/julia_drafting_integration_tests.cpp
 
 permissions:
@@ -29,9 +31,9 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "678f3767fe7214e39339dc4d01303bfaf2d16b7d"
-      RESOURCES_SHA: "3fa67014daeb4cdea256f4a569af0ce41522410a"
-      ENGINE_SHA: "8421c9ca3910520cf4587d47714538e07d8f98ce"
+      PLATFORM_SHA: "c3d8f99c934312b73229ae60f8b74c8cc57896b4"
+      RESOURCES_SHA: "9452b5491d4853f9bf60ccae247db918170a2f06"
+      ENGINE_SHA: "a1b9b9517c4a8eb75c62f673afc93a0b056a9e10"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -111,7 +113,7 @@ jobs:
           cmake -S AIMORAStudio -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
             -DAIMORA_WARNINGS_AS_ERRORS=ON "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$julia_exe" \
             "-DAIMORA_NATIVE_SERVICE_PROJECT=$GITHUB_WORKSPACE/AIMORAPlatform/AIMORAService"
-          cmake --build build --config Release --target aimora_studio_julia_drafting_tests --parallel 2
+          cmake --build build --config Release --target aimora_studio_julia_drafting_tests aimora_studio_feeder_tests --parallel 2
       - name: Check Windows Qt startup and enumerate the connected rows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -131,6 +133,8 @@ jobs:
           }
       - name: Require each connected Service test
         run: python AIMORAStudio/tests/connected_equipment.py service
+      - name: Verify the project-free cable calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]cable-draft$"
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
       - name: Summarize blank outcomes

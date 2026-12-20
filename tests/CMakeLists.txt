@@ -303,19 +303,28 @@ set(AIMORA_NATIVE_INTEGRATION_CASE "" CACHE STRING "Optional QtTest function to 
 if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     # The equipment tests create writable copies of sibling examples and need no generator.
     set(equipment_cases transformer_inputs winding_metadata industrial_equipment industrial_placement
-        balanced_feeder)
-    if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
-        list(APPEND equipment_cases series_rlc_inspector balanced_operating_points)
-        add_executable(aimora_studio_feeder_tests feeder_integration_tests.cpp)
-        set_target_properties(aimora_studio_feeder_tests PROPERTIES AUTOMOC ON)
-        target_link_libraries(aimora_studio_feeder_tests PRIVATE aimora_studio_shell Qt6::Test)
-        aimora_target_defaults(aimora_studio_feeder_tests)
-        add_test(NAME aimora.julia-drafting.feeder COMMAND "${CMAKE_COMMAND}"
-            "-DFEEDER_TEST=$<TARGET_FILE:aimora_studio_feeder_tests>"
+        balanced_feeder cable_draft)
+    add_executable(aimora_studio_feeder_tests feeder_integration_tests.cpp)
+    set_target_properties(aimora_studio_feeder_tests PROPERTIES AUTOMOC ON)
+    target_link_libraries(aimora_studio_feeder_tests PRIVATE aimora_studio_shell Qt6::Test)
+    aimora_target_defaults(aimora_studio_feeder_tests)
+    function(aimora_feeder_journey name method)
+        add_test(NAME "aimora.julia-drafting.${name}" COMMAND "${CMAKE_COMMAND}"
+            "-DFEEDER_TEST=$<TARGET_FILE:aimora_studio_feeder_tests>" "-DMETHOD=${method}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_feeder.cmake")
-        set_tests_properties(aimora.julia-drafting.feeder PROPERTIES
+        set_tests_properties("aimora.julia-drafting.${name}" PROPERTIES
             LABELS "equipment;integration;julia" RUN_SERIAL TRUE TIMEOUT 0
             ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
+    endfunction()
+    aimora_feeder_journey(cable-draft cableDraft)
+    set_tests_properties(aimora.julia-drafting.cable-draft PROPERTIES
+        ENVIRONMENT_MODIFICATION "AIMORA_STUDY_SOLVER_PATH=unset:")
+    if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
+        list(APPEND equipment_cases series_rlc_inspector balanced_operating_points conductor_results
+            equipment_calculations)
+        aimora_feeder_journey(feeder operatingPoints)
+        aimora_feeder_journey(workshop workshop)
+        aimora_feeder_journey(calculator cableCalculator)
     endif()
     # CTest's dashboard default can interrupt a progressing cold Julia run.
     # The Qt journeys check readiness and each individual response separately.

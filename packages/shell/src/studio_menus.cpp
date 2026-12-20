@@ -903,12 +903,28 @@ void StudioMainWindow::createMenus() {
                 QStringLiteral("aimora://catalog/system/") + key + QStringLiteral("@1.0.0")));
         });
     }
+    auto* draft = registerAction(QStringLiteral("calculator.draft"),
+                                 tr("Standalone Cable Calculator…"),
+                                 QStringLiteral("Studies"));
+    draft->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(draft);
+    QAction* calculator = registerAction(
+        QStringLiteral("calculator.cable"), tr("Series Calculator…"), QStringLiteral("Studies"));
+    calculator->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(calculator);
+    connect(calculator, &QAction::triggered, this, &StudioMainWindow::showSeriesCalculator);
     QAction* transient = registerAction(QStringLiteral("study.run-transient"),
                                         tr("Run Transient Study"),
                                         QStringLiteral("Studies"));
     transient->setEnabled(false);
     menu(QStringView{u"studies"})->addAction(transient);
     connect(transient, &QAction::triggered, this, &StudioMainWindow::runTransientStudy);
+    auto* switching = registerAction(QStringLiteral("study.switch-link"),
+                                     tr("Cable Switching State…"),
+                                     QStringLiteral("Studies"));
+    switching->setEnabled(false);
+    menu(QStringView{u"studies"})->insertAction(transient, switching);
+    connect(switching, &QAction::triggered, this, &StudioMainWindow::switchFeederLink);
     QAction* setup = registerAction(QStringLiteral("study.transient-setup"),
                                     tr("Series RLC Transient Setup"), QStringLiteral("Studies"));
     setup->setEnabled(false);

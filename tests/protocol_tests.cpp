@@ -54,8 +54,17 @@ void ProtocolTests::generatedBindingsMatchCanonicalSchema() {
              QStringLiteral("0.4.0"));
     QCOMPARE(QString::fromLatin1(generated::schemaSha256.data(),
                                  static_cast<qsizetype>(generated::schemaSha256.size())),
-             QStringLiteral("55f4078e06e01c03cbe00db1d0b7e228474dc3cbd0971f6806ce56c317ac32e9"));
+             QStringLiteral("8b9bf9dac40e5ac186fb0fe21b5399f916d91acf1c4a8f78cd5a98b36b7af829"));
     QCOMPARE(generated::frameHeaderBytes, 12);
+    QCOMPARE(generated::methodName(generated::Method::CalculatorPreview),
+             QStringLiteral("calculator.preview"));
+    const auto calculator = generated::parseMethod(QStringView{u"calculator.preview"});
+    QVERIFY(calculator.has_value());
+    QCOMPARE(*calculator, generated::Method::CalculatorPreview);
+    const auto draft = generated::parseMethod(QStringView{u"calculator.cable_draft"});
+    QVERIFY(draft.has_value());
+    QCOMPARE(*draft, generated::Method::CalculatorCableDraft);
+    QCOMPARE(generated::methodName(*draft), QStringLiteral("calculator.cable_draft"));
     QCOMPARE(generated::methodName(generated::Method::ServiceHello),
              QStringLiteral("service.hello"));
     QCOMPARE(generated::methodName(generated::Method::InspectorCommit),

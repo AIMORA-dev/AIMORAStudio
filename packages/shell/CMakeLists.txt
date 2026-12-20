@@ -8,6 +8,7 @@ add_library(
     src/command_alias_preferences.cpp
     src/studio_dock_widget.cpp
     src/studio_main_window.cpp
+    src/cable_calculator.cpp
     src/feeder_study.cpp
     src/sheet_dialogs.cpp
     src/sheet_plot.cpp
