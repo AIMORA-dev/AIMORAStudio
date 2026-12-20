@@ -15,11 +15,25 @@
 
 #include <utility>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <csignal>
+#include <unistd.h>
+#endif
+
 namespace aimora::studio::protocol {
 namespace {
 
 [[nodiscard]] bool isPositiveBoundedTimeout(int value) noexcept {
     return value > 0 && value <= 120000;
+}
+
+[[nodiscard]] bool isPositiveBoundedProvisionTimeout(int value) noexcept {
+    return value > 0 && value <= 900000;
 }
 
 [[nodiscard]] QString protocolVersionString() {
@@ -45,7 +59,8 @@ bool ServiceLaunchConfiguration::isValid() const {
     if(program.trimmed().isEmpty() || allowedRoots.isEmpty() || !limits.isValid()) {
         return false;
     }
-    if(!isPositiveBoundedTimeout(startupTimeoutMs)
+    if(!isPositiveBoundedProvisionTimeout(provisionTimeoutMs)
+        || !isPositiveBoundedTimeout(startupTimeoutMs)
         || !isPositiveBoundedTimeout(shutdownTimeoutMs)
         || maximumAutomaticRestarts < 0
         || maximumAutomaticRestarts > 8) {
@@ -65,11 +80,25 @@ bool ServiceLaunchConfiguration::isValid() const {
 ServiceProcess::ServiceProcess(ServiceLaunchConfiguration configuration, QObject* parent)
     : QObject{parent}
     , configuration_{std::move(configuration)}
+    , provisionProcess_{new QProcess{this}}
     , process_{new QProcess{this}}
+    , provisionTimer_{new QTimer{this}}
     , startupTimer_{new QTimer{this}}
     , shutdownTimer_{new QTimer{this}} {
+    configureProcessTree(provisionProcess_);
+    configureProcessTree(process_);
+    provisionTimer_->setSingleShot(true);
     startupTimer_->setSingleShot(true);
     shutdownTimer_->setSingleShot(true);
+    connect(provisionTimer_, &QTimer::timeout, this, [this]() {
+        fail(
+            QStringLiteral("SERVICE_PROVISION_TIMEOUT"),
+            QStringLiteral(
+                "The Julia service environment did not finish provisioning before the timeout."
+            )
+        );
+        forceStop();
+    });
     connect(startupTimer_, &QTimer::timeout, this, [this]() {
         fail(
             QStringLiteral("SERVICE_STARTUP_TIMEOUT"),
@@ -85,15 +114,22 @@ ServiceProcess::ServiceProcess(ServiceLaunchConfiguration configuration, QObject
 
 ServiceProcess::~ServiceProcess() {
     stopRequested_ = true;
+    provisionTimer_->stop();
     startupTimer_->stop();
     shutdownTimer_->stop();
     if(client_ != nullptr) {
         client_->close();
     }
+    killProcessTree(provisionProcess_, provisionJobHandle_);
+    if(provisionProcess_->state() != QProcess::NotRunning) {
+        provisionProcess_->waitForFinished(1000);
+    }
+    killProcessTree(process_, serviceJobHandle_);
     if(process_->state() != QProcess::NotRunning) {
-        process_->kill();
         process_->waitForFinished(1000);
     }
+    closeJobHandle(provisionJobHandle_);
+    closeJobHandle(serviceJobHandle_);
     cleanupSession();
 }
 
@@ -146,6 +182,24 @@ void ServiceProcess::start() {
     failureCode_.clear();
     failureMessage_.clear();
     stdoutBuffer_.clear();
+    if(!configuration_.provisionArguments.isEmpty()) {
+        launchProvisionProcess();
+    } else {
+        launchServiceProcess();
+    }
+}
+
+void ServiceProcess::launchProvisionProcess() {
+    setState(State::Provisioning);
+    provisionProcess_->setProgram(configuration_.program);
+    provisionProcess_->setArguments(configuration_.provisionArguments);
+    provisionProcess_->setProcessChannelMode(QProcess::SeparateChannels);
+    provisionElapsed_.start();
+    provisionTimer_->start(configuration_.provisionTimeoutMs);
+    provisionProcess_->start(QIODevice::ReadOnly);
+}
+
+void ServiceProcess::launchServiceProcess() {
     setState(State::Starting);
     process_->setProgram(configuration_.program);
     process_->setArguments(launchArguments());
@@ -263,6 +317,36 @@ QStringList ServiceProcess::launchArguments() const {
 }
 
 void ServiceProcess::connectProcessSignals() {
+    connect(provisionProcess_, &QProcess::started, this, [this]() {
+        assignProcessToJob(provisionProcess_, provisionJobHandle_);
+    });
+    connect(
+        provisionProcess_,
+        &QProcess::readyReadStandardError,
+        this,
+        &ServiceProcess::processProvisionStandardError
+    );
+    connect(provisionProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if(error == QProcess::FailedToStart && state_ == State::Provisioning) {
+            provisionTimer_->stop();
+            shutdownTimer_->stop();
+            cleanupSession();
+            fail(
+                QStringLiteral("SERVICE_PROVISION_FAILED"),
+                QStringLiteral("The Julia service provisioning process could not start.")
+            );
+        }
+    });
+    connect(
+        provisionProcess_,
+        qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+        this,
+        &ServiceProcess::handleProvisionFinished
+    );
+
+    connect(process_, &QProcess::started, this, [this]() {
+        assignProcessToJob(process_, serviceJobHandle_);
+    });
     connect(
         process_,
         &QProcess::readyReadStandardOutput,
@@ -292,6 +376,64 @@ void ServiceProcess::connectProcessSignals() {
         this,
         &ServiceProcess::handleProcessFinished
     );
+}
+
+void ServiceProcess::processProvisionStandardError() {
+    const QByteArray errorOutput = provisionProcess_->readAllStandardError();
+    const qsizetype marker = errorOutput.indexOf("AIMORA_SERVICE_PROVISION_ERROR\t");
+    if(marker < 0) {
+        return;
+    }
+    const QByteArray code = errorOutput.mid(marker + 31).split('\t').value(0).split('\n').value(0).trimmed();
+    if(!code.isEmpty()) {
+        failureCode_ = QStringLiteral("SERVICE_PROVISION_") + QString::fromLatin1(code);
+    }
+}
+
+void ServiceProcess::handleProvisionFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    provisionTimer_->stop();
+    shutdownTimer_->stop();
+    closeJobHandle(provisionJobHandle_);
+
+    if(state_ == State::Failed && !explicitRestartRequested_) {
+        cleanupSession();
+        return;
+    }
+
+    if(stopRequested_) {
+        const bool restartExplicitly = explicitRestartRequested_;
+        explicitRestartRequested_ = false;
+        cleanupSession();
+        stopRequested_ = false;
+        setState(State::Stopped);
+        if(restartExplicitly) {
+            QTimer::singleShot(0, this, [this]() {
+                if(!stopRequested_) {
+                    start();
+                }
+            });
+        } else {
+            emit stopped();
+        }
+        return;
+    }
+
+    if(exitStatus != QProcess::NormalExit || exitCode != 0) {
+        cleanupSession();
+        fail(
+            failureCode_.isEmpty() ? QStringLiteral("SERVICE_PROVISION_FAILED") : failureCode_,
+            QStringLiteral("The Julia service environment provisioning process failed.")
+        );
+        return;
+    }
+
+    if(qEnvironmentVariableIntValue("AIMORA_TRACE_LATENCY") == 1) {
+        qInfo(
+            "Service provisioned: elapsed_ms=%lld",
+            static_cast<long long>(provisionElapsed_.elapsed())
+        );
+    }
+    launchServiceProcess();
 }
 
 void ServiceProcess::processStandardOutput() {
@@ -410,7 +552,19 @@ void ServiceProcess::connectClient() {
 }
 
 void ServiceProcess::requestGracefulShutdown() {
+    provisionTimer_->stop();
     startupTimer_->stop();
+    if(provisionProcess_->state() != QProcess::NotRunning) {
+#ifndef Q_OS_WIN
+        const qint64 pid = provisionProcess_->processId();
+        if(pid > 0) {
+            (void)::kill(-static_cast<pid_t>(pid), SIGTERM);
+        }
+#endif
+        provisionProcess_->terminate();
+        shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+        return;
+    }
     if(client_ != nullptr && client_->isReady()) {
         const QString requestId = client_->sendRequest(generated::Method::ServiceShutdown);
         if(!requestId.isEmpty()) {
@@ -427,19 +581,21 @@ void ServiceProcess::requestGracefulShutdown() {
 }
 
 void ServiceProcess::forceStop() {
+    provisionTimer_->stop();
     startupTimer_->stop();
     shutdownTimer_->stop();
     if(client_ != nullptr) {
         client_->close();
     }
-    if(process_->state() != QProcess::NotRunning) {
-        process_->kill();
-    }
+    killProcessTree(provisionProcess_, provisionJobHandle_);
+    killProcessTree(process_, serviceJobHandle_);
 }
 
 void ServiceProcess::handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
+    provisionTimer_->stop();
     startupTimer_->stop();
     shutdownTimer_->stop();
+    closeJobHandle(serviceJobHandle_);
     if(client_ != nullptr) {
         client_->close();
         client_->deleteLater();
@@ -507,6 +663,94 @@ void ServiceProcess::cleanupSession() {
     endpoint_.clear();
     sessionToken_.clear();
     sessionDirectory_.reset();
+}
+
+void ServiceProcess::configureProcessTree(QProcess* process) {
+#ifndef Q_OS_WIN
+    process->setChildProcessModifier([]() {
+        (void)::setpgid(0, 0);
+    });
+#else
+    Q_UNUSED(process);
+#endif
+}
+
+void ServiceProcess::assignProcessToJob(QProcess* process, void*& jobHandle) {
+#ifdef Q_OS_WIN
+    closeJobHandle(jobHandle);
+    const qint64 pid = process->processId();
+    if(pid <= 0) {
+        return;
+    }
+    HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+    if(job == nullptr) {
+        return;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if(::SetInformationJobObject(
+           job,
+           JobObjectExtendedLimitInformation,
+           &info,
+           static_cast<DWORD>(sizeof(info))
+       ) == 0) {
+        ::CloseHandle(job);
+        return;
+    }
+    HANDLE procHandle = ::OpenProcess(
+        PROCESS_SET_QUOTA | PROCESS_TERMINATE,
+        FALSE,
+        static_cast<DWORD>(pid)
+    );
+    if(procHandle == nullptr) {
+        ::CloseHandle(job);
+        return;
+    }
+    const BOOL assigned = ::AssignProcessToJobObject(job, procHandle);
+    ::CloseHandle(procHandle);
+    if(assigned == 0) {
+        ::CloseHandle(job);
+        return;
+    }
+    jobHandle = static_cast<void*>(job);
+#else
+    Q_UNUSED(process);
+    Q_UNUSED(jobHandle);
+#endif
+}
+
+void ServiceProcess::killProcessTree(QProcess* process, void*& jobHandle) {
+#ifdef Q_OS_WIN
+    if(jobHandle != nullptr) {
+        HANDLE job = static_cast<HANDLE>(jobHandle);
+        ::TerminateJobObject(job, 1);
+        ::CloseHandle(job);
+        jobHandle = nullptr;
+    }
+    if(process->state() != QProcess::NotRunning) {
+        process->kill();
+    }
+#else
+    Q_UNUSED(jobHandle);
+    if(process->state() != QProcess::NotRunning) {
+        const qint64 pid = process->processId();
+        if(pid > 0) {
+            (void)::kill(-static_cast<pid_t>(pid), SIGKILL);
+        }
+        process->kill();
+    }
+#endif
+}
+
+void ServiceProcess::closeJobHandle(void*& jobHandle) {
+#ifdef Q_OS_WIN
+    if(jobHandle != nullptr) {
+        ::CloseHandle(static_cast<HANDLE>(jobHandle));
+        jobHandle = nullptr;
+    }
+#else
+    jobHandle = nullptr;
+#endif
 }
 
 QByteArray ServiceProcess::createSessionToken() {

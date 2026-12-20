@@ -22,10 +22,12 @@ namespace aimora::studio::protocol {
 struct ServiceLaunchConfiguration final {
     QString program;
     QStringList programArguments;
+    QStringList provisionArguments;
     QStringList allowedRoots;
     QString workerProgram;
     QStringList workerArguments;
     ClientLimits limits;
+    int provisionTimeoutMs{600000};
     int startupTimeoutMs{15000};
     int shutdownTimeoutMs{3000};
     int maximumAutomaticRestarts{1};
@@ -39,6 +41,7 @@ class ServiceProcess final : public QObject {
   public:
     enum class State : std::uint8_t {
         Stopped,
+        Provisioning,
         Starting,
         Authenticating,
         Ready,
@@ -75,6 +78,10 @@ class ServiceProcess final : public QObject {
     [[nodiscard]] bool prepareSession();
     [[nodiscard]] QStringList launchArguments() const;
     void connectProcessSignals();
+    void launchProvisionProcess();
+    void launchServiceProcess();
+    void processProvisionStandardError();
+    void handleProvisionFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void processStandardOutput();
     void processStandardError();
     void handleReadyLine(const QByteArray& line);
@@ -83,11 +90,20 @@ class ServiceProcess final : public QObject {
     void forceStop();
     void handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void cleanupSession();
+    static void configureProcessTree(QProcess* process);
+    static void killProcessTree(QProcess* process, void*& jobHandle);
+    static void assignProcessToJob(QProcess* process, void*& jobHandle);
+    static void closeJobHandle(void*& jobHandle);
     [[nodiscard]] static QByteArray createSessionToken();
 
     ServiceLaunchConfiguration configuration_;
+    QProcess* provisionProcess_{nullptr};
     QProcess* process_{nullptr};
+    void* provisionJobHandle_{nullptr};
+    void* serviceJobHandle_{nullptr};
+    QElapsedTimer provisionElapsed_;
     QElapsedTimer startupElapsed_;
+    QTimer* provisionTimer_{nullptr};
     QTimer* startupTimer_{nullptr};
     QTimer* shutdownTimer_{nullptr};
     std::unique_ptr<QTemporaryDir> sessionDirectory_;
