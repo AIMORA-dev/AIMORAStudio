@@ -34,6 +34,37 @@ def verify(file, names):
         print(name, "passed")
 
 
+def feeder(method, report):
+    """Require one complete run in both Qt formats without logging project data."""
+    names = ["initTestCase", method, "cleanupTestCase"]
+    try:
+        text = Path(report + ".txt").read_text(encoding="utf-8").splitlines()
+        root = ET.parse(report + ".xml").getroot()
+    except (OSError, UnicodeError, ET.ParseError):
+        raise SystemExit("Unreadable or malformed feeder report") from None
+
+    results = [line for line in text if re.match(r"^(PASS|FAIL|SKIP|XFAIL|XPASS|Totals:)", line)]
+    if len(results) != 4 or not re.fullmatch(
+        r"Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, [0-9]+ms", results[-1]
+    ):
+        raise SystemExit("Unexpected feeder test totals")
+    for line, name in zip(results, names):
+        if not re.fullmatch(r"PASS +: FeederIntegrationTests::" + re.escape(name) + r"\(\)", line):
+            raise SystemExit(f"Missing Qt text pass for {name}")
+
+    functions = root.findall("TestFunction")
+    if (root.tag != "TestCase" or root.get("name") != "FeederIntegrationTests"
+            or len(list(root.iter("TestCase"))) != 1
+            or len(list(root.iter("TestFunction"))) != 3
+            or [node.get("name") for node in functions] != names
+            or len(list(root.iter("Incident"))) != 3):
+        raise SystemExit("Unexpected feeder XML execution")
+    for node in functions:
+        if [item.get("type") for item in node.findall("Incident")] != ["pass"]:
+            raise SystemExit(f"Missing Qt XML pass for {node.get('name')}")
+    print(method, "verified in Qt text and XML")
+
+
 def service():
     found = json.loads(subprocess.check_output(
         CTEST + ["-R", r"^aimora[.]julia-(equipment[.]|drafting[.]quickInsertEquipment$)",
@@ -171,9 +202,11 @@ def journey(row):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "outcomes" and sys.argv[2] in ROWS:
         outcomes(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == "feeder":
+        feeder(sys.argv[2], sys.argv[3])
     elif sys.argv[1:] == ["service"]:
         service()
     elif len(sys.argv) == 2 and sys.argv[1] in ROWS:
         journey(sys.argv[1])
     else:
-        raise SystemExit("Expected service, blank or pump-station")
+        raise SystemExit("Expected feeder, service, blank or pump-station")
