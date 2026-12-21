@@ -43,6 +43,7 @@ class ProtocolTests final : public QObject {
     void responseEnvelopeIsStrict();
     void serviceProcessAuthenticatesAndSupportsLifecycle();
     void serviceProcessRejectsAuthenticationFailure();
+    void optionalLoadDraftDoesNotRelaxDrawingRequirements();
     void serviceProcessTimesOutDuringAuthentication();
     void serviceProcessRecoversAfterCrash();
 };
@@ -54,7 +55,7 @@ void ProtocolTests::generatedBindingsMatchCanonicalSchema() {
              QStringLiteral("0.4.0"));
     QCOMPARE(QString::fromLatin1(generated::schemaSha256.data(),
                                  static_cast<qsizetype>(generated::schemaSha256.size())),
-             QStringLiteral("8b9bf9dac40e5ac186fb0fe21b5399f916d91acf1c4a8f78cd5a98b36b7af829"));
+             QStringLiteral("48c32a9d2d11ce52d74a05abd1e49c31a57cb72f9ccce5a9dbbf0029d89479b2"));
     QCOMPARE(generated::frameHeaderBytes, 12);
     QCOMPARE(generated::methodName(generated::Method::CalculatorPreview),
              QStringLiteral("calculator.preview"));
@@ -65,6 +66,10 @@ void ProtocolTests::generatedBindingsMatchCanonicalSchema() {
     QVERIFY(draft.has_value());
     QCOMPARE(*draft, generated::Method::CalculatorCableDraft);
     QCOMPARE(generated::methodName(*draft), QStringLiteral("calculator.cable_draft"));
+    const auto load = generated::parseMethod(QStringView{u"calculator.load_draft"});
+    QVERIFY(load.has_value());
+    QCOMPARE(*load, generated::Method::CalculatorLoadDraft);
+    QCOMPARE(generated::methodName(*load), QStringLiteral("calculator.load_draft"));
     QCOMPARE(generated::methodName(generated::Method::ServiceHello),
              QStringLiteral("service.hello"));
     QCOMPARE(generated::methodName(generated::Method::InspectorCommit),
@@ -270,6 +275,38 @@ void ProtocolTests::serviceProcessAuthenticatesAndSupportsLifecycle() {
 
     process.stop();
     QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Stopped, 5000);
+}
+
+void ProtocolTests::optionalLoadDraftDoesNotRelaxDrawingRequirements() {
+    const QString mockService = qEnvironmentVariable("AIMORA_MOCK_SERVICE_PATH");
+    QVERIFY(!mockService.isEmpty());
+    QTemporaryDir allowedRoot;
+    QVERIFY(allowedRoot.isValid());
+    ServiceLaunchConfiguration configuration{
+        .program = mockService,
+        .programArguments = {QStringLiteral("--mock-no-load-draft")},
+        .allowedRoots = {allowedRoot.path()},
+        .workerProgram = {},
+        .workerArguments = {},
+        .limits = {},
+        .startupTimeoutMs = 5000,
+        .shutdownTimeoutMs = 1000,
+        .maximumAutomaticRestarts = 0,
+    };
+    ServiceProcess previous{configuration};
+    previous.start();
+    QTRY_COMPARE_WITH_TIMEOUT(previous.state(), ServiceProcess::State::Ready, 5000);
+    QVERIFY(!previous.client()->capabilities().contains(QStringLiteral("calculator.load_draft")));
+    QVERIFY(previous.client()->sendRequest(generated::Method::CalculatorLoadDraft, {}).isEmpty());
+    previous.stop();
+    QTRY_COMPARE_WITH_TIMEOUT(previous.state(), ServiceProcess::State::Stopped, 5000);
+
+    configuration.programArguments = {QStringLiteral("--mock-no-transactions")};
+    ServiceProcess incompatible{configuration};
+    incompatible.start();
+    QTRY_COMPARE_WITH_TIMEOUT(incompatible.state(), ServiceProcess::State::Failed, 5000);
+    QCOMPARE(incompatible.failureCode(), QStringLiteral("CAPABILITY_MISSING"));
+    QTRY_VERIFY_WITH_TIMEOUT(incompatible.endpoint().isEmpty(), 2000);
 }
 
 void ProtocolTests::serviceProcessRejectsAuthenticationFailure() {

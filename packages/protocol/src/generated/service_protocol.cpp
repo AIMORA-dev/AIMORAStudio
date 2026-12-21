@@ -36,6 +36,8 @@ QString methodName(Method method) {
         return QStringLiteral("semantic.commit");
     case Method::CalculatorCableDraft:
         return QStringLiteral("calculator.cable_draft");
+    case Method::CalculatorLoadDraft:
+        return QStringLiteral("calculator.load_draft");
     case Method::CalculatorPreview:
         return QStringLiteral("calculator.preview");
     case Method::StudyRun:
@@ -101,6 +103,9 @@ std::optional<Method> parseMethod(QStringView value) {
     }
     if(value == QStringView{u"calculator.cable_draft"}) {
         return Method::CalculatorCableDraft;
+    }
+    if(value == QStringView{u"calculator.load_draft"}) {
+        return Method::CalculatorLoadDraft;
     }
     if(value == QStringView{u"calculator.preview"}) {
         return Method::CalculatorPreview;

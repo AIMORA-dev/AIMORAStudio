@@ -303,7 +303,7 @@ set(AIMORA_NATIVE_INTEGRATION_CASE "" CACHE STRING "Optional QtTest function to 
 if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     # The equipment tests create writable copies of sibling examples and need no generator.
     set(equipment_cases transformer_inputs winding_metadata industrial_equipment industrial_placement
-        balanced_feeder cable_draft)
+        balanced_feeder cable_draft load_draft)
     add_executable(aimora_studio_feeder_tests feeder_integration_tests.cpp)
     set_target_properties(aimora_studio_feeder_tests PROPERTIES AUTOMOC ON)
     target_link_libraries(aimora_studio_feeder_tests PRIVATE aimora_studio_shell Qt6::Test)
@@ -317,7 +317,16 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
             ENVIRONMENT "AIMORA_NATIVE_JULIA_EXECUTABLE=${AIMORA_NATIVE_JULIA_EXECUTABLE};AIMORA_NATIVE_SERVICE_PROJECT=${AIMORA_NATIVE_SERVICE_PROJECT};JULIA_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1;QTEST_FUNCTION_TIMEOUT=1800000")
     endfunction()
     aimora_feeder_journey(cable-draft cableDraft)
-    set_tests_properties(aimora.julia-drafting.cable-draft PROPERTIES
+    aimora_feeder_journey(load-draft loadDraft)
+    set(AIMORA_PREVIOUS_SERVICE_PROJECT "" CACHE PATH "Compatible Service preceding load drafts")
+    if(AIMORA_PREVIOUS_SERVICE_PROJECT)
+        aimora_feeder_journey(previous-service previousService)
+        set_property(TEST aimora.julia-drafting.previous-service APPEND PROPERTY
+            ENVIRONMENT "AIMORA_PREVIOUS_SERVICE_PROJECT=${AIMORA_PREVIOUS_SERVICE_PROJECT}")
+        set_tests_properties(aimora.julia-drafting.previous-service PROPERTIES
+            ENVIRONMENT_MODIFICATION "AIMORA_STUDY_SOLVER_PATH=unset:")
+    endif()
+    set_tests_properties(aimora.julia-drafting.cable-draft aimora.julia-drafting.load-draft PROPERTIES
         ENVIRONMENT_MODIFICATION "AIMORA_STUDY_SOLVER_PATH=unset:")
     if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
         list(APPEND equipment_cases series_rlc_inspector balanced_operating_points conductor_results

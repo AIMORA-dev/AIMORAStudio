@@ -150,7 +150,7 @@ class FeederIntegrationTests final : public QObject {
         aimora::studio::themes::ThemeSettings themeSettings{settings};
         aimora::studio::themes::ThemeController theme{*qApp, themeSettings};
         StudioMainWindow window{theme, settings};
-        window.configureCableDraft(*launch, settings);
+        window.configureDraftCalculators(*launch, settings);
         window.show();
         auto* action = window.commandAction(QStringView{u"calculator.draft"});
         QVERIFY(action && action->isEnabled());
@@ -215,6 +215,93 @@ class FeederIntegrationTests final : public QObject {
             QTest::mouseClick(preview, Qt::LeftButton);
             QTRY_COMPARE_WITH_TIMEOUT(values->rowCount(), 3, 90000);
             QCOMPARE(field(*values, QStringLiteral("impedance"), 1), QStringLiteral("2"));
+            complete = true;
+        });
+        action->trigger();
+        QVERIFY(complete);
+        QVERIFY(window.semanticRevision().isEmpty());
+        QVERIFY(!window.isWindowModified());
+    }
+    void loadDraft() {
+        const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
+        QVERIFY(qEnvironmentVariableIsEmpty("AIMORA_STUDY_SOLVER_PATH"));
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        auto launch =
+            localDrawingServiceConfiguration(qEnvironmentVariable("AIMORA_NATIVE_JULIA_EXECUTABLE"),
+                                             qEnvironmentVariable("AIMORA_NATIVE_SERVICE_PROJECT"));
+        QVERIFY(launch.has_value());
+        launch->programArguments.prepend(QStringLiteral("-O0"));
+        QSettings settings{root.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController theme{*qApp, themeSettings};
+        StudioMainWindow window{theme, settings};
+        window.configureDraftCalculators(*launch, settings);
+        window.show();
+        auto* action = window.commandAction(QStringView{u"calculator.load-draft"});
+        QVERIFY(action && action->isEnabled());
+        QVERIFY(window.semanticRevision().isEmpty());
+        bool complete = false;
+        QTimer::singleShot(0, &window, [&]() {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto close = qScopeGuard([dialog]() { dialog->reject(); });
+            auto* inputs = dialog->findChild<QTableWidget*>(QStringLiteral("draft.inputs"));
+            auto* values = dialog->findChild<QTableWidget*>(QStringLiteral("draft.outputs"));
+            auto* info = dialog->findChild<QLabel*>(QStringLiteral("draft.status"));
+            auto* preview = dialog->findChild<QPushButton*>(QStringLiteral("draft.preview"));
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            QVERIFY(inputs && values && info && preview && buttons);
+            QVERIFY(!buttons->button(QDialogButtonBox::Apply));
+            QTRY_VERIFY_WITH_TIMEOUT(preview->isEnabled(), 180000);
+            QCOMPARE(dialog->objectName(), QStringLiteral("load.draft"));
+            QCOMPARE(inputs->rowCount(), 4);
+            auto* id = inputs->findChild<QLineEdit*>(QStringLiteral("id"));
+            auto* p = inputs->findChild<QLineEdit*>(QStringLiteral("p"));
+            auto* q = inputs->findChild<QLineEdit*>(QStringLiteral("q"));
+            auto* v = inputs->findChild<QLineEdit*>(QStringLiteral("v"));
+            QVERIFY(id && p && q && v);
+            QVERIFY(id->text().isEmpty() && p->text().isEmpty() && q->text().isEmpty() &&
+                    v->text().isEmpty());
+            QTest::keyClicks(id, QStringLiteral("L35"));
+            QTest::keyClicks(p, QStringLiteral("60"));
+            QTest::keyClicks(q, QStringLiteral("25"));
+            QTest::keyClicks(v, QStringLiteral("0.4"));
+            QTest::mouseClick(preview, Qt::LeftButton);
+            QTRY_COMPARE_WITH_TIMEOUT(values->rowCount(), 3, 90000);
+            QCOMPARE(field(*values, QStringLiteral("Apparent power"), 1), QStringLiteral("65"));
+            QCOMPARE(field(*values, QStringLiteral("Apparent power"), 3), QStringLiteral("kVA"));
+            QVERIFY(field(*values, QStringLiteral("Line current"), 1)
+                        .startsWith(QStringLiteral("93.8194")));
+            QCOMPARE(field(*values, QStringLiteral("Line current"), 3), QStringLiteral("A"));
+            QVERIFY(field(*values, QStringLiteral("Power factor"), 1)
+                        .startsWith(QStringLiteral("0.9230769")));
+            QVERIFY(info->text().contains(QStringLiteral("Inductive")));
+            if (!output.isEmpty())
+                QVERIFY(
+                    dialog->grab().save(QDir(output).filePath(QStringLiteral("load-draft.png"))));
+            preview->click();
+            QVERIFY(!preview->isEnabled());
+            q->setText(QStringLiteral("-25"));
+            QTRY_VERIFY_WITH_TIMEOUT(preview->isEnabled(), 90000);
+            QCOMPARE(values->rowCount(), 0);
+            preview->click();
+            QTRY_COMPARE_WITH_TIMEOUT(values->rowCount(), 3, 90000);
+            QVERIFY(info->text().contains(QStringLiteral("Capacitive")));
+            p->setText(QStringLiteral("0"));
+            q->setText(QStringLiteral("0"));
+            QCOMPARE(values->rowCount(), 0);
+            preview->click();
+            QTRY_COMPARE_WITH_TIMEOUT(values->rowCount(), 2, 90000);
+            QVERIFY(info->text().contains(QStringLiteral("undefined")));
+            v->setText(QStringLiteral("0"));
+            preview->click();
+            QTRY_VERIFY_WITH_TIMEOUT(preview->isEnabled(), 90000);
+            QCOMPARE(values->rowCount(), 0);
+            QVERIFY2(info->text().contains(QStringLiteral("voltage")), qPrintable(info->text()));
+            v->setText(QStringLiteral("11"));
+            preview->click();
+            QVERIFY(!preview->isEnabled());
             complete = true;
         });
         action->trigger();
@@ -983,6 +1070,75 @@ class FeederIntegrationTests final : public QObject {
         QTRY_VERIFY(!results->isEnabled());
         QCOMPARE(countLabels(QStringLiteral("Overload")), 0);
         QCOMPARE(countLabels(blank), 7);
+    }
+    void previousService() {
+        const auto julia = qEnvironmentVariable("AIMORA_NATIVE_JULIA_EXECUTABLE");
+        const auto serviceProject = qEnvironmentVariable("AIMORA_PREVIOUS_SERVICE_PROJECT");
+        QVERIFY(!serviceProject.isEmpty());
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("feeder.aimora.yaml"));
+        const auto example =
+            QDir(serviceProject)
+                .absoluteFilePath(QStringLiteral("../../AIMORAResources/AIMORACases/examples/core/"
+                                                 "balanced_feeder/feeder.aimora.yaml"));
+        QVERIFY2(QFile::copy(example, path), qPrintable(example));
+        auto configuration = localDrawingServiceConfiguration(julia, serviceProject);
+        QVERIFY(configuration.has_value());
+        configuration->programArguments.prepend(QStringLiteral("-O0"));
+        configuration->allowedRoots = {root.path()};
+        configuration->maximumAutomaticRestarts = 0;
+        ServiceProcess service{*configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 120000);
+        auto& client = *service.client();
+        QVERIFY(!client.capabilities().contains(QStringLiteral("calculator.load_draft")));
+        QVERIFY(client.capabilities().contains(QStringLiteral("calculator.cable_draft")));
+        QSettings settings{root.filePath(QStringLiteral("study.ini")), QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController theme{*qApp, themeSettings};
+        StudioMainWindow window{theme, settings};
+        window.bindProjectService(&client);
+        window.configureDraftCalculators(*configuration, settings);
+        window.resize(1280, 800);
+        window.show();
+        QVERIFY(window.openDrawingProject(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 300000);
+        const auto original = window.semanticRevision();
+        auto* load = window.commandAction(QStringView{u"calculator.load-draft"});
+        QVERIFY(load && load->isEnabled());
+        bool explained = false;
+        QTimer::singleShot(0, &window, [&]() {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto close = qScopeGuard([dialog]() { dialog->reject(); });
+            auto* status = dialog->findChild<QLabel*>(QStringLiteral("draft.status"));
+            auto* preview = dialog->findChild<QPushButton*>(QStringLiteral("draft.preview"));
+            QVERIFY(preview && !preview->isEnabled());
+            QVERIFY(status && status->text().contains(QStringLiteral("calculator.load_draft")));
+            explained = true;
+        });
+        load->trigger();
+        QVERIFY(explained);
+        QCOMPARE(original, window.semanticRevision());
+        QVERIFY(client.isReady());
+        QVERIFY(!window.isWindowModified());
+        QSignalSpy replies{&client, &ServiceClient::responseReceived};
+        const auto id = client.sendRequest(generated::Method::CalculatorCableDraft, {});
+        QVERIFY(!id.isEmpty());
+        const auto available = [&]() {
+            for (const auto& reply : replies)
+                if (reply.at(0).toString() == id)
+                    return reply.at(1).toBool() && reply.at(2)
+                                                           .toJsonObject()
+                                                           .value(QStringLiteral("fields"))
+                                                           .toArray()
+                                                           .size() == 13;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(available(), 90000);
+        service.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 30000);
     }
     void operatingPoints() {
         const auto julia = qEnvironmentVariable("AIMORA_NATIVE_JULIA_EXECUTABLE");

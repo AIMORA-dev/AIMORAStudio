@@ -42,6 +42,11 @@ namespace generated = aimora::studio::protocol::generated;
 [[nodiscard]] QJsonArray capabilityArray() {
     QJsonArray values;
     for (const std::string_view capability : generated::capabilities) {
+        if ((capability == "calculator.load_draft" &&
+             QCoreApplication::arguments().contains(QStringLiteral("--mock-no-load-draft"))) ||
+            (capability == "semantic.transaction" &&
+             QCoreApplication::arguments().contains(QStringLiteral("--mock-no-transactions"))))
+            continue;
         values.append(
             QString::fromLatin1(capability.data(), static_cast<qsizetype>(capability.size())));
     }
@@ -389,6 +394,8 @@ int main(int argc, char* argv[]) {
     parser.addOption({QStringLiteral("max-control-frame-bytes"), {}, QStringLiteral("n")});
     parser.addOption({QStringLiteral("max-binary-frame-bytes"), {}, QStringLiteral("n")});
     parser.addOption({QStringLiteral("max-pending-requests"), {}, QStringLiteral("n")});
+    parser.addOption(QCommandLineOption{QStringLiteral("mock-no-load-draft")});
+    parser.addOption(QCommandLineOption{QStringLiteral("mock-no-transactions")});
     parser.addOption(QCommandLineOption{QStringLiteral("mock-reject-auth")});
     parser.addOption(QCommandLineOption{QStringLiteral("mock-ignore-auth")});
     parser.addOption({QStringLiteral("mock-crash-once-file"), {}, QStringLiteral("path")});

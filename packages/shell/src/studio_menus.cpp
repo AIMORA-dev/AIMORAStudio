@@ -908,6 +908,11 @@ void StudioMainWindow::createMenus() {
                                  QStringLiteral("Studies"));
     draft->setEnabled(false);
     menu(QStringView{u"studies"})->addAction(draft);
+    auto* demand = registerAction(QStringLiteral("calculator.load-draft"),
+                                  tr("Standalone Load Calculator…"),
+                                  QStringLiteral("Studies"));
+    demand->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(demand);
     QAction* calculator = registerAction(
         QStringLiteral("calculator.cable"), tr("Series Calculator…"), QStringLiteral("Studies"));
     calculator->setEnabled(false);

@@ -293,9 +293,10 @@ void StudioMainWindow::showSeriesCalculator() {
 
 namespace aimora::studio::shell {
 namespace {
-void cableDraft(QWidget& parent,
-                protocol::ServiceClient* connected,
-                protocol::ServiceLaunchConfiguration launch) {
+void equipmentDraft(QWidget& parent,
+                    protocol::generated::Method operation,
+                    protocol::ServiceClient* connected,
+                    protocol::ServiceLaunchConfiguration launch) {
     using protocol::ServiceClient;
     using protocol::ServiceProcess;
     using protocol::generated::Method;
@@ -303,33 +304,41 @@ void cableDraft(QWidget& parent,
     std::unique_ptr<ServiceProcess> local;
     QPointer<ServiceClient> service;
     QDialog dialog{&parent};
-    dialog.setWindowTitle(QObject::tr("Standalone Cable Calculator"));
-    dialog.setObjectName(QStringLiteral("cable.draft"));
+    const bool load = operation == Method::CalculatorLoadDraft;
+    dialog.setWindowTitle(load ? QObject::tr("Standalone Load Calculator")
+                               : QObject::tr("Standalone Cable Calculator"));
+    dialog.setObjectName(load ? QStringLiteral("load.draft") : QStringLiteral("cable.draft"));
     QVBoxLayout layout{&dialog};
     QLabel explanation{
-        QObject::tr("Positive-sequence series model · supplied resistance · no temperature "
-                    "correction or shunt.\nUse “unknown” for a fixed R1 with unspecified "
-                    "temperature. This preview does not edit a project.")};
+        load ? QObject::tr("Balanced three-phase demand at nominal voltage. Positive kvar is "
+                           "inductive, negative is capacitive. "
+                           "This preview does not run a study or edit a project.")
+             : QObject::tr("Positive-sequence series model · supplied resistance · no temperature "
+                           "correction or shunt.\nUse “unknown” for a fixed R1 with unspecified "
+                           "temperature. This preview does not edit a project.")};
     explanation.setWordWrap(true);
     layout.addWidget(&explanation);
     QTableWidget inputs{0, 3};
     inputs.setObjectName(QStringLiteral("draft.inputs"));
-    inputs.setAccessibleName(QObject::tr("Cable and system inputs"));
+    inputs.setAccessibleName(load ? QObject::tr("Load inputs")
+                                  : QObject::tr("Cable and system inputs"));
     inputs.setHorizontalHeaderLabels(
         {QObject::tr("Input"), QObject::tr("Value"), QObject::tr("Unit")});
     inputs.setEditTriggers(QAbstractItemView::NoEditTriggers);
     inputs.horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    layout.addWidget(&inputs, 3);
+    layout.addWidget(&inputs, load ? 1 : 3);
     QTableWidget outputs{0, 6};
     outputs.setObjectName(QStringLiteral("draft.outputs"));
-    outputs.setAccessibleName(QObject::tr("Series equivalent"));
+    outputs.setAccessibleName(load ? QObject::tr("Nominal load quantities")
+                                   : QObject::tr("Series equivalent"));
     outputs.setEditTriggers(QAbstractItemView::NoEditTriggers);
     outputs.setHorizontalHeaderLabels({QObject::tr("Quantity"),
-                                       QObject::tr("Real"),
+                                       load ? QObject::tr("Value") : QObject::tr("Real"),
                                        QObject::tr("Imaginary"),
                                        QObject::tr("Unit"),
                                        QObject::tr("Formula"),
                                        QObject::tr("Depends on")});
+    outputs.setColumnHidden(2, load);
     layout.addWidget(&outputs, 1);
     QLabel status{QObject::tr("Connecting to the local Service…")};
     status.setObjectName(QStringLiteral("draft.status"));
@@ -348,15 +357,16 @@ void cableDraft(QWidget& parent,
     const auto invalidate = [&] {
         changed = true;
         outputs.setRowCount(0);
+        status.setToolTip({});
         status.setText(QObject::tr("Preview to calculate the current inputs."));
     };
     const auto request = [&](const QJsonObject& args) {
         if (!service || !service->isReady() || !pending.isEmpty())
             return;
         changed = false;
-        pending = service->sendRequest(Method::CalculatorCableDraft, args);
+        pending = service->sendRequest(operation, args);
         preview->setEnabled(pending.isEmpty() && inputs.rowCount() > 0);
-        status.setText(pending.isEmpty() ? QObject::tr("Unable to request a cable preview.")
+        status.setText(pending.isEmpty() ? QObject::tr("Unable to request a preview.")
                                          : QObject::tr("Calculating…"));
     };
     QObject::connect(preview, &QPushButton::clicked, &dialog, [&] {
@@ -433,20 +443,48 @@ void cableDraft(QWidget& parent,
             inputs.resizeColumnToContents(2);
             inputs.resizeRowsToContents();
             preview->setEnabled(true);
-            status.setText(QObject::tr("Enter each input and choose the cable state."));
+            status.setText(load ? QObject::tr("Enter all four load inputs.")
+                                : QObject::tr("Enter each input and choose the cable state."));
             return;
         }
         const auto values = result.value(QStringLiteral("outputs")).toArray();
         const auto signature = result.value(QStringLiteral("signature")).toString();
         const auto method = result.value(QStringLiteral("method")).toString();
         const auto source = result.value(QStringLiteral("source")).toString();
-        if (values.size() != 3 || signature.size() != 64 || method.isEmpty() || source.isEmpty())
+        const auto direction = result.value(QStringLiteral("reactive_direction")).toString();
+        if (load &&
+            (source != QStringLiteral("manual.load") ||
+             (direction != QStringLiteral("inductive") &&
+              direction != QStringLiteral("capacitive") && direction != QStringLiteral("none"))))
+            return;
+        const auto defined = result.value(QStringLiteral("power_factor_defined"));
+        if (load && !defined.isBool())
+            return;
+        const bool undefinedFactor = load && !defined.toBool();
+        if (values.size() != (undefinedFactor ? 2 : 3) ||
+            (undefinedFactor && direction != QStringLiteral("none")) || signature.size() != 64 ||
+            method.isEmpty() || source.isEmpty())
             return;
         QList<QStringList> rows;
         for (const auto& item : values) {
             auto row = item.toObject();
             QStringList cells;
+            if (load) {
+                const QStringList expected{QStringLiteral("Apparent power"),
+                                           QStringLiteral("Line current"),
+                                           QStringLiteral("Power factor")};
+                const QStringList units{
+                    QStringLiteral("kVA"), QStringLiteral("A"), QStringLiteral("ratio")};
+                if (row.value(QStringLiteral("name")).toString() != expected.at(rows.size()) ||
+                    row.value(QStringLiteral("unit")).toString() != units.at(rows.size()) ||
+                    (undefinedFactor && row.value(QStringLiteral("real")).toDouble(-1) != 0.0))
+                    return;
+            }
             for (auto key : {"name", "real", "imag", "unit", "formula"}) {
+                if (load && QLatin1StringView{key} == QLatin1StringView{"imag"}) {
+                    cells << QString{};
+                    continue;
+                }
                 const auto value = row.value(QLatin1StringView{key});
                 if (cells.size() == 1 || cells.size() == 2) {
                     if (!value.isDouble() || !std::isfinite(value.toDouble()))
@@ -479,15 +517,32 @@ void cableDraft(QWidget& parent,
             }
         }
         outputs.resizeColumnsToContents();
-        outputs.setColumnWidth(5, 270);
+        if (load)
+            outputs.horizontalHeader()->setStretchLastSection(true);
+        else
+            outputs.setColumnWidth(5, 270);
         outputs.resizeRowsToContents();
-        status.setText(source + QStringLiteral(" · ") + method + QStringLiteral(" · ") + signature);
+        QString summary;
+        if (load) {
+            summary = undefinedFactor ? QObject::tr("Power factor undefined at zero demand")
+                      : direction == QStringLiteral("none")      ? QObject::tr("No reactive demand")
+                      : direction == QStringLiteral("inductive") ? QObject::tr("Inductive")
+                                                                 : QObject::tr("Capacitive");
+            summary += QStringLiteral("\n");
+        }
+        status.setToolTip(signature);
+        status.setText(summary + source + QStringLiteral(" · ") + method + QStringLiteral(" · ") +
+                       (load ? QObject::tr("Calculation %1").arg(signature.left(12)) : signature));
     };
     const auto start = [&](ServiceClient* client) {
         service = client;
         if (!service ||
-            !service->capabilities().contains(QStringLiteral("calculator.cable_draft"))) {
-            status.setText(QObject::tr("The connected Service does not offer cable drafts."));
+            !service->capabilities().contains(protocol::generated::methodName(operation))) {
+            status.setText(
+                load
+                    ? QObject::tr("This Service lacks the load calculator. Connect to a Service "
+                                  "offering calculator.load_draft. Your drawing remains available.")
+                    : QObject::tr("The connected Service does not offer this calculator."));
             return;
         }
         QObject::connect(client, &ServiceClient::responseReceived, &dialog, receive);
@@ -515,7 +570,7 @@ void cableDraft(QWidget& parent,
         local->start();
     } else
         status.setText(QObject::tr("Unable to create a temporary Service directory."));
-    dialog.resize(870, 760);
+    dialog.resize(load ? 700 : 870, load ? 416 : 760);
     dialog.exec();
     if (service)
         QObject::disconnect(service, nullptr, &dialog, nullptr);
@@ -531,19 +586,24 @@ void cableDraft(QWidget& parent,
     }
 }
 } // namespace
-void StudioMainWindow::configureCableDraft(
+void StudioMainWindow::configureDraftCalculators(
     const protocol::ServiceLaunchConfiguration& configuration, QSettings& settings) {
-    auto* action = commandAction(QStringView{u"calculator.draft"});
-    action->setEnabled(true);
-    connect(action, &QAction::triggered, this, [this, configuration, &settings] {
-        auto launch = configuration;
-        if (!projectClient_ && launch.program.isEmpty()) {
-            const auto configured = configureLocalDrawingService(*this, settings);
-            if (!configured)
-                return;
-            launch = *configured;
-        }
-        cableDraft(*this, projectClient_, launch);
-    });
+    using protocol::generated::Method;
+    const auto setup = [&](QStringView key, Method method) {
+        auto* action = commandAction(key);
+        action->setEnabled(true);
+        connect(action, &QAction::triggered, this, [this, configuration, &settings, method] {
+            auto launch = configuration;
+            if (!projectClient_ && launch.program.isEmpty()) {
+                const auto configured = configureLocalDrawingService(*this, settings);
+                if (!configured)
+                    return;
+                launch = *configured;
+            }
+            equipmentDraft(*this, method, projectClient_, launch);
+        });
+    };
+    setup(QStringView{u"calculator.draft"}, Method::CalculatorCableDraft);
+    setup(QStringView{u"calculator.load-draft"}, Method::CalculatorLoadDraft);
 }
 } // namespace aimora::studio::shell

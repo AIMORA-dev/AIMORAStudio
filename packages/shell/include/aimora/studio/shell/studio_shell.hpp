@@ -298,8 +298,8 @@ class StudioMainWindow final : public QMainWindow {
     void bindInspectionService(protocol::ServiceClient* client);
     void setProjectFileActionHandler(std::function<void(bool create)> handler);
     void bindProjectService(protocol::ServiceClient* client);
-    void configureCableDraft(const protocol::ServiceLaunchConfiguration& configuration,
-                             QSettings& settings);
+    void configureDraftCalculators(const protocol::ServiceLaunchConfiguration& configuration,
+                                   QSettings& settings);
     [[nodiscard]] bool openDrawingProject(const QString& path);
     [[nodiscard]] bool createDrawingProject(const QString& path, const QString& name);
     [[nodiscard]] bool saveDrawingProject();

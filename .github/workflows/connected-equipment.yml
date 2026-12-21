@@ -33,7 +33,7 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "d8ba16c34589f32409dd74e79b7e2b83fc347846"
+      PLATFORM_SHA: "802cf2b3efa7d359c39c36cb5cb8ec747a63fec0"
       RESOURCES_SHA: "9452b5491d4853f9bf60ccae247db918170a2f06"
       ENGINE_SHA: "b6a546343913c2d543cf4abcc3c0b5e400076f4c"
     steps:
@@ -145,6 +145,8 @@ jobs:
         run: python AIMORAStudio/tests/connected_equipment.py service
       - name: Verify the project-free cable calculator without a solver
         run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]cable-draft$"
+      - name: Verify the project-free load calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]load-draft$"
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
       - name: Summarize blank outcomes
