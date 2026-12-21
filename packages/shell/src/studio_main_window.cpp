@@ -189,22 +189,34 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
                 commandLine_->setText(text);
                 QMetaObject::invokeMethod(commandLine_, "returnPressed");
             });
-    connect(
-        schemaInspector_, &inspector::SchemaInspectorWidget::calculationRequested, this, [this] {
-            const auto* doc = schemaInspector_->document();
-            const auto identity =
-                drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
-            auto* calculator = commandAction(QStringView{u"calculator.cable"});
-            if (!calculator || !calculator->isEnabled() || !doc || !identity ||
-                identity->assetId != doc->identity.assetId ||
-                identity->projectId != doc->identity.projectId ||
-                identity->projectionId != doc->identity.projectionId ||
-                identity->viewId != doc->identity.viewId) {
-                showDrawingRejection(tr("Select the equipment again in a connected feeder."));
-                return;
-            }
-            calculator->trigger();
-        });
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::calculationRequested,
+            this,
+            [this](const QString& path) {
+                const auto* doc = schemaInspector_->document();
+                const auto identity =
+                    drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
+                auto* calculator = commandAction(QStringView{u"calculator.cable"});
+                if (!calculator || !calculator->isEnabled() || !doc || !identity ||
+                    identity->assetId != doc->identity.assetId ||
+                    identity->projectId != doc->identity.projectId ||
+                    identity->projectionId != doc->identity.projectionId ||
+                    identity->viewId != doc->identity.viewId) {
+                    showDrawingRejection(tr("Select the equipment again in a connected feeder."));
+                    return;
+                }
+                if (path == QStringLiteral("calculator.load")) {
+                    if (schemaInspector_->hasLocalEdits() || !pendingSemanticRequests_.isEmpty() ||
+                        !transientSetup_.value(QStringLiteral("can_edit_demand")).toBool()) {
+                        showDrawingRejection(
+                            tr("Finish pending equipment edits before calculating."));
+                        return;
+                    }
+                    chooseFeederCase(true, identity->assetId);
+                } else {
+                    calculator->trigger();
+                }
+            });
     connect(schemaInspector_,
             &inspector::SchemaInspectorWidget::equipmentTransformRequested,
             this,

@@ -1026,7 +1026,7 @@ class FeederIntegrationTests final : public QObject {
             QTimer::singleShot(0, &window, [&]() {
                 auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
                 QVERIFY(dialog);
-                QTimer::singleShot(0, dialog, &QDialog::reject);
+                auto close = qScopeGuard([dialog]() { dialog->reject(); });
                 auto* cases = dialog->findChild<QComboBox*>(QStringLiteral("feeder.case"));
                 auto* buttons = dialog->findChild<QDialogButtonBox*>();
                 QVERIFY(cases && buttons);
@@ -1060,11 +1060,28 @@ class FeederIntegrationTests final : public QObject {
                     QCOMPARE(q->text(), QStringLiteral("15"));
                     p->selectAll();
                     QTest::keyClicks(p, QStringLiteral("45"));
+                    auto* calculate =
+                        dialog->findChild<QPushButton*>(QStringLiteral("feeder.calculate"));
+                    auto* nominal = dialog->findChild<QLabel*>(QStringLiteral("feeder.nominal"));
+                    QVERIFY(calculate && calculate->isVisible() && nominal);
+                    QTest::mouseClick(calculate, Qt::LeftButton);
+                    QTRY_VERIFY_WITH_TIMEOUT(ok->isEnabled(), 300000);
+                    QVERIFY(nominal->text().contains(QStringLiteral("bus.load35")));
+                    QVERIFY(nominal->text().contains(QStringLiteral("0.4 kV")));
                     q->selectAll();
                     QTest::keyClicks(q, QStringLiteral("18"));
+                    QVERIFY(!ok->isEnabled());
+                    QVERIFY(nominal->text().isEmpty());
+                    QTest::mouseClick(calculate, Qt::LeftButton);
+                    QTRY_VERIFY_WITH_TIMEOUT(ok->isEnabled(), 300000);
+                    QVERIFY(nominal->text().contains(QStringLiteral("48.4665 kVA")));
+                    QVERIFY(nominal->text().contains(QStringLiteral("inductive")));
+                    QVERIFY(nominal->toolTip().contains(QStringLiteral("pf=P/S")));
                 }
                 submitted = true;
                 QTest::mouseClick(ok, Qt::LeftButton);
+                QCOMPARE(dialog->result(), int(QDialog::Accepted));
+                close.dismiss();
             });
             (edit ? setup : run)->trigger();
             QVERIFY(submitted);
@@ -1271,6 +1288,91 @@ class FeederIntegrationTests final : public QObject {
         results->trigger();
         QVERIFY(viewed);
         QCOMPARE(window.semanticRevision(), revision);
+        // A preview on the selected panel load must leave the solved point intact on Cancel.
+        QVERIFY(window.drawingWorkspace()->replaceSelectionForSemanticIds({QStringLiteral("L35")}));
+        auto* inspector = window.schemaInspector();
+        QPushButton* embedded = nullptr;
+        const auto ready = [&]() {
+            const auto* doc = inspector->document();
+            embedded =
+                inspector->findChild<QPushButton*>(QStringLiteral("aimora.inspector.calculate"));
+            return doc && doc->identity.assetId == QStringLiteral("L35") && embedded &&
+                   embedded->isEnabled() && embedded->isVisible() &&
+                   embedded->visibleRegion().contains(embedded->rect().center()) &&
+                   inspector->childAt(embedded->mapTo(inspector, embedded->rect().center())) ==
+                       embedded;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(ready(), 90000);
+        bool previewed = false;
+        {
+            QObject interaction;
+            QTimer::singleShot(0, &interaction, [&]() {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                auto close = qScopeGuard([dialog]() { dialog->reject(); });
+                QCOMPARE(dialog->objectName(), QStringLiteral("feeder.scenario"));
+                auto* cases = dialog->findChild<QComboBox*>(QStringLiteral("feeder.case"));
+                auto* loads = dialog->findChild<QComboBox*>(QStringLiteral("feeder.load"));
+                auto* active = dialog->findChild<QLineEdit*>(QStringLiteral("feeder.active"));
+                auto* calculate =
+                    dialog->findChild<QPushButton*>(QStringLiteral("feeder.calculate"));
+                auto* nominal = dialog->findChild<QLabel*>(QStringLiteral("feeder.nominal"));
+                QVERIFY(cases && loads && active && calculate && nominal);
+                cases->setCurrentText(peak);
+                QCOMPARE(loads->count(), 1);
+                QCOMPARE(loads->currentText(), QStringLiteral("L35"));
+                QCOMPARE(active->text(), QStringLiteral("60"));
+                QTest::mouseClick(calculate, Qt::LeftButton);
+                QTRY_VERIFY_WITH_TIMEOUT(nominal->text().contains(QStringLiteral("65 kVA")), 90000);
+                QVERIFY(nominal->text().contains(QStringLiteral("bus.load35")));
+                if (!output.isEmpty())
+                    QVERIFY(dialog->grab().save(
+                        QDir(output).filePath(QStringLiteral("load-preview.png"))));
+                auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                QVERIFY(buttons);
+                auto* apply = buttons->button(QDialogButtonBox::Ok);
+                QVERIFY(apply && apply->isEnabled());
+                // Dispatch synchronously, then invalidate before processing socket events.
+                QTRY_COMPARE_WITH_TIMEOUT(client.pendingRequestCount(), qsizetype{0}, 90000);
+                QSignalSpy late{&client, &ServiceClient::responseReceived};
+                calculate->click();
+                QCOMPARE(client.pendingRequestCount(), qsizetype{1});
+                cases->setCurrentText(base);
+                QCOMPARE(active->text(), QStringLiteral("45"));
+                QVERIFY(late.isEmpty());
+                QTRY_COMPARE_WITH_TIMEOUT(late.size(), qsizetype{1}, 90000);
+                QVERIFY(late.first().at(1).toBool());
+                const auto old = late.first().at(2).toJsonObject();
+                QCOMPARE(old.value(QStringLiteral("asset")).toString(), QStringLiteral("L35"));
+                QCOMPARE(old.value(QStringLiteral("scenario")).toString(), peak);
+                QCOMPARE(old.value(QStringLiteral("apparent_kva")).toDouble(), 65.0);
+                QVERIFY(nominal->text().isEmpty() && nominal->toolTip().isEmpty());
+                QVERIFY(!apply->isEnabled());
+                late.clear();
+                calculate->click();
+                QCOMPARE(client.pendingRequestCount(), qsizetype{1});
+                active->setText(QStringLiteral("46"));
+                QVERIFY(late.isEmpty());
+                QTRY_COMPARE_WITH_TIMEOUT(late.size(), qsizetype{1}, 90000);
+                QVERIFY(late.first().at(1).toBool());
+                const auto prior = late.first().at(2).toJsonObject();
+                QCOMPARE(prior.value(QStringLiteral("scenario")).toString(), base);
+                QVERIFY(std::abs(prior.value(QStringLiteral("apparent_kva")).toDouble() -
+                                 48.46648) < 0.00001);
+                QCOMPARE(active->text(), QStringLiteral("46"));
+                QVERIFY(nominal->text().isEmpty() && nominal->toolTip().isEmpty());
+                QVERIFY(!apply->isEnabled());
+                calculate->click();
+                QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 90000);
+                QVERIFY(nominal->text().contains(QStringLiteral("49.3964 kVA")));
+                previewed = true;
+            });
+            QTest::mouseClick(embedded, Qt::LeftButton);
+        }
+        QVERIFY(previewed);
+        QCOMPARE(window.semanticRevision(), revision);
+        QVERIFY(results->isEnabled());
+        QVERIFY(!window.isWindowModified());
         const auto changeBreaker = [&](const QString& from, const QString& to) {
             auto* dock = window.findChild<QDockWidget*>(QStringLiteral("panel.project-browser"));
             QVERIFY(dock);

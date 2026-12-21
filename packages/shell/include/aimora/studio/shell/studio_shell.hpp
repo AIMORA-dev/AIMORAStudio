@@ -327,7 +327,7 @@ class StudioMainWindow final : public QMainWindow {
     void runTransientStudy();
     void switchFeederLink();
     void showSeriesCalculator();
-    void chooseFeederCase(bool edit);
+    void chooseFeederCase(bool edit, QString loadId = {});
     void clearConductorResults();
     bool hasConductorStudy() const;
     QJsonObject feederScenarios() const;

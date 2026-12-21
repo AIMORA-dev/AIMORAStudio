@@ -830,11 +830,15 @@ void SchemaInspectorWidget::renderDocument() {
                 binding.editor->setAccessibleDescription(details);
             }
             state_->editors.insert(field.path, binding);
-            if (field.readOnly && field.path == QStringLiteral("calculator.branch") &&
+            if (field.readOnly &&
+                (field.path == QStringLiteral("calculator.branch") ||
+                 field.path == QStringLiteral("calculator.load")) &&
                 document.selectionCount == 1) {
                 auto* calculate = new QPushButton(tr("Calculate…"), group);
                 calculate->setObjectName(QStringLiteral("aimora.inspector.calculate"));
-                connect(calculate, &QPushButton::clicked, this, &SchemaInspectorWidget::calculationRequested);
+                connect(calculate, &QPushButton::clicked, this, [this, path = field.path]() {
+                    emit calculationRequested(path);
+                });
                 form->addRow(calculate, editorContainer);
             } else if (appliedVersion) {
                 form->addRow(tr("Applied version"), editorContainer);

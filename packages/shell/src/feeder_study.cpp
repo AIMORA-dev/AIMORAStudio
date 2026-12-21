@@ -162,7 +162,7 @@ void StudioMainWindow::switchFeederLink() {
         statusBar()->showMessage(tr("Check cable access and project connection."));
 }
 
-void StudioMainWindow::chooseFeederCase(bool edit) {
+void StudioMainWindow::chooseFeederCase(bool edit, QString loadId) {
     const auto cases = feederScenarios();
     const bool phase = hasConductorStudy();
     const QString revision = semanticRevision_;
@@ -212,6 +212,141 @@ void StudioMainWindow::chooseFeederCase(bool edit) {
     }
     accept->setText(edit ? tr("Apply") : tr("Run"));
     accept->setEnabled(false);
+    const auto project = semanticProjectId_;
+    QPushButton calculate{tr("Calculate at nominal voltage")};
+    QLabel nominal;
+    QString pending;
+    QJsonObject review;
+    bool reviewing = false;
+    QObject previewContext;
+    const bool loadPreview = edit && !phase && projectClient_ &&
+                             cases.value(QStringLiteral("Base"))
+                                 .toObject()
+                                 .value(QStringLiteral("nominal_load_preview"))
+                                 .toBool() &&
+                             cases.value(QStringLiteral("Peak"))
+                                 .toObject()
+                                 .value(QStringLiteral("nominal_load_preview"))
+                                 .toBool();
+    if (loadPreview &&
+        projectClient_->capabilities().contains(QStringLiteral("calculator.branch"))) {
+        calculate.setObjectName(QStringLiteral("feeder.calculate"));
+        calculate.setAutoDefault(false);
+        nominal.setObjectName(QStringLiteral("feeder.nominal"));
+        nominal.setTextFormat(Qt::PlainText);
+        nominal.setWordWrap(true);
+        form.addRow(&calculate);
+        form.addRow(&nominal);
+        const auto invalidate = [&]() {
+            pending.clear();
+            review = {};
+            nominal.clear();
+            nominal.setToolTip({});
+            if (reviewing)
+                accept->setEnabled(false);
+        };
+        connect(&active, &QLineEdit::textChanged, &previewContext, invalidate);
+        connect(&reactive, &QLineEdit::textChanged, &previewContext, invalidate);
+        connect(&loads, &QComboBox::currentIndexChanged, &previewContext, invalidate);
+        connect(&scenario, &QComboBox::currentIndexChanged, &previewContext, invalidate);
+        const auto current = [&, client = projectClient_]() {
+            return projectClient_ == client && client->isReady() && project == semanticProjectId_ &&
+                   revision == semanticRevision_ && pendingSemanticRequests_.isEmpty();
+        };
+        connect(&calculate, &QPushButton::clicked, &previewContext, [&, current, invalidate]() {
+            if (!pending.isEmpty())
+                return;
+            reviewing = true;
+            invalidate();
+            if (!current() || loads.currentIndex() < 0 || scenario.currentIndex() < 0) {
+                nominal.setText(tr("Select a load and scenario in the current drawing."));
+                return;
+            }
+            const auto update = [](const QString& field, const QString& unit, const QString& text) {
+                return QJsonObject{{QStringLiteral("field"), field},
+                                   {QStringLiteral("unit"), unit},
+                                   {QStringLiteral("value"), text.trimmed()}};
+            };
+            const QJsonArray fields{
+                update(QStringLiteral("demand.active"), QStringLiteral("kW"), active.text()),
+                update(QStringLiteral("demand.reactive"), QStringLiteral("kvar"), reactive.text())};
+            pending = projectClient_->sendRequest(
+                protocol::generated::Method::CalculatorPreview,
+                QJsonObject{{QStringLiteral("project_id"), project},
+                            {QStringLiteral("base_revision"), revision},
+                            {QStringLiteral("asset"), loads.currentText()},
+                            {QStringLiteral("scenario"), scenario.currentText()},
+                            {QStringLiteral("updates"), fields}});
+            nominal.setText(pending.isEmpty() ? tr("Could not request calculation.")
+                                              : tr("Calculating…"));
+        });
+        connect(
+            projectClient_,
+            &protocol::ServiceClient::responseReceived,
+            &previewContext,
+            [&, current](const QString& id,
+                         bool ok,
+                         const QJsonObject& result,
+                         const QString&,
+                         const QString& error) {
+                if (pending.isEmpty() || id != pending)
+                    return;
+                pending.clear();
+                if (!ok) {
+                    nominal.setText(error);
+                    return;
+                }
+                nominal.setText(tr("Calculation incomplete or stale. Reopen this dialog."));
+                const auto pf = result.value(QStringLiteral("power_factor"));
+                const auto finite = [](QJsonValue v) {
+                    return v.isDouble() && std::isfinite(v.toDouble());
+                };
+                if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
+                    result.value(QStringLiteral("scenario")).toString() != scenario.currentText() ||
+                    result.value(QStringLiteral("asset")).toString() != loads.currentText() ||
+                    result.value(QStringLiteral("bus")).toString().isEmpty() ||
+                    (!pf.isNull() && !finite(pf)))
+                    return;
+                for (const auto& key : {QStringLiteral("apparent_kva"),
+                                        QStringLiteral("nominal_kv_ll"),
+                                        QStringLiteral("nominal_current_a")})
+                    if (!finite(result.value(key)))
+                        return;
+                const auto baseline = result.value(QStringLiteral("baseline")).toString();
+                const auto reviewed = result.value(QStringLiteral("reviewed")).toString();
+                if (baseline.size() != 64 || reviewed.size() != 64)
+                    return;
+                const auto direction =
+                    result.value(QStringLiteral("reactive_direction")).toString();
+                if (direction != QStringLiteral("inductive") &&
+                    direction != QStringLiteral("capacitive") &&
+                    direction != QStringLiteral("none"))
+                    return;
+                QStringList formulas;
+                for (const auto& item : result.value(QStringLiteral("formulas")).toArray()) {
+                    if (item.toString().isEmpty())
+                        return;
+                    formulas.append(item.toString());
+                }
+                if (formulas.size() != (pf.isNull() ? 2 : 3))
+                    return;
+                review = {{QStringLiteral("baseline"), baseline},
+                          {QStringLiteral("reviewed"), reviewed}};
+                nominal.setText(
+                    tr("%1 · %2 kV line-to-line (nominal)\n%3 kVA · %4 A · PF %5 · %6")
+                        .arg(result.value(QStringLiteral("bus")).toString())
+                        .arg(result.value(QStringLiteral("nominal_kv_ll")).toDouble(), 0, 'g', 6)
+                        .arg(result.value(QStringLiteral("apparent_kva")).toDouble(), 0, 'g', 6)
+                        .arg(
+                            result.value(QStringLiteral("nominal_current_a")).toDouble(), 0, 'g', 6)
+                        .arg(pf.isNull() ? tr("undefined") : QString::number(pf.toDouble(), 'g', 6))
+                        .arg(direction == QStringLiteral("none") ? tr("no reactive demand")
+                                                                 : direction));
+                nominal.setToolTip(formulas.join(QChar::LineFeed));
+                accept->setEnabled(true);
+                dialog.adjustSize();
+            });
+    }
     form.addRow(&buttons);
     connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -257,10 +392,13 @@ void StudioMainWindow::chooseFeederCase(bool edit) {
         loads.clear();
         for (const auto& entry : point.value(QStringLiteral("loads")).toArray()) {
             const auto row = entry.toObject();
-            loads.addItem(row.value(QStringLiteral("id")).toString(), row);
+            const auto id = row.value(QStringLiteral("id")).toString();
+            if (loadId.isEmpty() || loadId == id)
+                loads.addItem(id, row);
         }
         const bool valid = point.value(QStringLiteral("valid")).toBool();
-        accept->setEnabled(edit ? loads.count() > 0 && (!phase || !connection.text().isEmpty())
+        accept->setEnabled(edit ? !reviewing && loads.count() > 0 &&
+                                      (!phase || !connection.text().isEmpty())
                                 : valid);
         guidance.setText(
             valid && phase
@@ -276,9 +414,10 @@ void StudioMainWindow::chooseFeederCase(bool edit) {
     disconnect(&conductors, nullptr, &dialog, nullptr);
     disconnect(&loads, nullptr, &dialog, nullptr);
     disconnect(&scenario, nullptr, &dialog, nullptr);
-    if (choice != QDialog::Accepted)
+    if (choice != QDialog::Accepted || (reviewing && review.isEmpty()))
         return;
-    if (revision != semanticRevision_ || projectClient_ == nullptr || !projectClient_->isReady() ||
+    if (project != semanticProjectId_ || revision != semanticRevision_ ||
+        projectClient_ == nullptr || !projectClient_->isReady() ||
         !pendingTransientStudy_.isEmpty() || !pendingSemanticRequests_.isEmpty()) {
         statusBar()->showMessage(tr("Reopen the study after the drawing has refreshed."));
         return;
@@ -292,6 +431,8 @@ void StudioMainWindow::chooseFeederCase(bool edit) {
             {phase ? QStringLiteral("p_w") : QStringLiteral("p_kw"), active.text().trimmed()},
             {phase ? QStringLiteral("q_var") : QStringLiteral("q_kvar"),
              reactive.text().trimmed()}};
+        for (auto it = review.constBegin(); it != review.constEnd(); ++it)
+            request.attributes.insert(it.key(), it.value());
         if (phase && conductors.currentIndex() > 0) {
             const auto pairData = conductors.currentData().toJsonObject();
             for (const auto& key : {QStringLiteral("phase"), QStringLiteral("return_conductor")})
