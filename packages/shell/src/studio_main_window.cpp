@@ -1526,7 +1526,7 @@ void StudioMainWindow::editBoardSection() {
     const auto points = line.value(QStringLiteral("points")).toArray();
     if (points.size() != 2 || points.first().toArray().at(1) != points.last().toArray().at(1)) {
         statusBar()->showMessage(
-            tr("Select one horizontal board line, then choose Convert Board or Add Taps."));
+            tr("Select one horizontal board line, then choose Convert Board or Edit Taps."));
         return;
     }
     const auto revision = semanticRevision_;
@@ -1541,12 +1541,14 @@ void StudioMainWindow::editBoardSection() {
     const bool convert = node.isEmpty();
     QDialog dialog{this};
     dialog.setObjectName(QStringLiteral("aimora.board"));
-    dialog.setWindowTitle(convert ? tr("Convert Board Line") : tr("Add Board Taps"));
+    dialog.setWindowTitle(convert ? tr("Convert Board Line") : tr("Edit Board Taps"));
     QFormLayout form{&dialog};
     form.addRow(tr("Board"),
                 new QLabel{line.value(QStringLiteral("owner_id")).toString(), &dialog});
     form.addRow(tr("Drawing X range"), new QLabel{tr("%1 to %2").arg(left).arg(right), &dialog});
     QComboBox leads;
+    QComboBox tapAction;
+    QLineEdit destination;
     QLineEdit start;
     QSpinBox count;
     QLineEdit spacing;
@@ -1584,6 +1586,22 @@ void StudioMainWindow::editBoardSection() {
     } else {
         request.commandId = QStringLiteral("busbar.add_taps");
         form.addRow(tr("Node"), new QLabel{node, &dialog});
+        tapAction.setObjectName(QStringLiteral("aimora.board.action"));
+        tapAction.addItem(tr("Add taps"));
+        for (const auto& entry :
+             activeDrawingScenePayload_.value(QStringLiteral("symbol_instances")).toArray()) {
+            const auto instance = entry.toObject();
+            if (instance.value(QStringLiteral("bus_section")).toString() !=
+                request.semanticIds.first())
+                continue;
+            const auto id = instance.value(QStringLiteral("projection_id")).toString();
+            const auto x = instance.value(QStringLiteral("movable_tap_x")).toString();
+            if (!id.isEmpty() && !x.isEmpty())
+                tapAction.addItem(tr("Move unused tap at X = %1").arg(x), id);
+        }
+        if (tapAction.count() > 1)
+            form.addRow(tr("Action"), &tapAction);
+        const int firstAddRow = form.rowCount();
         start.setObjectName(QStringLiteral("aimora.board.x"));
         count.setObjectName(QStringLiteral("aimora.board.count"));
         spacing.setObjectName(QStringLiteral("aimora.board.spacing"));
@@ -1600,17 +1618,41 @@ void StudioMainWindow::editBoardSection() {
         }
         form.addRow(&replaceUnused);
         form.addRow(new QLabel{tr("Use Wire to connect equipment to the new taps."), &dialog});
+        if (tapAction.count() > 1) {
+            const int firstMoveRow = form.rowCount();
+            destination.setObjectName(QStringLiteral("aimora.board.destination"));
+            destination.setMaxLength(64);
+            form.addRow(tr("New X"), &destination);
+            form.addRow(new QLabel{tr("Choose a clear position within this board."), &dialog});
+            const int lastRow = form.rowCount();
+            const auto showFields = [&, firstAddRow, firstMoveRow, lastRow](int index) {
+                for (int row = firstAddRow; row < lastRow; ++row)
+                    form.setRowVisible(row, (row >= firstMoveRow) == (index > 0));
+                destination.clear();
+            };
+            connect(&tapAction, &QComboBox::currentIndexChanged, &dialog, showFields);
+            showFields(0);
+        }
     }
     QDialogButtonBox buttons{QDialogButtonBox::Ok | QDialogButtonBox::Cancel};
     auto* accept = buttons.button(QDialogButtonBox::Ok);
     accept->setText(convert ? tr("Convert") : tr("Add Taps"));
     const auto updateInput = [&]() {
+        if (tapAction.currentIndex() > 0) {
+            accept->setText(tr("Move Tap"));
+            accept->setEnabled(!destination.text().trimmed().isEmpty());
+            return;
+        }
+        if (!convert)
+            accept->setText(tr("Add Taps"));
         spacing.setEnabled(count.value() > 1);
         accept->setEnabled(convert
                                ? leads.currentIndex() >= 0
                                : !start.text().trimmed().isEmpty() &&
                                      (count.value() == 1 || !spacing.text().trimmed().isEmpty()));
     };
+    connect(&tapAction, &QComboBox::currentIndexChanged, &dialog, updateInput);
+    connect(&destination, &QLineEdit::textChanged, &dialog, updateInput);
     connect(&leads, &QComboBox::currentIndexChanged, &dialog, updateInput);
     connect(&count, &QSpinBox::valueChanged, &dialog, updateInput);
     connect(&start, &QLineEdit::textChanged, &dialog, updateInput);
@@ -1623,6 +1665,10 @@ void StudioMainWindow::editBoardSection() {
         return;
     if (convert) {
         request.semanticIds.append(leads.currentData().toString());
+    } else if (tapAction.currentIndex() > 0) {
+        request.commandId = QStringLiteral("busbar.move_tap");
+        request.semanticIds.append(tapAction.currentData().toString());
+        request.attributes.insert(QStringLiteral("x"), destination.text().trimmed());
     } else {
         if (extendBoard.isChecked())
             request.attributes.insert(QStringLiteral("extend_board"), true);
@@ -1959,6 +2005,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("conductor.connect"),
         QStringLiteral("busbar.convert"),
         QStringLiteral("busbar.add_taps"),
+        QStringLiteral("busbar.move_tap"),
         QStringLiteral("junction.update"),
         QStringLiteral("projection.edit"),
         QStringLiteral("route.edit"),
