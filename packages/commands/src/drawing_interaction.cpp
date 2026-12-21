@@ -700,6 +700,15 @@ SnapResult SnapResolver::resolve(const QPointF& rawScenePoint,
         }
     }
 
+    if (settings.gridEnabled &&
+        (settings.segmentKind == SnapKind::None || best.kind == SnapKind::None)) {
+        const QPointF gridPoint{
+            std::round(constrained.x() / settings.gridSpacing) * settings.gridSpacing,
+            std::round(constrained.y() / settings.gridSpacing) * settings.gridSpacing,
+        };
+        consider(gridPoint, SnapKind::Grid, 0);
+    }
+
     QVector<AlignmentGuide> guides;
     if (settings.alignmentEnabled && settings.segmentKind == SnapKind::None &&
         !candidates.isEmpty()) {
@@ -739,17 +748,16 @@ SnapResult SnapResolver::resolve(const QPointF& rawScenePoint,
             guides.append({Qt::Horizontal, horizontal->point.y()});
         }
         if (vertical.has_value() || horizontal.has_value()) {
-            consider(aligned, SnapKind::Alignment, 0);
+            // A one-axis guide through a captured grid point leaves the other
+            // coordinate at the raw pixel. Keep the exact grid intersection
+            // when it already satisfies every guide, including on drag start.
+            const bool gridAligned = best.kind == SnapKind::Grid &&
+                                     (!vertical || vertical->point.x() == best.point.x()) &&
+                                     (!horizontal || horizontal->point.y() == best.point.y());
+            if (!gridAligned) {
+                consider(aligned, SnapKind::Alignment, 0);
+            }
         }
-    }
-
-    if (settings.gridEnabled &&
-        (settings.segmentKind == SnapKind::None || best.kind == SnapKind::None)) {
-        const QPointF gridPoint{
-            std::round(constrained.x() / settings.gridSpacing) * settings.gridSpacing,
-            std::round(constrained.y() / settings.gridSpacing) * settings.gridSpacing,
-        };
-        consider(gridPoint, SnapKind::Grid, 0);
     }
 
     if (best.kind == SnapKind::None) {
