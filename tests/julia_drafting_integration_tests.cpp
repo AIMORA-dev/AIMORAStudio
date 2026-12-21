@@ -578,7 +578,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     auto* buttons = dialog->findChild<QDialogButtonBox*>();
                     auto* grow =
                         dialog->findChild<QCheckBox*>(QStringLiteral("aimora.board.extend"));
-                    if (actions && destination && buttons && grow && actions->count() == 3 &&
+                    if (actions && destination && buttons && grow && actions->count() == 5 &&
                         actions->currentIndex() == 0 && !destination->isVisible() &&
                         grow->isVisible()) {
                         const int index = actions->findData(leftTap);
@@ -622,6 +622,84 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QCOMPARE(freeTap(QStringLiteral("45")), leftTap);
             history(u"edit.redo", newEnds);
             QCOMPARE(freeTap(QStringLiteral("125.125")), leftTap);
+            history(u"edit.undo", newEnds);
+            QCOMPARE(freeTap(QStringLiteral("45")), leftTap);
+            const auto removeTap = [&](bool cancel) {
+                const auto initialRevision = window.semanticRevision();
+                bool ready = false;
+                QObject context;
+                QTimer::singleShot(0, &context, [&]() {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog)
+                        return;
+                    auto* choices =
+                        dialog->findChild<QComboBox*>(QStringLiteral("aimora.board.action"));
+                    auto* confirm = dialog->findChild<QCheckBox*>(
+                        QStringLiteral("aimora.board.confirmRemoval"));
+                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                    auto* destination =
+                        dialog->findChild<QLineEdit*>(QStringLiteral("aimora.board.destination"));
+                    auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+                    if (choices && confirm && ok && destination && !confirm->isVisible()) {
+                        for (int row = 1; row < choices->count(); ++row) {
+                            QTest::keyClick(choices, Qt::Key_Down);
+                            if (choices->currentData().toString() != leftTap ||
+                                !confirm->isVisible())
+                                continue;
+                            if (!ok->isEnabled() && !confirm->isChecked() &&
+                                !destination->isVisible()) {
+                                QTest::keyClick(confirm, Qt::Key_Space);
+                                QTest::keyClick(choices, Qt::Key_Up);
+                                QTest::keyClick(choices, Qt::Key_Down);
+                                if (!confirm->isChecked() && !ok->isEnabled()) {
+                                    QTest::keyClick(confirm, Qt::Key_Space);
+                                    ready = ok->isEnabled() && confirm->isChecked();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (!ready || cancel)
+                        dialog->reject();
+                    else
+                        QTest::mouseClick(ok, Qt::LeftButton);
+                });
+                board->trigger();
+                QVERIFY(ready);
+                if (cancel)
+                    QCOMPARE(window.semanticRevision(), initialRevision);
+                else
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != initialRevision, 180000);
+            };
+            const auto leftPresent = [&]() {
+                const auto scene = latest().value(QStringLiteral("drawing_scene")).toObject();
+                for (const auto& entry :
+                     scene.value(QStringLiteral("symbol_instances")).toArray()) {
+                    if (entry.toObject().value(QStringLiteral("projection_id")).toString() ==
+                        leftTap)
+                        return true;
+                }
+                return false;
+            };
+            selectBoard();
+            removeTap(true);
+            QCOMPARE(freeTap(QStringLiteral("45")), leftTap);
+            QVERIFY(leftPresent());
+            removeTap(false);
+            if (QTest::currentTestFailed())
+                return;
+            QVERIFY(!leftPresent());
+            QVERIFY(freeTap(QStringLiteral("45")).isEmpty());
+            QCOMPARE(freeTap(QStringLiteral("605")), rightTap);
+            QCOMPARE(boardPoints(), newEnds);
+            QCOMPARE(node(upstream), bus);
+            QCOMPARE(node(supply), feed);
+            capture(QStringLiteral("removed-tap"));
+            history(u"edit.undo", newEnds);
+            QCOMPARE(freeTap(QStringLiteral("45")), leftTap);
+            history(u"edit.redo", newEnds);
+            QVERIFY(!leftPresent());
+            QVERIFY(freeTap(QStringLiteral("45")).isEmpty());
             history(u"edit.undo", newEnds);
             QCOMPARE(freeTap(QStringLiteral("45")), leftTap);
             history(u"edit.undo", originalEnds);

@@ -1549,6 +1549,8 @@ void StudioMainWindow::editBoardSection() {
     QComboBox leads;
     QComboBox tapAction;
     QLineEdit destination;
+    QCheckBox confirmRemoval{tr("Remove this unused tap and keep the board bounds")};
+    const auto removing = [&]() { return tapAction.currentData(Qt::UserRole + 1).toBool(); };
     QLineEdit start;
     QSpinBox count;
     QLineEdit spacing;
@@ -1596,8 +1598,13 @@ void StudioMainWindow::editBoardSection() {
                 continue;
             const auto id = instance.value(QStringLiteral("projection_id")).toString();
             const auto x = instance.value(QStringLiteral("movable_tap_x")).toString();
-            if (!id.isEmpty() && !x.isEmpty())
-                tapAction.addItem(tr("Move unused tap at X = %1").arg(x), id);
+            if (id.isEmpty() || x.isEmpty())
+                continue;
+            tapAction.addItem(tr("Move unused tap at X = %1").arg(x), id);
+            if (instance.value(QStringLiteral("can_remove_tap")).toBool()) {
+                tapAction.addItem(tr("Remove unused tap at X = %1").arg(x), id);
+                tapAction.setItemData(tapAction.count() - 1, true, Qt::UserRole + 1);
+            }
         }
         if (tapAction.count() > 1)
             form.addRow(tr("Action"), &tapAction);
@@ -1624,10 +1631,15 @@ void StudioMainWindow::editBoardSection() {
             destination.setMaxLength(64);
             form.addRow(tr("New X"), &destination);
             form.addRow(new QLabel{tr("Choose a clear position within this board."), &dialog});
-            const int lastRow = form.rowCount();
-            const auto showFields = [&, firstAddRow, firstMoveRow, lastRow](int index) {
-                for (int row = firstAddRow; row < lastRow; ++row)
-                    form.setRowVisible(row, (row >= firstMoveRow) == (index > 0));
+            const int confirmRow = form.rowCount();
+            confirmRemoval.setObjectName(QStringLiteral("aimora.board.confirmRemoval"));
+            form.addRow(&confirmRemoval);
+            const auto showFields = [&, firstAddRow, firstMoveRow, confirmRow](int index) {
+                const bool remove = removing();
+                for (int row = firstAddRow; row < confirmRow; ++row)
+                    form.setRowVisible(row, row < firstMoveRow ? index == 0 : index > 0 && !remove);
+                form.setRowVisible(confirmRow, remove);
+                confirmRemoval.setChecked(false);
                 destination.clear();
             };
             connect(&tapAction, &QComboBox::currentIndexChanged, &dialog, showFields);
@@ -1638,6 +1650,11 @@ void StudioMainWindow::editBoardSection() {
     auto* accept = buttons.button(QDialogButtonBox::Ok);
     accept->setText(convert ? tr("Convert") : tr("Add Taps"));
     const auto updateInput = [&]() {
+        if (removing()) {
+            accept->setText(tr("Remove Tap"));
+            accept->setEnabled(confirmRemoval.isChecked());
+            return;
+        }
         if (tapAction.currentIndex() > 0) {
             accept->setText(tr("Move Tap"));
             accept->setEnabled(!destination.text().trimmed().isEmpty());
@@ -1652,6 +1669,7 @@ void StudioMainWindow::editBoardSection() {
                                      (count.value() == 1 || !spacing.text().trimmed().isEmpty()));
     };
     connect(&tapAction, &QComboBox::currentIndexChanged, &dialog, updateInput);
+    connect(&confirmRemoval, &QCheckBox::toggled, &dialog, updateInput);
     connect(&destination, &QLineEdit::textChanged, &dialog, updateInput);
     connect(&leads, &QComboBox::currentIndexChanged, &dialog, updateInput);
     connect(&count, &QSpinBox::valueChanged, &dialog, updateInput);
@@ -1665,6 +1683,12 @@ void StudioMainWindow::editBoardSection() {
         return;
     if (convert) {
         request.semanticIds.append(leads.currentData().toString());
+    } else if (removing()) {
+        if (!confirmRemoval.isChecked())
+            return;
+        request.commandId = QStringLiteral("busbar.remove_tap");
+        request.semanticIds.append(tapAction.currentData().toString());
+        request.attributes.insert(QStringLiteral("confirmed"), true);
     } else if (tapAction.currentIndex() > 0) {
         request.commandId = QStringLiteral("busbar.move_tap");
         request.semanticIds.append(tapAction.currentData().toString());
@@ -2006,6 +2030,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("busbar.convert"),
         QStringLiteral("busbar.add_taps"),
         QStringLiteral("busbar.move_tap"),
+        QStringLiteral("busbar.remove_tap"),
         QStringLiteral("junction.update"),
         QStringLiteral("projection.edit"),
         QStringLiteral("route.edit"),
