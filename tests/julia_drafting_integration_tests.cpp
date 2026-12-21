@@ -449,7 +449,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
             auto* board = window.commandAction(QStringView{u"electrical.board"});
             QVERIFY(board && board->isEnabled());
             selectBoard();
-            const auto editBoard = [&](bool convert, bool cancel) {
+            const auto editBoard = [&](bool convert, bool cancel, bool extend = false) {
                 const auto initialRevision = window.semanticRevision();
                 bool ready = false;
                 QObject timerContext;
@@ -473,11 +473,17 @@ class JuliaDraftingIntegrationTests final : public QObject {
                                 dialog->findChild<QSpinBox*>(QStringLiteral("aimora.board.count"));
                             auto* step = dialog->findChild<QLineEdit*>(
                                 QStringLiteral("aimora.board.spacing"));
-                            if (x && count && step) {
-                                QTest::keyClicks(x, "140");
+                            auto* grow = dialog->findChild<QCheckBox*>(
+                                QStringLiteral("aimora.board.extend"));
+                            if (x && count && step && grow && grow->isVisible() &&
+                                !grow->isChecked()) {
+                                if (extend)
+                                    QTest::keyClick(grow, Qt::Key_Space);
+                                QTest::keyClicks(x, extend ? "45" : "140");
                                 QTest::keyClick(count, Qt::Key_Up);
-                                QTest::keyClicks(step, "140");
-                                ready = count->value() == 2 && step->isEnabled();
+                                QTest::keyClicks(step, extend ? "560" : "140");
+                                ready = count->value() == 2 && step->isEnabled() &&
+                                        grow->isChecked() == extend;
                             }
                         }
                     }
@@ -503,6 +509,54 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QCOMPARE(
                 port(QStringLiteral("Connected board tap")).value(QStringLiteral("id")).toString(),
                 bus);
+            const auto boardPoints = [&]() {
+                const auto scene = latest().value(QStringLiteral("drawing_scene")).toObject();
+                for (const auto& entry : scene.value(QStringLiteral("items")).toArray()) {
+                    const auto item = entry.toObject();
+                    if (item.value(QStringLiteral("owner_id")).toString() ==
+                        QStringLiteral("line.panel.distribution"))
+                        return item.value(QStringLiteral("points")).toArray();
+                }
+                return QJsonArray{};
+            };
+            const QJsonArray originalEnds{QJsonArray{57, 223}, QJsonArray{593, 223}};
+            const QJsonArray newEnds{QJsonArray{45, 223}, QJsonArray{605, 223}};
+            QCOMPARE(boardPoints(), originalEnds);
+            selectBoard();
+            editBoard(false, true, true);
+            QCOMPARE(boardPoints(), originalEnds);
+            editBoard(false, false, true);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(boardPoints(), newEnds);
+            QCOMPARE(node(upstream), bus);
+            QCOMPARE(node(supply), feed);
+            QCOMPARE(
+                port(QStringLiteral("Available board tap")).value(QStringLiteral("id")).toString(),
+                bus);
+            QTest::mouseMove(surface, pixel({430, 175}));
+            capture(QStringLiteral("extended-board"));
+            const auto history = [&](QStringView command, const QJsonArray& ends) {
+                auto* action = window.commandAction(command);
+                QVERIFY(action && action->isEnabled());
+                const auto responses = replies.size();
+                action->trigger();
+                QTRY_VERIFY_WITH_TIMEOUT(replies.size() > responses, 180000);
+                QVERIFY2(replies.at(responses).at(1).toBool(),
+                         qPrintable(replies.at(responses).at(4).toString()));
+                QTRY_COMPARE_WITH_TIMEOUT(boardPoints(), ends, 180000);
+                QCOMPARE(node(upstream), bus);
+                QCOMPARE(node(supply), feed);
+            };
+            history(u"edit.undo", originalEnds);
+            if (QTest::currentTestFailed())
+                return;
+            history(u"edit.redo", newEnds);
+            if (QTest::currentTestFailed())
+                return;
+            history(u"edit.undo", originalEnds);
+            if (QTest::currentTestFailed())
+                return;
             selectBoard();
             editBoard(false, false);
             if (QTest::currentTestFailed())

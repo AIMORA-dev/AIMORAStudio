@@ -1550,6 +1550,7 @@ void StudioMainWindow::editBoardSection() {
     QLineEdit start;
     QSpinBox count;
     QLineEdit spacing;
+    QCheckBox extendBoard{tr("Extend board to include new taps")};
     QCheckBox replaceUnused{tr("Replace unused taps and keep connected ways")};
     commands::CanonicalEditRequest request;
     request.semanticIds.append(line.value(QStringLiteral("owner_id")).toString());
@@ -1591,6 +1592,12 @@ void StudioMainWindow::editBoardSection() {
         form.addRow(tr("First X"), &start);
         form.addRow(tr("New taps"), &count);
         form.addRow(tr("Spacing to right"), &spacing);
+        if (line.value(QStringLiteral("can_extend_board")).toBool()) {
+            extendBoard.setObjectName(QStringLiteral("aimora.board.extend"));
+            form.addRow(&extendBoard);
+            form.addRow(new QLabel{
+                tr("Extension stops at the outer taps. Crossings stay separate."), &dialog});
+        }
         form.addRow(&replaceUnused);
         form.addRow(new QLabel{tr("Use Wire to connect equipment to the new taps."), &dialog});
     }
@@ -1617,6 +1624,8 @@ void StudioMainWindow::editBoardSection() {
     if (convert) {
         request.semanticIds.append(leads.currentData().toString());
     } else {
+        if (extendBoard.isChecked())
+            request.attributes.insert(QStringLiteral("extend_board"), true);
         request.attributes.insert(QStringLiteral("replace_unused"), replaceUnused.isChecked());
         request.attributes.insert(QStringLiteral("first_x"), start.text().trimmed());
         request.attributes.insert(QStringLiteral("count"), count.value());
