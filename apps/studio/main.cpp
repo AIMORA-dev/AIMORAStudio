@@ -514,6 +514,7 @@ int main(int argc, char* argv[]) {
         }
         configuration.workerProgram = parser.value(workerProgramOption);
         configuration.workerArguments = parser.values(workerArgumentOption);
+        window.configureDraftCalculators(configuration, settings);
         const auto openOrCreateDrawing = [&, configuration](bool create, QString path) {
             if (!pendingProjectPath.isEmpty()) {
                 return;

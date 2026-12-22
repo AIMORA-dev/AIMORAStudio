@@ -462,6 +462,39 @@ class InteractionTests final : public QObject {
         }
     }
 
+    void alignedDragsUseExactGridIntersectionsAtFractionalZoom() {
+        using namespace aimora::studio::commands;
+        PrecisionViewport viewport;
+        viewport.zoom = 3.17258;
+        const QSizeF size{800, 600};
+        const SnapResolver resolver;
+        SnapSettings settings;
+        const QVector<SnapCandidate> pins{
+            {1, QPointF{350, 115}, SnapKind::ElectricalPort, QStringLiteral("supply")},
+        };
+        const auto resolve = [&](QPointF p) {
+            return resolver.resolve(p, std::nullopt, viewport, size, pins, settings);
+        };
+        const auto start = resolve({350.01, 100.11});
+        QCOMPARE(start.scenePoint, QPointF(350, 100));
+        QCOMPARE(start.guides.size(), 1);
+        const auto end = resolve({399.93, 100.11});
+        QCOMPARE(end.scenePoint - start.scenePoint, QPointF(50, 0));
+        const auto terminal = resolve({350.01, 114.95});
+        QCOMPARE(terminal.scenePoint, QPointF(350, 115));
+        QCOMPARE(terminal.kind, SnapKind::ElectricalPort);
+        QCOMPARE(terminal.semanticId, QStringLiteral("supply"));
+        const QVector<SnapCandidate> offset{
+            {2, QPointF{350.25, 115}, SnapKind::ElectricalPort, QStringLiteral("offset")},
+        };
+        const auto guided =
+            resolver.resolve({350.24, 100.11}, std::nullopt, viewport, size, offset, settings);
+        QCOMPARE(guided.kind, SnapKind::Alignment);
+        QCOMPARE(guided.scenePoint, QPointF(350.25, 100.11));
+        settings.gridEnabled = false;
+        QCOMPARE(resolve({350.01, 100.11}).scenePoint, QPointF(350, 100.11));
+    }
+
     void gridSnapDoesNotDisplayUnrelatedAlignmentGuides() {
         using namespace aimora::studio::commands;
         SnapSettings settings;

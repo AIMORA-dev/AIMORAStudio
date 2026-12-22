@@ -879,11 +879,11 @@ void StudioMainWindow::createMenus() {
             tr("Pick the first pin, add bends, pick the other pin or junction and press Enter."));
     commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
     auto* board = registerAction(QStringLiteral("electrical.board"),
-                                 tr("Convert Board or Add Taps…"),
+                                 tr("Convert Board or Edit Taps…"),
                                  QStringLiteral("Electrical"));
     board->setEnabled(false);
     board->setStatusTip(
-        tr("Select a horizontal board stroke. Confirm a lead or add taps to a converted board."));
+        tr("Select a horizontal board stroke. Confirm a lead, add taps or move one unused tap."));
     menu(QStringView{u"electrical"})->addAction(board);
     connect(board, &QAction::triggered, this, &StudioMainWindow::editBoardSection);
     for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
@@ -903,12 +903,33 @@ void StudioMainWindow::createMenus() {
                 QStringLiteral("aimora://catalog/system/") + key + QStringLiteral("@1.0.0")));
         });
     }
+    auto* draft = registerAction(QStringLiteral("calculator.draft"),
+                                 tr("Standalone Cable Calculator…"),
+                                 QStringLiteral("Studies"));
+    draft->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(draft);
+    auto* demand = registerAction(QStringLiteral("calculator.load-draft"),
+                                  tr("Standalone Load Calculator…"),
+                                  QStringLiteral("Studies"));
+    demand->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(demand);
+    QAction* calculator = registerAction(
+        QStringLiteral("calculator.cable"), tr("Series Calculator…"), QStringLiteral("Studies"));
+    calculator->setEnabled(false);
+    menu(QStringView{u"studies"})->addAction(calculator);
+    connect(calculator, &QAction::triggered, this, &StudioMainWindow::showSeriesCalculator);
     QAction* transient = registerAction(QStringLiteral("study.run-transient"),
                                         tr("Run Transient Study"),
                                         QStringLiteral("Studies"));
     transient->setEnabled(false);
     menu(QStringView{u"studies"})->addAction(transient);
     connect(transient, &QAction::triggered, this, &StudioMainWindow::runTransientStudy);
+    auto* switching = registerAction(QStringLiteral("study.switch-link"),
+                                     tr("Cable Switching State…"),
+                                     QStringLiteral("Studies"));
+    switching->setEnabled(false);
+    menu(QStringView{u"studies"})->insertAction(transient, switching);
+    connect(switching, &QAction::triggered, this, &StudioMainWindow::switchFeederLink);
     QAction* setup = registerAction(QStringLiteral("study.transient-setup"),
                                     tr("Series RLC Transient Setup"), QStringLiteral("Studies"));
     setup->setEnabled(false);

@@ -38,6 +38,7 @@ class QMenu;
 
 namespace aimora::studio::protocol {
 class ServiceClient;
+struct ServiceLaunchConfiguration;
 }
 
 namespace aimora::studio::shell {
@@ -297,6 +298,8 @@ class StudioMainWindow final : public QMainWindow {
     void bindInspectionService(protocol::ServiceClient* client);
     void setProjectFileActionHandler(std::function<void(bool create)> handler);
     void bindProjectService(protocol::ServiceClient* client);
+    void configureDraftCalculators(const protocol::ServiceLaunchConfiguration& configuration,
+                                   QSettings& settings);
     [[nodiscard]] bool openDrawingProject(const QString& path);
     [[nodiscard]] bool createDrawingProject(const QString& path, const QString& name);
     [[nodiscard]] bool saveDrawingProject();
@@ -322,7 +325,12 @@ class StudioMainWindow final : public QMainWindow {
     void refreshDrawingAliasLabels();
     void handleProjectServiceUnavailable();
     void runTransientStudy();
-    void chooseFeederCase(bool edit);
+    void switchFeederLink();
+    void showSeriesCalculator();
+    void chooseFeederCase(bool edit, QString loadId = {});
+    void clearConductorResults();
+    bool hasConductorStudy() const;
+    QJsonObject feederScenarios() const;
     bool showFeederResult(const QJsonObject& result);
     void showTransientStudy(const QJsonObject& result);
     void updateTransientStudy(const QJsonObject& result);

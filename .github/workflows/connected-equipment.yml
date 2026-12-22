@@ -6,10 +6,14 @@ on:
     paths:
       - .github/workflows/connected-equipment.yml
       - packages/catalog/**
+      - packages/commands/**
       - packages/inspector/**
       - packages/shell/**
       - tests/CMakeLists.txt
       - tests/connected_equipment.py
+      - tests/check_feeder.cmake
+      - tests/feeder_integration_tests.cpp
+      - tests/interaction_tests.cpp
       - tests/julia_drafting_integration_tests.cpp
 
 permissions:
@@ -29,9 +33,9 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "678f3767fe7214e39339dc4d01303bfaf2d16b7d"
-      RESOURCES_SHA: "3fa67014daeb4cdea256f4a569af0ce41522410a"
-      ENGINE_SHA: "8421c9ca3910520cf4587d47714538e07d8f98ce"
+      PLATFORM_SHA: "c0cb676908e39bdf03421b9af7f7ddbef1d073d1"
+      RESOURCES_SHA: "9452b5491d4853f9bf60ccae247db918170a2f06"
+      ENGINE_SHA: "b6a546343913c2d543cf4abcc3c0b5e400076f4c"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -111,7 +115,7 @@ jobs:
           cmake -S AIMORAStudio -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
             -DAIMORA_WARNINGS_AS_ERRORS=ON "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$julia_exe" \
             "-DAIMORA_NATIVE_SERVICE_PROJECT=$GITHUB_WORKSPACE/AIMORAPlatform/AIMORAService"
-          cmake --build build --config Release --target aimora_studio_julia_drafting_tests --parallel 2
+          cmake --build build --config Release --target aimora_studio_julia_drafting_tests aimora_studio_feeder_tests aimora_studio_interaction_tests --parallel 2
       - name: Check Windows Qt startup and enumerate the connected rows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -129,8 +133,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw ('Windows Qt startup failed with 0x{0:X8}' -f $LASTEXITCODE)
           }
+      - name: Verify native interaction and exact grid alignment
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]interaction$"
+      - name: Verify Project semantic SLD edits and terminal route persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=AIMORAPlatform/AIMORAProject -e 'using Pkg; Pkg.test()' 2>&1 | tee project-test.log
+          grep -F 'Automatic terminal elbows retract without deleting authored bends' project-test.log
       - name: Require each connected Service test
         run: python AIMORAStudio/tests/connected_equipment.py service
+      - name: Verify the project-free cable calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]cable-draft$"
+      - name: Verify the project-free load calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]load-draft$"
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
       - name: Summarize blank outcomes

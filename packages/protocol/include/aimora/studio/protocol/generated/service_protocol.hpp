@@ -17,7 +17,7 @@ inline constexpr std::string_view serviceVersion{
     "0.4.0"
 };
 inline constexpr std::string_view schemaSha256{
-    "55f4078e06e01c03cbe00db1d0b7e228474dc3cbd0971f6806ce56c317ac32e9"
+    "48c32a9d2d11ce52d74a05abd1e49c31a57cb72f9ccce5a9dbbf0029d89479b2"
 };
 inline constexpr std::string_view frameMagic{
     "AMR1"
@@ -41,6 +41,9 @@ enum class Method {
     InspectorUndo,
     InspectorRedo,
     SemanticCommit,
+    CalculatorCableDraft,
+    CalculatorLoadDraft,
+    CalculatorPreview,
     StudyRun,
     ArtifactOpen,
     ResultWindow,
@@ -53,8 +56,11 @@ enum class Method {
 [[nodiscard]] QString methodName(Method method);
 [[nodiscard]] std::optional<Method> parseMethod(QStringView value);
 
-inline constexpr std::array<std::string_view, 15> capabilities{
+inline constexpr std::array<std::string_view, 18> capabilities{
     "artifact.reference",
+    "calculator.branch",
+    "calculator.cable_draft",
+    "calculator.load_draft",
     "inspector.schema",
     "inspector.transaction",
     "project.create",

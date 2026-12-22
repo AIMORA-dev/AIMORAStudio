@@ -28,6 +28,8 @@ namespace {
         values.insert(
             QString::fromLatin1(capability.data(), static_cast<qsizetype>(capability.size())));
     }
+    // Older compatible Services can open projects without the standalone load calculator.
+    values.remove(generated::methodName(generated::Method::CalculatorLoadDraft));
     return values;
 }
 
@@ -118,6 +120,9 @@ void ServiceClient::close() {
 }
 
 QString ServiceClient::sendRequest(generated::Method method, QJsonObject parameters) {
+    if (method == generated::Method::CalculatorLoadDraft &&
+        !capabilities_.contains(generated::methodName(method)))
+        return {};
     return sendRequestInternal(method, std::move(parameters), false);
 }
 
