@@ -44,6 +44,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
@@ -578,7 +579,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     auto* buttons = dialog->findChild<QDialogButtonBox*>();
                     auto* grow =
                         dialog->findChild<QCheckBox*>(QStringLiteral("aimora.board.extend"));
-                    if (actions && destination && buttons && grow && actions->count() == 5 &&
+                    if (actions && destination && buttons && grow && actions->count() == 7 &&
                         actions->currentIndex() == 0 && !destination->isVisible() &&
                         grow->isVisible()) {
                         const int index = actions->findData(leftTap);
@@ -721,6 +722,109 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QVERIFY(
                 port(QStringLiteral("Available board tap")).value(QStringLiteral("open")).toBool());
             capture(QStringLiteral("registered-board"));
+            const auto namedTap = freeTap(QStringLiteral("140"));
+            QVERIFY(!namedTap.isEmpty());
+            const auto addBreaker = [&](bool cancel) {
+                const auto initialRevision = window.semanticRevision();
+                bool ready = false;
+                QObject context;
+                QTimer::singleShot(0, &context, [&]() {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog)
+                        return;
+                    auto* choices =
+                        dialog->findChild<QComboBox*>(QStringLiteral("aimora.board.action"));
+                    auto* confirm =
+                        dialog->findChild<QCheckBox*>(QStringLiteral("aimora.board.confirmBay"));
+                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                    auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+                    if (choices && confirm && ok && !confirm->isVisible()) {
+                        for (int row = 1; row < choices->count(); ++row) {
+                            QTest::keyClick(choices, Qt::Key_Down);
+                            if (choices->currentData().toString() != namedTap ||
+                                !confirm->isVisible())
+                                continue;
+                            if (!ok->isEnabled() && !confirm->isChecked()) {
+                                QTest::keyClick(confirm, Qt::Key_Space);
+                                QTest::keyClick(choices, Qt::Key_Up);
+                                QTest::keyClick(choices, Qt::Key_Down);
+                                if (!confirm->isChecked() && !ok->isEnabled()) {
+                                    QTest::keyClick(confirm, Qt::Key_Space);
+                                    ready = ok->isEnabled() && confirm->isChecked();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (!ready || cancel)
+                        dialog->reject();
+                    else
+                        QTest::mouseClick(ok, Qt::LeftButton);
+                });
+                board->trigger();
+                QVERIFY(ready);
+                if (cancel)
+                    QCOMPARE(window.semanticRevision(), initialRevision);
+                else
+                    QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != initialRevision, 180000);
+            };
+            // The new ring at X=140 is selectable. Hit the clear span to its right.
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel({175, 223}));
+            const auto selectedIds = workspace->selection().selectedIds();
+            QCOMPARE(selectedIds.size(), 1);
+            const auto boardItems = latest()
+                                        .value(QStringLiteral("drawing_scene"))
+                                        .toObject()
+                                        .value(QStringLiteral("items"))
+                                        .toArray();
+            QVERIFY(std::any_of(boardItems.begin(), boardItems.end(), [&](const auto& entry) {
+                const auto item = entry.toObject();
+                return item.value(QStringLiteral("owner_id")).toString() ==
+                           QStringLiteral("line.panel.distribution") &&
+                       item.value(QStringLiteral("item_id")).toString().toULongLong() ==
+                           selectedIds.first();
+            }));
+            addBreaker(true);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(freeTap(QStringLiteral("140")), namedTap);
+            addBreaker(false);
+            if (QTest::currentTestFailed())
+                return;
+            const auto checkBreaker = [&]() {
+                QCOMPARE(boardPoints(), originalEnds);
+                QCOMPARE(node(upstream), bus);
+                QCOMPARE(node(supply), feed);
+                QCOMPARE(node(QStringLiteral("Q1 · incoming")), bus);
+                QVERIFY(
+                    port(QStringLiteral("Q1 · outgoing")).value(QStringLiteral("open")).toBool());
+                QVERIFY(freeTap(QStringLiteral("140")).isEmpty());
+            };
+            checkBreaker();
+            capture(QStringLiteral("open-bay"));
+            const auto openRevision = window.semanticRevision();
+            QTest::keyClick(surface, Qt::Key_Escape);
+            auto* connectBay = window.commandAction(QStringView{u"electrical.connect"});
+            QVERIFY(connectBay && connectBay->isEnabled());
+            connectBay->trigger();
+            const auto freeEnd = position(port(QStringLiteral("Q1 · outgoing")));
+            QCOMPARE(freeEnd, QPointF(140, 276));
+            const auto openPrompt = QStringLiteral("Q1 · outgoing (open)");
+            QTest::mouseMove(surface, pixel({175, 295}));
+            QVERIFY(!window.statusBar()->currentMessage().contains(openPrompt));
+            QTest::mouseMove(surface, pixel(freeEnd));
+            QTRY_VERIFY(window.statusBar()->currentMessage().contains(openPrompt));
+            capture(QStringLiteral("open-outgoing"));
+            QTest::keyClick(surface, Qt::Key_Escape);
+            QCOMPARE(window.semanticRevision(), openRevision);
+            checkBreaker();
+            history(u"edit.undo", originalEnds);
+            QTRY_COMPARE_WITH_TIMEOUT(freeTap(QStringLiteral("140")), namedTap, 180000);
+            history(u"edit.redo", originalEnds);
+            QTRY_VERIFY_WITH_TIMEOUT(freeTap(QStringLiteral("140")).isEmpty(), 180000);
+            checkBreaker();
+            history(u"edit.undo", originalEnds);
+            QTRY_COMPARE_WITH_TIMEOUT(freeTap(QStringLiteral("140")), namedTap, 180000);
             QVERIFY(!bus.isEmpty() && !feed.isEmpty() && bus != feed);
             QVERIFY(port(spare).value(QStringLiteral("open")).toBool());
             const auto before = window.semanticRevision();

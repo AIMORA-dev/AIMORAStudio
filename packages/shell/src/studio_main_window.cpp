@@ -1550,6 +1550,8 @@ void StudioMainWindow::editBoardSection() {
     QComboBox tapAction;
     QLineEdit destination;
     QCheckBox confirmRemoval{tr("Remove this unused tap and keep the board bounds")};
+    QCheckBox confirmBay{tr("Connect incoming only. Leave outgoing open. Drawing only.")};
+    const auto startingBay = [&]() { return tapAction.currentData(Qt::UserRole + 2).toBool(); };
     const auto removing = [&]() { return tapAction.currentData(Qt::UserRole + 1).toBool(); };
     QLineEdit start;
     QSpinBox count;
@@ -1605,6 +1607,10 @@ void StudioMainWindow::editBoardSection() {
                 tapAction.addItem(tr("Remove unused tap at X = %1").arg(x), id);
                 tapAction.setItemData(tapAction.count() - 1, true, Qt::UserRole + 1);
             }
+            if (instance.value(QStringLiteral("can_start_bay")).toBool()) {
+                tapAction.addItem(tr("Add open breaker below tap at X = %1").arg(x), id);
+                tapAction.setItemData(tapAction.count() - 1, true, Qt::UserRole + 2);
+            }
         }
         if (tapAction.count() > 1)
             form.addRow(tr("Action"), &tapAction);
@@ -1634,11 +1640,17 @@ void StudioMainWindow::editBoardSection() {
             const int confirmRow = form.rowCount();
             confirmRemoval.setObjectName(QStringLiteral("aimora.board.confirmRemoval"));
             form.addRow(&confirmRemoval);
+            confirmBay.setObjectName(QStringLiteral("aimora.board.confirmBay"));
+            form.addRow(&confirmBay);
             const auto showFields = [&, firstAddRow, firstMoveRow, confirmRow](int index) {
                 const bool remove = removing();
                 for (int row = firstAddRow; row < confirmRow; ++row)
-                    form.setRowVisible(row, row < firstMoveRow ? index == 0 : index > 0 && !remove);
+                    form.setRowVisible(row,
+                                       row < firstMoveRow ? index == 0
+                                                          : index > 0 && !remove && !startingBay());
                 form.setRowVisible(confirmRow, remove);
+                form.setRowVisible(confirmRow + 1, startingBay());
+                confirmBay.setChecked(false);
                 confirmRemoval.setChecked(false);
                 destination.clear();
             };
@@ -1650,6 +1662,11 @@ void StudioMainWindow::editBoardSection() {
     auto* accept = buttons.button(QDialogButtonBox::Ok);
     accept->setText(convert ? tr("Convert") : tr("Add Taps"));
     const auto updateInput = [&]() {
+        if (startingBay()) {
+            accept->setText(tr("Add Open Breaker"));
+            accept->setEnabled(confirmBay.isChecked());
+            return;
+        }
         if (removing()) {
             accept->setText(tr("Remove Tap"));
             accept->setEnabled(confirmRemoval.isChecked());
@@ -1669,6 +1686,7 @@ void StudioMainWindow::editBoardSection() {
                                      (count.value() == 1 || !spacing.text().trimmed().isEmpty()));
     };
     connect(&tapAction, &QComboBox::currentIndexChanged, &dialog, updateInput);
+    connect(&confirmBay, &QCheckBox::toggled, &dialog, updateInput);
     connect(&confirmRemoval, &QCheckBox::toggled, &dialog, updateInput);
     connect(&destination, &QLineEdit::textChanged, &dialog, updateInput);
     connect(&leads, &QComboBox::currentIndexChanged, &dialog, updateInput);
@@ -1683,6 +1701,12 @@ void StudioMainWindow::editBoardSection() {
         return;
     if (convert) {
         request.semanticIds.append(leads.currentData().toString());
+    } else if (startingBay()) {
+        if (!confirmBay.isChecked())
+            return;
+        request.commandId = QStringLiteral("busbar.start_bay");
+        request.semanticIds.append(tapAction.currentData().toString());
+        request.attributes.insert(QStringLiteral("confirmed"), true);
     } else if (removing()) {
         if (!confirmRemoval.isChecked())
             return;
@@ -2031,6 +2055,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("busbar.add_taps"),
         QStringLiteral("busbar.move_tap"),
         QStringLiteral("busbar.remove_tap"),
+        QStringLiteral("busbar.start_bay"),
         QStringLiteral("junction.update"),
         QStringLiteral("projection.edit"),
         QStringLiteral("route.edit"),
