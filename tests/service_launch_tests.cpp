@@ -3,12 +3,44 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <cstdio>
+
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#elif defined(Q_OS_UNIX)
+#include <cerrno>
+#include <csignal>
+#endif
+
+namespace {
+
+bool processIsAlive(qint64 pid) {
+    if (pid <= 0) {
+        return false;
+    }
+#if defined(Q_OS_WIN)
+    HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (handle == nullptr) {
+        return false;
+    }
+    const DWORD waitResult = WaitForSingleObject(handle, 0);
+    CloseHandle(handle);
+    return waitResult == WAIT_TIMEOUT;
+#elif defined(Q_OS_UNIX)
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#else
+    return false;
+#endif
+}
+
+} // namespace
 
 using aimora::studio::protocol::ServiceLaunchConfiguration;
 using aimora::studio::protocol::ServiceProcess;
@@ -127,10 +159,179 @@ class ServiceLaunchTests final : public QObject {
         process.stop();
         QCOMPARE(process.state(), ServiceProcess::State::Stopped);
     }
+
+    void provisioningFailurePreventsServiceLaunch() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments =
+            QStringList{QStringLiteral("--fail-provision")};
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 5000;
+        configuration.startupTimeoutMs = 5000;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        QSignalSpy failures{&process, &ServiceProcess::failed};
+        QSignalSpy states{&process, &ServiceProcess::stateChanged};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Failed, 4000);
+        QCOMPARE(process.failureCode(), QStringLiteral("SERVICE_PROVISION_PRECOMPILE_FAILED"));
+        QCOMPARE(failures.count(), 1);
+        QVERIFY(process.endpoint().isEmpty());
+
+        bool sawProvisioning = false;
+        bool sawStarting = false;
+        for (const QList<QVariant>& change : states) {
+            const auto state = qvariant_cast<ServiceProcess::State>(change.at(0));
+            sawProvisioning = sawProvisioning || state == ServiceProcess::State::Provisioning;
+            sawStarting = sawStarting || state == ServiceProcess::State::Starting;
+        }
+        QVERIFY(sawProvisioning);
+        QVERIFY(!sawStarting);
+    }
+
+    void provisioningSuccessTransitionsToStarting() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments =
+            QStringList{QStringLiteral("--succeed-provision")};
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 5000;
+        configuration.startupTimeoutMs = 5000;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        QSignalSpy states{&process, &ServiceProcess::stateChanged};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Failed, 4000);
+        QCOMPARE(process.failureCode(), QStringLiteral("SERVICE_PROCESS_EXITED"));
+
+        int provisionIndex = -1;
+        int startingIndex = -1;
+        for (int index = 0; index < states.size(); ++index) {
+            const auto state = qvariant_cast<ServiceProcess::State>(states.at(index).at(0));
+            if (state == ServiceProcess::State::Provisioning && provisionIndex < 0) {
+                provisionIndex = index;
+            }
+            if (state == ServiceProcess::State::Starting && startingIndex < 0) {
+                startingIndex = index;
+            }
+        }
+        QVERIFY(provisionIndex >= 0);
+        QVERIFY(startingIndex > provisionIndex);
+    }
+
+    void provisioningTimeoutFailsAndCleansSession() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments =
+            QStringList{QStringLiteral("--hang-provision")};
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 250;
+        configuration.startupTimeoutMs = 5000;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        QSignalSpy failures{&process, &ServiceProcess::failed};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Failed, 4000);
+        QCOMPARE(process.failureCode(), QStringLiteral("SERVICE_PROVISION_TIMEOUT"));
+        QCOMPARE(failures.count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(process.endpoint().isEmpty(), 4000);
+    }
+
+    void provisioningCancellationTerminatesDescendantProcess() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString pidFilePath = root.filePath(QStringLiteral("child.pid"));
+
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments = QStringList{
+            QStringLiteral("--hang-provision-with-child"),
+            pidFilePath,
+        };
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 10000;
+        configuration.startupTimeoutMs = 5000;
+        configuration.shutdownTimeoutMs = 500;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Provisioning, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(pidFilePath), 4000);
+
+        qint64 childPid = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            QFile file{pidFilePath};
+            if (!file.open(QIODevice::ReadOnly)) {
+                return false;
+            }
+            bool ok = false;
+            childPid = file.readAll().trimmed().toLongLong(&ok);
+            return ok && childPid > 0;
+        }()), 4000);
+        QVERIFY(processIsAlive(childPid));
+
+        process.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Stopped, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!processIsAlive(childPid), 4000);
+    }
 };
 
 int main(int argc, char* argv[]) {
     QCoreApplication application{argc, argv};
+    if (application.arguments().contains(QStringLiteral("--succeed-provision"))) {
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--fail-provision"))) {
+        const QByteArray message = "AIMORA_SERVICE_PROVISION_ERROR\tPRECOMPILE_FAILED\n";
+        (void)std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
+        (void)std::fflush(stderr);
+        return 1;
+    }
+    if (application.arguments().contains(QStringLiteral("--hang-provision"))) {
+        return application.exec();
+    }
+    const int childFlagIndex =
+        application.arguments().indexOf(QStringLiteral("--hang-provision-with-child"));
+    if (childFlagIndex >= 0 && childFlagIndex + 1 < application.arguments().size()) {
+        const QString pidFilePath = application.arguments().at(childFlagIndex + 1);
+        QProcess child;
+        child.start(
+            QCoreApplication::applicationFilePath(),
+            QStringList{QStringLiteral("--hang-provision")}
+        );
+        if (!child.waitForStarted(3000)) {
+            return 2;
+        }
+        QFile file{pidFilePath};
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(QByteArray::number(child.processId()));
+            file.flush();
+            file.close();
+        }
+        return application.exec();
+    }
     if (application.arguments().contains(QStringLiteral("--exit-service-without-ready"))) {
         return 0;
     }
