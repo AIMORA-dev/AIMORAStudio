@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -31,6 +32,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QWheelEvent>
 #include <cmath>
 
 using namespace aimora::studio::shell;
@@ -55,7 +57,8 @@ class FeederIntegrationTests final : public QObject {
                           const QString& project,
                           const QString& output,
                           const QString& file,
-                          bool phase) {
+                          bool phase,
+                          bool unstudied = false) {
         const auto revision = window.semanticRevision();
         const int count = phase ? 1 : 2;
         {
@@ -83,7 +86,11 @@ class FeederIntegrationTests final : public QObject {
             for (const auto& value : rows) {
                 const auto row = value.toObject();
                 const auto raw = QJsonDocument(row).toJson();
-                if (phase) {
+                if (unstudied) {
+                    QVERIFY(raw.contains("IEEE13_Assets"));
+                    QVERIFY(raw.contains("Awaiting study"));
+                    QVERIFY(raw.contains("load.671CA"));
+                } else if (phase) {
                     QVERIFY(raw.contains("Peak   /   Rev"));
                     QVERIFY(raw.contains(revision.mid(7, 12).toUtf8()));
                     QVERIFY(raw.contains("N to earth"));
@@ -807,6 +814,245 @@ class FeederIntegrationTests final : public QObject {
             return;
         choose(QStringLiteral("Peak"), false);
         QVERIFY(!results->isEnabled());
+        service.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 15000);
+    }
+    void fixedTerminalEditor() {
+        const auto julia = qEnvironmentVariable("AIMORA_NATIVE_JULIA_EXECUTABLE");
+        const auto serviceProject = qEnvironmentVariable("AIMORA_NATIVE_SERVICE_PROJECT");
+        QVERIFY(qEnvironmentVariableIsEmpty("AIMORA_STUDY_SOLVER_PATH"));
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto path = root.filePath(QStringLiteral("feeder.aimora.yaml"));
+        const auto example =
+            QDir(serviceProject)
+                .absoluteFilePath(QStringLiteral("../../AIMORAResources/references/distribution/"
+                                                 "IEEE13_Assets.aimora.yaml"));
+        const auto notice = QStringLiteral("IEEE13_Assets.NOTICE.txt");
+        QVERIFY(QFile::copy(QFileInfo(example).dir().filePath(notice), root.filePath(notice)));
+        QVERIFY2(QFile::copy(example, path), qPrintable(example));
+        auto configuration = localDrawingServiceConfiguration(julia, serviceProject);
+        QVERIFY(configuration.has_value());
+        configuration->programArguments.prepend(QStringLiteral("-O0"));
+        configuration->allowedRoots = {root.path()};
+        configuration->maximumAutomaticRestarts = 0;
+        ServiceProcess service{*configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 120000);
+        auto& client = *service.client();
+        QSignalSpy replies{&client, &ServiceClient::responseReceived};
+        QSettings settings{root.filePath(QStringLiteral("study.ini")), QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController theme{*qApp, themeSettings};
+        StudioMainWindow window{theme, settings};
+        window.bindProjectService(&client);
+        window.resize(1280, 800);
+        window.show();
+        QVERIFY(window.openDrawingProject(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 300000);
+        auto* run = window.commandAction(QStringView{u"study.run-transient"});
+        auto* setup = window.commandAction(QStringView{u"study.transient-setup"});
+        auto* results = window.commandAction(QStringView{u"results.last-transient"});
+        QVERIFY(run && setup && results && run->isEnabled() && setup->isEnabled());
+        QVERIFY(run->text().contains(QStringLiteral("Unbalanced")));
+        auto countLabels = [&](const QString& text) {
+            const auto scene = window.drawingWorkspace()->sceneSurface()->scene();
+            int count = 0;
+            if (scene)
+                for (const auto& label : scene->texts())
+                    if (label.text.contains(text))
+                        ++count;
+            return count;
+        };
+        const auto blank = QStringLiteral("Awaiting study");
+        QCOMPARE(countLabels(blank), 39);
+        const auto project = [&]() {
+            for (const auto& reply : replies) {
+                const auto row = reply.at(2).toJsonObject();
+                if (row.contains(QStringLiteral("conductor_feeder")))
+                    return row.value(QStringLiteral("project_id")).toString();
+            }
+            return QString{};
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(!project().isEmpty(), 240000);
+        const auto editor = [&](const QString& id,
+                                const QString& fieldName,
+                                const QString& from,
+                                const QString& to,
+                                bool plain) {
+            QVERIFY(window.drawingWorkspace()->replaceSelectionForSemanticIds({id}));
+            auto* inspector = window.schemaInspector();
+            const auto key = QStringLiteral("aimora.inspector.field.terminal.") + fieldName;
+            const auto previous = window.semanticRevision();
+            if (plain) {
+                const auto input = [&] { return inspector->findChild<QLineEdit*>(key); };
+                QTRY_VERIFY_WITH_TIMEOUT(input() && input()->isEnabled() && input()->text() == from,
+                                         90000);
+                input()->setFocus();
+                input()->selectAll();
+                QTest::keyClicks(input(), to);
+            } else {
+                const auto input = [&] { return inspector->findChild<QComboBox*>(key); };
+                QTRY_VERIFY_WITH_TIMEOUT(input() && input()->isEnabled() &&
+                                             input()->currentData().toString() == from,
+                                         90000);
+                const auto index = input()->findData(to);
+                QVERIFY(index >= 0);
+                input()->setCurrentIndex(index);
+            }
+            auto* apply =
+                inspector->findChild<QPushButton*>(QStringLiteral("aimora.inspector.apply"));
+            QVERIFY(apply && apply->isEnabled());
+            QTest::mouseClick(apply, Qt::LeftButton);
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != previous, 180000);
+            QVERIFY(!results->isEnabled());
+            QCOMPARE(countLabels(blank), 39);
+        };
+        auto history = [&](QStringView key) {
+            auto* action = window.commandAction(key);
+            QVERIFY(action && action->isEnabled());
+            const auto previous = window.semanticRevision();
+            action->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != previous, 180000);
+            QVERIFY(!results->isEnabled());
+            QCOMPARE(countLabels(blank), 39);
+        };
+        const auto base = QStringLiteral("Base");
+        editor(QStringLiteral("eload.e634a"),
+               QStringLiteral("base.active"),
+               QStringLiteral("160000"),
+               QStringLiteral("150000"),
+               true);
+        if (QTest::currentTestFailed())
+            return;
+        history(u"edit.undo");
+        history(u"edit.redo");
+        history(u"edit.undo");
+        if (QTest::currentTestFailed())
+            return;
+        editor(QStringLiteral("etransformer.ereg1"),
+               QStringLiteral("secondary.ratio"),
+               QStringLiteral("1.0625"),
+               QStringLiteral("1.025"),
+               false);
+        if (QTest::currentTestFailed())
+            return;
+        editor(QStringLiteral("etransformer.ereg3"),
+               QStringLiteral("secondary.ratio"),
+               QStringLiteral("1.06875"),
+               QStringLiteral("1.03125"),
+               false);
+        if (QTest::currentTestFailed())
+            return;
+        const auto link = QStringLiteral("eline.e671692");
+        const auto closed = QStringLiteral("closed");
+        const auto opened = QStringLiteral("open");
+        const auto state = QStringLiteral("closed");
+        editor(link, state, closed, opened, false);
+        if (QTest::currentTestFailed())
+            return;
+        bool rejected = false;
+        {
+            QObject context;
+            QTimer::singleShot(0, &context, [&]() {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                auto close = qScopeGuard([dialog]() { dialog->reject(); });
+                auto* scenarios = dialog->findChild<QComboBox*>(QStringLiteral("feeder.case"));
+                QVERIFY(scenarios);
+                scenarios->setCurrentText(base);
+                QCOMPARE(scenarios->currentText(), base);
+                auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                QVERIFY(buttons && buttons->button(QDialogButtonBox::Ok));
+                QVERIFY(!buttons->button(QDialogButtonBox::Ok)->isEnabled());
+                for (const auto* label : dialog->findChildren<QLabel*>())
+                    if (label->text().contains(QStringLiteral("Unsupplied")) &&
+                        label->text().contains(QStringLiteral("692")) &&
+                        label->text().contains(QStringLiteral("675")))
+                        rejected = true;
+            });
+            QVERIFY(run->isEnabled());
+            run->trigger();
+        }
+        QVERIFY(rejected);
+        if (QTest::currentTestFailed())
+            return;
+        editor(link, state, opened, closed, false);
+        if (QTest::currentTestFailed())
+            return;
+        auto* workspace = window.drawingWorkspace();
+        auto* surface = workspace->interactionSurface();
+        QVERIFY(surface);
+        QVERIFY(workspace->replaceSelectionForSemanticIds({QStringLiteral("eboundary")}));
+        auto* grid = window.commandAction(QStringView{u"view.grid-snap"});
+        QVERIFY(grid);
+        if (!grid->isChecked())
+            grid->trigger();
+        QVERIFY(grid->isChecked());
+        auto* snap = window.commandAction(QStringView{u"view.object-snap"});
+        QVERIFY(snap);
+        if (snap->isChecked())
+            snap->trigger();
+        const auto center = [&] {
+            for (const auto& item : workspace->sceneSurface()->scene()->symbolInstances())
+                if (workspace->selection().selectedIds().contains(item.id))
+                    return item.transform.map(QPointF{});
+            return QPointF{};
+        };
+        QCOMPARE(center(), QPointF(2260, 130));
+        QVERIFY(workspace->zoomToSelection());
+        const auto midpoint = surface->rect().center();
+        for (int i = 0; i < 32 && workspace->precisionViewport().zoom > 5.0; ++i) {
+            QWheelEvent wheel{midpoint,
+                              surface->mapToGlobal(midpoint),
+                              QPoint{},
+                              QPoint{0, -120},
+                              Qt::NoButton,
+                              Qt::NoModifier,
+                              Qt::NoScrollPhase,
+                              false};
+            QVERIFY(QApplication::sendEvent(surface, &wheel));
+        }
+        const auto vp = workspace->precisionViewport();
+        const auto start = vp.pixelPoint(center(), surface->size()).toPoint();
+        const auto end = vp.pixelPoint(QPointF(2301, 131), surface->size()).toPoint();
+        QVERIFY(surface->rect().contains(start) && surface->rect().contains(end));
+        const auto previousMove = window.semanticRevision();
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseMove(surface, end);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, end);
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != previousMove, 180000);
+        QCOMPARE(center(), QPointF(2300, 130));
+        QVERIFY(!results->isEnabled());
+        history(u"edit.undo");
+        QVERIFY(workspace->replaceSelectionForSemanticIds({QStringLiteral("eboundary")}));
+        QCOMPARE(center(), QPointF(2260, 130));
+        history(u"edit.redo");
+        QVERIFY(workspace->replaceSelectionForSemanticIds({QStringLiteral("eboundary")}));
+        QCOMPARE(center(), QPointF(2300, 130));
+        QVERIFY(workspace->zoomToExtents());
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
+        const auto copy = root.filePath(QStringLiteral("again.aimora.yaml"));
+        QVERIFY(QFile::copy(path, copy));
+        replies.clear();
+        QVERIFY(window.openDrawingProject(copy));
+        QTRY_VERIFY_WITH_TIMEOUT(!project().isEmpty(), 240000);
+        QVERIFY(!results->isEnabled());
+        QCOMPARE(countLabels(blank), 39);
+        QVERIFY(workspace->replaceSelectionForSemanticIds({QStringLiteral("eboundary")}));
+        QCOMPARE(center(), QPointF(2300, 130));
+        const auto tap = QStringLiteral("etransformer.ereg3");
+        QVERIFY(workspace->replaceSelectionForSemanticIds({tap}));
+        const auto ratio = [&] {
+            auto* input = window.schemaInspector()->findChild<QComboBox*>(
+                QStringLiteral("aimora.inspector.field.terminal.secondary.ratio"));
+            return input && input->isEnabled() ? input->currentData().toString() : QString{};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(ratio(), QStringLiteral("1.03125"), 90000);
+        plotStudy(window, client, project(), {}, QStringLiteral("feeder.pdf"), true, true);
+        if (QTest::currentTestFailed())
+            return;
         service.stop();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 15000);
     }

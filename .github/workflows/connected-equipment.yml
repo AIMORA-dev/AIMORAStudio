@@ -33,8 +33,8 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "286617d13e3e535996b5d4f5fdc460e8516fa7aa"
-      RESOURCES_SHA: "9452b5491d4853f9bf60ccae247db918170a2f06"
+      PLATFORM_SHA: "bbc54bece934d253d25b382e3455f5cfba7230b5"
+      RESOURCES_SHA: "c70646d63ce8dad9692d0cf338ac888858f6073d"
       ENGINE_SHA: "c6b452fba1c348b6185bfd0745d049ec8b213dc5"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -147,6 +147,8 @@ jobs:
         run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]cable-draft$"
       - name: Verify the project-free load calculator without a solver
         run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]load-draft$"
+      - name: Verify fixed terminal editor and island refusal without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]fixed-terminal-editor$"
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
       - name: Summarize blank outcomes

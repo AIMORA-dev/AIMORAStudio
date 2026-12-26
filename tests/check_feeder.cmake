@@ -2,7 +2,7 @@
 # A native application quit can exit successfully before Qt Test finishes.
 # Check the process exit independently since PASS_REGULAR_EXPRESSION ignores it.
 cmake_minimum_required(VERSION 3.28)
-set(methods operatingPoints workshop cableDraft loadDraft previousService cableCalculator)
+set(methods fixedTerminalEditor operatingPoints workshop cableDraft loadDraft previousService cableCalculator)
 if(NOT METHOD IN_LIST methods)
     message(FATAL_ERROR "Unknown feeder journey")
 endif()
