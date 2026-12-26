@@ -886,6 +886,13 @@ void StudioMainWindow::createMenus() {
         tr("Select a horizontal board stroke. Confirm a lead, add taps or move one unused tap."));
     menu(QStringView{u"electrical"})->addAction(board);
     connect(board, &QAction::triggered, this, &StudioMainWindow::editBoardSection);
+    auto* bayCable = registerAction(QStringLiteral("electrical.bayCable"),
+                                     tr("Add Cable to Open Breaker…"),
+                                     QStringLiteral("Electrical"));
+    bayCable->setEnabled(false);
+    bayCable->setStatusTip(tr("Select an open board breaker with an unused outgoing terminal."));
+    menu(QStringView{u"electrical"})->addAction(bayCable);
+    connect(bayCable, &QAction::triggered, this, &StudioMainWindow::addBayCable);
     for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
                               qMakePair(QStringLiteral("network.overhead_line"), tr("Overhead Line"))}) {
         QAction* action = registerAction(QStringLiteral("equipment.") + entry.first,
