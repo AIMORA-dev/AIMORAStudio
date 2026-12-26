@@ -821,27 +821,32 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel({140, 266}));
             auto* cableAction = window.commandAction(QStringView{u"electrical.bayCable"});
             QVERIFY(cableAction && cableAction->isEnabled());
+            const auto extendWay =
+                [&](QAction* action, const QString& field, const QString& value, bool cancel) {
+                    QObject context;
+                    bool ready = false;
+                    QTimer::singleShot(0, &context, [&]() {
+                        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if (!dialog)
+                            return;
+                        auto* input = dialog->findChild<QLineEdit*>(field);
+                        auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                        auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+                        if (input && ok && !ok->isEnabled() && input->text().isEmpty()) {
+                            QTest::keyClicks(input, value);
+                            ready = ok->isEnabled();
+                        }
+                        if (!ready || cancel)
+                            dialog->reject();
+                        else
+                            QTest::mouseClick(ok, Qt::LeftButton);
+                    });
+                    action->trigger();
+                    QVERIFY(ready);
+                };
             const auto addCable = [&](bool cancel) {
-                QObject context;
-                bool ready = false;
-                QTimer::singleShot(0, &context, [&]() {
-                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-                    if (!dialog)
-                        return;
-                    auto* metres = dialog->findChild<QLineEdit*>(QStringLiteral("aimora.bay.metres"));
-                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
-                    auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
-                    if (metres && ok && !ok->isEnabled() && metres->text().isEmpty()) {
-                        QTest::keyClicks(metres, QStringLiteral("12"));
-                        ready = ok->isEnabled();
-                    }
-                    if (!ready || cancel)
-                        dialog->reject();
-                    else
-                        QTest::mouseClick(ok, Qt::LeftButton);
-                });
-                cableAction->trigger();
-                QVERIFY(ready);
+                extendWay(
+                    cableAction, QStringLiteral("aimora.bay.metres"), QStringLiteral("12"), cancel);
             };
             addCable(true);
             if (QTest::currentTestFailed())
@@ -869,6 +874,70 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QTRY_VERIFY(window.statusBar()->currentMessage().contains(endPrompt));
             capture(QStringLiteral("open-cable"));
             QTest::keyClick(surface, Qt::Key_Escape);
+            const auto cableRevision = window.semanticRevision();
+            const auto beforeDemand = replies.size();
+            const auto loadPlacements = [&]() {
+                int count = 0;
+                for (auto i = beforeDemand; i < replies.size(); ++i)
+                    if (replies.at(i).at(2).toJsonObject().contains(
+                            QStringLiteral("selected_equipment_id")))
+                        ++count;
+                return count;
+            };
+            const auto cableCenter =
+                (position(port(QStringLiteral("W1 · from"))) + position(port(cableEnd))) / 2;
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, pixel(cableCenter));
+            auto* loadAction = window.commandAction(QStringView{u"electrical.bayLoad"});
+            QVERIFY(loadAction && loadAction->isEnabled());
+            const auto addLoad = [&](bool cancel) {
+                extendWay(loadAction,
+                          QStringLiteral("aimora.bay.destination"),
+                          QStringLiteral("Lift"),
+                          cancel);
+            };
+            addLoad(true);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(window.semanticRevision(), cableRevision);
+            QCOMPARE(loadPlacements(), 0);
+            QVERIFY(port(cableEnd).value(QStringLiteral("open")).toBool());
+            addLoad(false);
+            if (QTest::currentTestFailed())
+                return;
+            QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != cableRevision, 180000);
+            QCOMPARE(loadPlacements(), 1);
+            const auto loadNode = node(cableEnd);
+            QVERIFY(!loadNode.isEmpty() && loadNode != joint && loadNode != bus);
+            const auto checkWay = [&]() {
+                QCOMPARE(position(port(load)), QPointF(140, 365));
+                QCOMPARE(node(load), loadNode);
+                QCOMPARE(node(cableEnd), loadNode);
+                QCOMPARE(node(QStringLiteral("W1 · from")), joint);
+                QCOMPARE(node(outgoing), joint);
+                QCOMPARE(node(QStringLiteral("Q1 · incoming")), bus);
+                QCOMPARE(node(supply), feed);
+                QCOMPARE(boardPoints(), originalEnds);
+            };
+            checkWay();
+            capture(QStringLiteral("bay-load"));
+            history(u"edit.undo", originalEnds);
+            QTRY_VERIFY_WITH_TIMEOUT(port(load).isEmpty(), 180000);
+            QVERIFY(port(cableEnd).value(QStringLiteral("open")).toBool());
+            history(u"edit.undo", originalEnds);
+            QTRY_VERIFY_WITH_TIMEOUT(port(cableEnd).isEmpty(), 180000);
+            checkBreaker();
+            history(u"edit.undo", originalEnds);
+            QTRY_COMPARE_WITH_TIMEOUT(freeTap(QStringLiteral("140")), namedTap, 180000);
+            history(u"edit.redo", originalEnds);
+            QTRY_VERIFY_WITH_TIMEOUT(freeTap(QStringLiteral("140")).isEmpty(), 180000);
+            checkBreaker();
+            history(u"edit.redo", originalEnds);
+            QTRY_COMPARE_WITH_TIMEOUT(node(outgoing), joint, 180000);
+            history(u"edit.redo", originalEnds);
+            QTRY_COMPARE_WITH_TIMEOUT(node(cableEnd), loadNode, 180000);
+            checkWay();
+            history(u"edit.undo", originalEnds);
+            QTRY_VERIFY_WITH_TIMEOUT(port(load).isEmpty(), 180000);
             history(u"edit.undo", originalEnds);
             QTRY_VERIFY_WITH_TIMEOUT(port(cableEnd).isEmpty(), 180000);
             checkBreaker();

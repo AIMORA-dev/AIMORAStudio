@@ -338,7 +338,7 @@ class StudioMainWindow final : public QMainWindow {
     void updateProjectBrowser(const QJsonArray& rows);
     void updateDrawingViews(const QJsonArray& views, bool canEditSheets);
     void editBoardSection();
-    void addBayCable();
+    void extendBay(bool load);
     void createDrawingSheet();
 
     [[nodiscard]] QMenu* menu(QStringView menuId) const;

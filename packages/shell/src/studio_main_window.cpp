@@ -652,6 +652,8 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             const QJsonArray operations = result.value(QStringLiteral("edit_operations")).toArray();
             commandAction(QStringView{u"electrical.bayCable"})
                 ->setEnabled(operations.contains(QStringLiteral("busbar.add_cable")));
+            commandAction(QStringView{u"electrical.bayLoad"})
+                ->setEnabled(operations.contains(QStringLiteral("busbar.add_load")));
             commandAction(QStringView{u"electrical.board"})
                 ->setEnabled(operations.contains(QStringLiteral("busbar.convert")) &&
                              operations.contains(QStringLiteral("busbar.add_taps")));
@@ -1038,6 +1040,7 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
     commandAction(QStringView{u"layer.current"})->setEnabled(false);
     commandAction(QStringView{u"electrical.board"})->setEnabled(false);
     commandAction(QStringView{u"electrical.bayCable"})->setEnabled(false);
+    commandAction(QStringView{u"electrical.bayLoad"})->setEnabled(false);
     commandAction(QStringView{u"electrical.connect"})->setEnabled(false);
     for (const QString& id : {QStringLiteral("draw.line"),
                               QStringLiteral("draw.polyline"),
@@ -1210,6 +1213,8 @@ void StudioMainWindow::bindSemanticEditService(protocol::ServiceClient* client,
                         result.value(QStringLiteral("edit_operations")).toArray();
                     commandAction(QStringView{u"electrical.bayCable"})
                         ->setEnabled(boardOperations.contains(QStringLiteral("busbar.add_cable")));
+                    commandAction(QStringView{u"electrical.bayLoad"})
+                        ->setEnabled(boardOperations.contains(QStringLiteral("busbar.add_load")));
                     commandAction(QStringView{u"electrical.board"})
                         ->setEnabled(boardOperations.contains(QStringLiteral("busbar.convert")) &&
                                      boardOperations.contains(QStringLiteral("busbar.add_taps")));
@@ -1515,54 +1520,67 @@ void StudioMainWindow::updateDrawingViews(const QJsonArray& views, const bool ca
     }
 }
 
-void StudioMainWindow::addBayCable() {
+void StudioMainWindow::extendBay(bool load) {
     const auto selected = drawingWorkspace_->selection().selectedIds();
     const auto revision = semanticRevision();
     QString source;
     QString projection;
-    for (const auto& value : activeDrawingScenePayload_.value(QStringLiteral("symbol_instances")).toArray()) {
+    for (const auto& value :
+         activeDrawingScenePayload_.value(QStringLiteral("symbol_instances")).toArray()) {
         const auto item = value.toObject();
         if (selected.size() == 1 &&
             item.value(QStringLiteral("item_id")).toString().toULongLong() == selected.first()) {
-            source = item.value(QStringLiteral("bay_cable_source")).toString();
+            source = item.value(load ? QStringLiteral("bay_load_source")
+                                     : QStringLiteral("bay_cable_source"))
+                         .toString();
             projection = item.value(QStringLiteral("projection_id")).toString();
         }
     }
     if (source.isEmpty() || projection.isEmpty()) {
-        statusBar()->showMessage(tr("Select one open board breaker with an unused outgoing terminal."));
+        statusBar()->showMessage(
+            load ? tr("Select one free-ended cable fed by an open board breaker.")
+                 : tr("Select one open board breaker with an unused outgoing terminal."));
         return;
     }
     QDialog dialog{this};
-    dialog.setWindowTitle(tr("Add Cable to Open Breaker"));
+    dialog.setWindowTitle(load ? tr("Add Load to Bay Cable") : tr("Add Cable to Open Breaker"));
     QFormLayout form{&dialog};
     form.addRow(tr("From"), new QLabel{source, &dialog});
-    QLineEdit metres;
-    metres.setObjectName(QStringLiteral("aimora.bay.metres"));
-    form.addRow(tr("Installed length (m)"), &metres);
-    form.addRow(new QLabel{tr("The far terminal stays open. Drawing only."), &dialog});
+    QLineEdit input;
+    input.setObjectName(load ? QStringLiteral("aimora.bay.destination")
+                             : QStringLiteral("aimora.bay.metres"));
+    form.addRow(load ? tr("Destination name") : tr("Installed length (m)"), &input);
+    form.addRow(new QLabel{load ? tr("Drawing only. Ratings unknown. The breaker stays open.")
+                                : tr("The far terminal stays open. Drawing only."),
+                           &dialog});
     QDialogButtonBox buttons{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog};
     auto* add = buttons.button(QDialogButtonBox::Ok);
-    add->setText(tr("Connect Cable"));
+    add->setText(load ? tr("Connect Load") : tr("Connect Cable"));
     add->setEnabled(false);
-    connect(&metres, &QLineEdit::textChanged, &dialog,
-            [add](const QString& text) { add->setEnabled(!text.trimmed().isEmpty()); });
+    connect(&input, &QLineEdit::textChanged, &dialog, [add](const QString& text) {
+        add->setEnabled(!text.trimmed().isEmpty());
+    });
     connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form.addRow(&buttons);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    if (revision != semanticRevision() || drawingWorkspace_->selection().selectedIds() != selected) {
+    if (revision != semanticRevision() ||
+        drawingWorkspace_->selection().selectedIds() != selected) {
         statusBar()->showMessage(tr("The drawing changed. Select the breaker again."));
         return;
     }
     commands::CanonicalEditRequest request;
-    request.commandId = QStringLiteral("busbar.add_cable");
+    request.commandId =
+        load ? QStringLiteral("busbar.add_load") : QStringLiteral("busbar.add_cable");
     request.semanticIds.append(projection);
-    request.attributes = {{QStringLiteral("unit"), QStringLiteral("m")},
-                          {QStringLiteral("length"), metres.text().trimmed()},
-                          {QStringLiteral("confirmed"), true}};
+    request.attributes.insert(QStringLiteral("confirmed"), true);
+    if (!load)
+        request.attributes.insert(QStringLiteral("unit"), QStringLiteral("m"));
+    request.attributes.insert(load ? QStringLiteral("destination") : QStringLiteral("length"),
+                              input.text().trimmed());
     if (!dispatchSemanticEdit(request))
-        statusBar()->showMessage(tr("Finish the pending edit before connecting a cable."));
+        statusBar()->showMessage(tr("Finish the pending edit before extending the bay."));
 }
 
 void StudioMainWindow::editBoardSection() {
@@ -2112,6 +2130,7 @@ bool StudioMainWindow::dispatchSemanticEdit(const commands::CanonicalEditRequest
         QStringLiteral("busbar.remove_tap"),
         QStringLiteral("busbar.start_bay"),
         QStringLiteral("busbar.add_cable"),
+        QStringLiteral("busbar.add_load"),
         QStringLiteral("junction.update"),
         QStringLiteral("projection.edit"),
         QStringLiteral("route.edit"),
