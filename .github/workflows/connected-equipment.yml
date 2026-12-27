@@ -34,7 +34,7 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "3f7fd5f93fc00cab9bc0522af3d0474ec76577cf"
+      PLATFORM_SHA: "b8d4ead70a11f2ba2f40165875fd18ed18ff4be8"
       RESOURCES_SHA: "c70646d63ce8dad9692d0cf338ac888858f6073d"
       ENGINE_SHA: "c6b452fba1c348b6185bfd0745d049ec8b213dc5"
     steps:
@@ -69,6 +69,9 @@ jobs:
           test "$(git -C AIMORAPlatform rev-parse HEAD)" = "$PLATFORM_SHA"
           test "$(git -C AIMORAResources rev-parse HEAD)" = "$RESOURCES_SHA"
           test "$(git -C AIMORA.jl rev-parse HEAD)" = "$ENGINE_SHA"
+          feeder=AIMORAResources/AIMORACases/examples/core/balanced_feeder/feeder.aimora.yaml
+          wc -c "$feeder"
+          if command -v sha256sum >/dev/null; then sha256sum "$feeder"; else shasum -a 256 "$feeder"; fi
       - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
         with:
           version: "1.12.6"
