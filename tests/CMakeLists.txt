@@ -319,6 +319,7 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
     aimora_feeder_journey(cable-draft cableDraft)
     aimora_feeder_journey(load-draft loadDraft)
     aimora_feeder_journey(fixed-terminal-editor fixedTerminalEditor)
+    aimora_feeder_journey(contact-editor contactEditor)
     set(AIMORA_PREVIOUS_SERVICE_PROJECT "" CACHE PATH "Compatible Service preceding load drafts")
     if(AIMORA_PREVIOUS_SERVICE_PROJECT)
         aimora_feeder_journey(previous-service previousService)
@@ -328,12 +329,13 @@ if(AIMORA_NATIVE_JULIA_EXECUTABLE AND AIMORA_NATIVE_SERVICE_PROJECT)
             ENVIRONMENT_MODIFICATION "AIMORA_STUDY_SOLVER_PATH=unset:")
     endif()
     set_tests_properties(aimora.julia-drafting.cable-draft aimora.julia-drafting.load-draft
-        aimora.julia-drafting.fixed-terminal-editor PROPERTIES
+        aimora.julia-drafting.fixed-terminal-editor aimora.julia-drafting.contact-editor PROPERTIES
         ENVIRONMENT_MODIFICATION "AIMORA_STUDY_SOLVER_PATH=unset:")
     if(DEFINED ENV{AIMORA_STUDY_SOLVER_PATH} AND NOT "$ENV{AIMORA_STUDY_SOLVER_PATH}" STREQUAL "")
         list(APPEND equipment_cases series_rlc_inspector balanced_operating_points conductor_results
             equipment_calculations)
         aimora_feeder_journey(feeder operatingPoints)
+        aimora_feeder_journey(switching contactControls)
         aimora_feeder_journey(workshop workshop)
         aimora_feeder_journey(calculator cableCalculator)
     endif()

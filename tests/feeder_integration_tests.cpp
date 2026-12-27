@@ -14,6 +14,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -40,6 +41,91 @@ using namespace aimora::studio::protocol;
 
 class FeederIntegrationTests final : public QObject {
     Q_OBJECT
+    static void switchContact(StudioMainWindow& window,
+                              ServiceClient& client,
+                              const QString& owner,
+                              bool close,
+                              bool onDrawing) {
+        auto* drawing = window.drawingWorkspace();
+        auto* inspector = window.schemaInspector();
+        const auto settled = [&](const QString& asset) {
+            const auto* doc = inspector->document();
+            return doc && doc->identity.assetId == asset && !doc->revision.isEmpty() &&
+                   !inspector->hasOutstandingWork() && client.pendingRequestCount() == 0;
+        };
+        qInfo() << "Contact selection" << owner << close << onDrawing << window.isActiveWindow()
+                << client.pendingRequestCount();
+        QVERIFY(drawing->replaceSelectionForSemanticIds({owner}));
+        QTRY_VERIFY_WITH_TIMEOUT(settled(owner), 90000);
+        if (onDrawing && owner == QStringLiteral("Q35")) {
+            auto* surface = drawing->interactionSurface();
+            const auto ids = drawing->selection().selectedIds();
+            QCOMPARE(ids.size(), 1);
+            std::optional<QPointF> center;
+            for (const auto& instance : drawing->sceneSurface()->scene()->symbolInstances())
+                if (ids.contains(instance.id))
+                    center = instance.transform.map(QPointF{});
+            QVERIFY(center.has_value());
+            QVERIFY(drawing->replaceSelectionForSemanticIds({QStringLiteral("L35")}));
+            QTRY_VERIFY_WITH_TIMEOUT(settled(QStringLiteral("L35")), 90000);
+            QVERIFY(!drawing->selection().selectedIds().contains(ids.first()));
+            QVERIFY(drawing->zoomToExtents());
+            const QPoint hit =
+                drawing->precisionViewport().pixelPoint(*center, surface->size()).toPoint();
+            QVERIFY(surface->rect().contains(hit));
+            QVERIFY(!surface->childAt(hit));
+            qInfo() << "Contact canvas click" << hit << window.isActiveWindow();
+            QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, hit);
+            QCOMPARE(drawing->selection().selectedIds(), ids);
+            QTRY_VERIFY_WITH_TIMEOUT(settled(owner), 90000);
+            QEvent leave{QEvent::Leave};
+            QApplication::sendEvent(surface, &leave);
+        }
+        const auto key = onDrawing ? QStringLiteral("aimora.canvas.contact.")
+                                   : QStringLiteral("aimora.inspector.contact.");
+        auto* button = window.findChild<QPushButton*>(
+            key + (close ? QStringLiteral("close") : QStringLiteral("open")));
+        auto* label = window.findChild<QLabel*>(key + QStringLiteral("state"));
+        QVERIFY(button && label);
+        const auto hitReady = [&] {
+            const auto point = button->rect().center();
+            return button->isVisible() && button->isEnabled() &&
+                   button->visibleRegion().contains(point) &&
+                   window.childAt(button->mapTo(&window, point)) == button &&
+                   !QApplication::activeModalWidget();
+        };
+        qInfo() << "Contact readiness" << hitReady() << button->geometry()
+                << window.isActiveWindow();
+        QTRY_VERIFY_WITH_TIMEOUT(hitReady() && settled(owner), 90000);
+        if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+            QTRY_VERIFY_WITH_TIMEOUT(window.isActiveWindow(), 90000);
+        const auto from = close ? QStringLiteral("OPEN") : QStringLiteral("CLOSED");
+        const auto to = close ? QStringLiteral("CLOSED") : QStringLiteral("OPEN");
+        QVERIFY(label->text().endsWith(from));
+        const auto revision = window.semanticRevision();
+        const auto inspectionRevision = inspector->document()->revision;
+        QSignalSpy clicked(button, &QPushButton::clicked);
+        QSignalSpy requested(inspector,
+                             &aimora::studio::inspector::SchemaInspectorWidget::contactRequested);
+        qInfo() << "Contact dispatch" << owner << revision << hitReady()
+                << client.pendingRequestCount();
+        QTest::mouseClick(button, Qt::LeftButton);
+        qInfo() << "Contact delivered" << clicked.count() << requested.count()
+                << client.pendingRequestCount() << inspector->hasOutstandingWork();
+        QCOMPARE(clicked.count(), 1);
+        QCOMPARE(requested.count(), 1);
+        QVERIFY(client.pendingRequestCount() > 0 || window.semanticRevision() != revision);
+        QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != revision, 180000);
+        qInfo() << "Contact applied" << owner << window.semanticRevision()
+                << client.pendingRequestCount();
+        QVERIFY(!window.commandAction(QStringView{u"results.last-transient"})->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(label->isVisible() && label->text().endsWith(to), 90000);
+        QVERIFY(!button->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(settled(owner), 90000);
+        QVERIFY(inspector->document()->revision != inspectionRevision);
+        qInfo() << "Contact settled" << owner << to;
+    }
+
     static QString field(QTableWidget& table, const QString& id, int column) {
         QString result;
         for (int i = 0; i < table.rowCount(); ++i) {
@@ -980,6 +1066,12 @@ class FeederIntegrationTests final : public QObject {
         editor(link, state, opened, closed, false);
         if (QTest::currentTestFailed())
             return;
+        switchContact(window, client, link, false, true);
+        if (QTest::currentTestFailed())
+            return;
+        switchContact(window, client, link, true, false);
+        if (QTest::currentTestFailed())
+            return;
         auto* workspace = window.drawingWorkspace();
         auto* surface = workspace->interactionSurface();
         QVERIFY(surface);
@@ -1387,6 +1479,19 @@ class FeederIntegrationTests final : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 30000);
     }
     void operatingPoints() {
+        exerciseFeeder(Journey::Full);
+    }
+    void contactControls() {
+        exerciseFeeder(Journey::Switching);
+    }
+    void contactEditor() {
+        QVERIFY(qEnvironmentVariableIsEmpty("AIMORA_STUDY_SOLVER_PATH"));
+        exerciseFeeder(Journey::Editor);
+    }
+
+  private:
+    enum class Journey { Full, Switching, Editor };
+    void exerciseFeeder(Journey journey) {
         const auto julia = qEnvironmentVariable("AIMORA_NATIVE_JULIA_EXECUTABLE");
         const auto serviceProject = qEnvironmentVariable("AIMORA_NATIVE_SERVICE_PROJECT");
         const auto output = qEnvironmentVariable("AIMORA_EQUIPMENT_CAPTURE_DIRECTORY");
@@ -1397,7 +1502,7 @@ class FeederIntegrationTests final : public QObject {
             QDir(serviceProject)
                 .absoluteFilePath(QStringLiteral("../../AIMORAResources/AIMORACases/examples/core/"
                                                  "balanced_feeder/feeder.aimora.yaml"));
-        QVERIFY2(QFile::copy(example, path), qPrintable(example));
+
         auto configuration = localDrawingServiceConfiguration(julia, serviceProject);
         QVERIFY(configuration.has_value());
         configuration->programArguments.prepend(QStringLiteral("-O0"));
@@ -1415,7 +1520,62 @@ class FeederIntegrationTests final : public QObject {
         window.bindProjectService(&client);
         window.resize(1280, 800);
         window.show();
-        QVERIFY(window.openDrawingProject(path));
+        const auto pump = root.filePath(QStringLiteral("training.aimora.yaml"));
+        const auto training =
+            QDir(serviceProject)
+                .absoluteFilePath(QStringLiteral("../../AIMORAResources/AIMORACases/examples/core/"
+                                                 "industrial_feeder/pump_station.aimora.yaml"));
+        QVERIFY(QFile::copy(training, pump));
+        QVERIFY(window.openDrawingProject(pump));
+        auto* studyCopy = window.findChild<QPushButton*>(QStringLiteral("aimora.canvas.studyCopy"));
+        QVERIFY(studyCopy);
+        QTRY_VERIFY_WITH_TIMEOUT(studyCopy->isVisible(), 300000);
+        const auto requestCopy = [&](bool accept, const QString& name) {
+            QObject context;
+            bool seen = false;
+            QTimer::singleShot(0, &context, [&]() {
+                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                seen = true;
+                if (accept) {
+                    dialog->setTextValue(name);
+                    dialog->accept();
+                } else {
+                    dialog->reject();
+                }
+            });
+            QTest::mouseClick(studyCopy, Qt::LeftButton);
+            QVERIFY(seen);
+        };
+        const auto feederName = QStringLiteral("feeder");
+        requestCopy(false, feederName);
+        QVERIFY(!QFileInfo::exists(path));
+        const auto trainingRevision = window.semanticRevision();
+        requestCopy(true, QStringLiteral("delayed"));
+        QCOMPARE(client.pendingRequestCount(), qsizetype{1});
+        window.setWindowModified(true);
+        QTRY_COMPARE_WITH_TIMEOUT(client.pendingRequestCount(), qsizetype{0}, 300000);
+        QVERIFY(QFileInfo::exists(root.filePath(QStringLiteral("delayed.aimora.yaml"))));
+        QVERIFY(replies.last().at(2).toJsonObject().value(QStringLiteral("closed")).toBool());
+        QVERIFY(window.isWindowModified());
+        QCOMPARE(window.semanticRevision(), trainingRevision);
+        QCOMPARE(window.windowFilePath(), QFileInfo(pump).canonicalFilePath());
+        QTest::mouseClick(studyCopy, Qt::LeftButton);
+        QCOMPARE(client.pendingRequestCount(), qsizetype{0});
+        window.setWindowModified(false);
+        replies.clear();
+        requestCopy(true, feederName);
+        QTRY_VERIFY_WITH_TIMEOUT(window.windowFilePath() == QFileInfo(path).canonicalFilePath() &&
+                                     !studyCopy->isVisible() && QFileInfo::exists(path),
+                                 300000);
+        const auto bytes = [](const QString& file) {
+            QFile f(file);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+        };
+        QVERIFY(!bytes(example).isEmpty());
+        QCOMPARE(bytes(example), bytes(path));
+        QCOMPARE(bytes(training), bytes(pump));
+
         QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 300000);
         auto* run = window.commandAction(QStringView{u"study.run-transient"});
         auto* setup = window.commandAction(QStringView{u"study.transient-setup"});
@@ -1439,6 +1599,7 @@ class FeederIntegrationTests final : public QObject {
                 if (!supplied) {
                     auto* reason = dialog->findChild<QLabel*>(QStringLiteral("feeder.guidance"));
                     QVERIFY(reason && reason->isVisible());
+                    QVERIFY(reason->text().contains(QStringLiteral("Unsupplied loads: L35")));
                     QVERIFY(reason->height() >= reason->heightForWidth(reason->width()));
                     for (const auto& bus :
                          {QStringLiteral("bus.w35"), QStringLiteral("bus.load35")})
@@ -1610,11 +1771,173 @@ class FeederIntegrationTests final : public QObject {
         };
         const auto base = QStringLiteral("Base");
         const auto peak = QStringLiteral("Peak");
+        const auto showPanel = [&] {
+            replies.clear();
+            bool switched = false;
+            for (auto* action : window.findChildren<QAction*>()) {
+                if (action->text() == QStringLiteral("Panel LP-2 outgoing ways · model") &&
+                    action->isEnabled()) {
+                    action->trigger();
+                    switched = true;
+                    break;
+                }
+            }
+            QVERIFY(switched);
+            QTRY_COMPARE_WITH_TIMEOUT(opened().value(QStringLiteral("drawing_view_id")).toString(),
+                                      QStringLiteral("model.panel"),
+                                      180000);
+        };
         const auto before = window.semanticRevision();
-        solve(base, 0.39259685, 55.70873, QStringLiteral("base"));
-        solve(peak, 0.38850879, 83.70728, QStringLiteral("peak"), Activation::KeypadEnter);
+        if (journey != Journey::Editor) {
+            solve(base, 0.39259685, 55.70873, QStringLiteral("base"));
+            solve(peak, 0.38850879, 83.70728, QStringLiteral("peak"), Activation::KeypadEnter);
+        }
         if (QTest::currentTestFailed())
             return;
+        if (journey != Journey::Full) {
+            showPanel();
+            auto* drawing = window.drawingWorkspace();
+            auto* surface = drawing->interactionSurface();
+            const auto photograph = [&](const QString& state) {
+                auto* label =
+                    window.findChild<QLabel*>(QStringLiteral("aimora.canvas.contact.state"));
+                QVERIFY(label);
+                QVERIFY(drawing->replaceSelectionForSemanticIds({QStringLiteral("Q35")}));
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    label->isVisible() && label->text() == QStringLiteral("Q35 · ") + state, 90000);
+                QVERIFY(drawing->zoomToExtents());
+                QEvent leave{QEvent::Leave};
+                QApplication::sendEvent(surface, &leave);
+                const auto captureState = [&](bool selected, bool detail = false) {
+                    for (auto mode : {aimora::studio::themes::ThemeMode::Light,
+                                      aimora::studio::themes::ThemeMode::Dark}) {
+                        auto* rendered = drawing->sceneSurface();
+                        const auto frame = rendered->statistics().renderedFrames;
+                        const bool changing = theme.effectiveMode() != mode;
+                        theme.setRequestedMode(mode);
+                        if (changing &&
+                            rendered->backend() ==
+                                aimora::studio::renderer::RendererBackend::AcceleratedRhi)
+                            QTRY_VERIFY(rendered->statistics().renderedFrames > frame);
+                        qInfo() << "Contact renderer" << int(rendered->backend())
+                                << rendered->statistics().renderedFrames;
+                        const auto suffix = mode == aimora::studio::themes::ThemeMode::Light
+                                                ? QStringLiteral("-light.png")
+                                                : QStringLiteral("-dark.png");
+                        if (selected) {
+                            auto* preview = window.findChild<QLabel*>(
+                                QStringLiteral("aimora.inspector.model.symbol"));
+                            QVERIFY(preview && preview->isVisible());
+                            const auto icon = preview->pixmap().toImage();
+                            double ratio = 0;
+                            for (int x = 0; x < icon.width(); ++x)
+                                for (int y = 0; y < icon.height(); ++y) {
+                                    const auto ink = icon.pixelColor(x, y);
+                                    if (ink.alpha() > 190)
+                                        ratio = std::max(
+                                            ratio,
+                                            aimora::studio::themes::contrastRatio(
+                                                ink, preview->palette().color(QPalette::Window)));
+                                }
+                            qInfo() << "Q35 model preview contrast" << suffix << ratio;
+                            QVERIFY(ratio >= 3.0);
+                        }
+                        const auto picture = window.grab();
+                        if (!output.isEmpty())
+                            QVERIFY(picture.save(QDir(output).filePath(
+                                state + (detail ? QStringLiteral("-detail") : QString{}) +
+                                (selected ? QStringLiteral("-selected")
+                                          : QStringLiteral("-plain")) +
+                                suffix)));
+                        if (!selected) {
+                            const auto image = picture.toImage();
+                            const auto pos =
+                                surface->mapTo(&window,
+                                               drawing->precisionViewport()
+                                                   .pixelPoint(QPointF(450, 250), surface->size())
+                                                   .toPoint());
+                            const auto dpr = picture.devicePixelRatio();
+                            const auto center = (QPointF(pos) * dpr).toPoint();
+                            const int extent = qCeil(2 * dpr);
+                            double contrast = 0;
+                            for (int x = -extent; x <= extent; ++x)
+                                for (int y = -extent; y <= extent; ++y) {
+                                    const auto pixel = center + QPoint(x, y);
+                                    QVERIFY(image.valid(pixel));
+                                    contrast = std::max(contrast,
+                                                        aimora::studio::themes::contrastRatio(
+                                                            image.pixelColor(pixel),
+                                                            drawing->themeTokens().canvas));
+                                }
+                            qInfo() << "Q35 incoming lead contrast" << suffix << contrast << pos;
+                            QVERIFY(contrast >= 3.0);
+                        }
+                    }
+                };
+                captureState(true);
+                QVERIFY(drawing->zoomToSelection());
+                captureState(true, true);
+                QVERIFY(drawing->zoomToExtents());
+                QVERIFY(drawing->replaceSelectionForSemanticIds({QStringLiteral("L35")}));
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    !label->isVisible() && window.schemaInspector()->document() &&
+                        window.schemaInspector()->document()->identity.assetId ==
+                            QStringLiteral("L35"),
+                    90000);
+                captureState(false);
+            };
+            photograph(QStringLiteral("CLOSED"));
+            if (QTest::currentTestFailed())
+                return;
+            switchContact(window, client, QStringLiteral("Q35"), false, true);
+            if (QTest::currentTestFailed())
+                return;
+            photograph(QStringLiteral("OPEN"));
+            if (QTest::currentTestFailed())
+                return;
+            choose(base, false, false);
+            choose(peak, false, false);
+            const auto replay = [&](QStringView key, const QString& state) {
+                auto* action = window.commandAction(key);
+                QVERIFY(action && action->isEnabled());
+                const auto prior = window.semanticRevision();
+                action->trigger();
+                QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != prior, 180000);
+                QVERIFY(!results->isEnabled());
+                QVERIFY(drawing->replaceSelectionForSemanticIds({QStringLiteral("Q35")}));
+                auto* label =
+                    window.findChild<QLabel*>(QStringLiteral("aimora.canvas.contact.state"));
+                QTRY_VERIFY_WITH_TIMEOUT(
+                    label && label->isVisible() && label->text().endsWith(state), 90000);
+            };
+            replay(u"edit.undo", QStringLiteral("CLOSED"));
+            replay(u"edit.redo", QStringLiteral("OPEN"));
+            if (QTest::currentTestFailed())
+                return;
+            QVERIFY(window.saveDrawingProject());
+            QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 180000);
+            const auto saved = root.filePath(QStringLiteral("open.aimora.yaml"));
+            QVERIFY(QFile::copy(path, saved));
+            replies.clear();
+            QVERIFY(window.openDrawingProject(saved));
+            QTRY_VERIFY_WITH_TIMEOUT(!opened().isEmpty(), 240000);
+            QVERIFY(!results->isEnabled());
+            choose(base, false, false);
+            if (opened().value(QStringLiteral("drawing_view_id")).toString() !=
+                QStringLiteral("model.panel"))
+                showPanel();
+            switchContact(window, client, QStringLiteral("Q35"), true, false);
+            if (journey != Journey::Editor) {
+                solve(base, 0.39259685, 55.70873, QStringLiteral("restored-base"));
+                solve(peak, 0.38850879, 83.70728, QStringLiteral("restored-peak"));
+            } else {
+                QVERIFY(!results->isEnabled());
+                QVERIFY(run->isEnabled());
+            }
+            service.stop();
+            QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 15000);
+            return;
+        }
         choose(base, true);
         QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
         QVERIFY(!results->isEnabled());
@@ -1655,20 +1978,7 @@ class FeederIntegrationTests final : public QObject {
             }
         };
         capture(QStringLiteral("overview"));
-        replies.clear();
-        bool switched = false;
-        for (auto* action : window.findChildren<QAction*>()) {
-            if (action->text() == QStringLiteral("Panel LP-2 outgoing ways · model") &&
-                action->isEnabled()) {
-                action->trigger();
-                switched = true;
-                break;
-            }
-        }
-        QVERIFY(switched);
-        QTRY_COMPARE_WITH_TIMEOUT(opened().value(QStringLiteral("drawing_view_id")).toString(),
-                                  QStringLiteral("model.panel"),
-                                  180000);
+        showPanel();
         QVERIFY(QJsonDocument(opened()).toJson().contains("To  393.22 V  210.63 A"));
         capture(QStringLiteral("panel"));
         // Reopening the cached table on LP-2 must not restore the overview scene.
@@ -1698,6 +2008,15 @@ class FeederIntegrationTests final : public QObject {
             const auto* doc = inspector->document();
             embedded =
                 inspector->findChild<QPushButton*>(QStringLiteral("aimora.inspector.calculate"));
+            if (doc && doc->identity.assetId == QStringLiteral("L35") && embedded) {
+                for (auto* parent = embedded->parentWidget(); parent;
+                     parent = parent->parentWidget()) {
+                    if (auto* area = qobject_cast<QScrollArea*>(parent)) {
+                        area->ensureWidgetVisible(embedded, 0, 20);
+                        break;
+                    }
+                }
+            }
             return doc && doc->identity.assetId == QStringLiteral("L35") && embedded &&
                    embedded->isEnabled() && embedded->isVisible() &&
                    embedded->visibleRegion().contains(embedded->rect().center()) &&
@@ -1705,6 +2024,8 @@ class FeederIntegrationTests final : public QObject {
                        embedded;
         };
         QTRY_VERIFY_WITH_TIMEOUT(ready(), 90000);
+        qInfo() << "L35 calculator hit" << embedded->geometry()
+                << embedded->visibleRegion().boundingRect();
         bool previewed = false;
         {
             QObject interaction;
@@ -1859,6 +2180,38 @@ class FeederIntegrationTests final : public QObject {
         changeBreaker(isolated, closed);
         if (QTest::currentTestFailed())
             return;
+        const auto q35 = QStringLiteral("Q35");
+        switchContact(window, client, q35, false, true);
+        if (QTest::currentTestFailed())
+            return;
+        choose(base, false, false);
+        for (auto mode :
+             {aimora::studio::themes::ThemeMode::Light, aimora::studio::themes::ThemeMode::Dark}) {
+            theme.setRequestedMode(mode);
+            const auto captureContact = [&](const QString& state) {
+                if (!output.isEmpty()) {
+                    const auto suffix = mode == aimora::studio::themes::ThemeMode::Light
+                                            ? QStringLiteral("-light.png")
+                                            : QStringLiteral("-dark.png");
+                    QVERIFY(window.grab().save(QDir(output).filePath(state + suffix)));
+                }
+            };
+            const auto position = [&] {
+                return window.findChild<QLabel*>(QStringLiteral("aimora.canvas.contact.state"))
+                    ->text();
+            };
+            QCOMPARE(position(), QStringLiteral("Q35 · OPEN"));
+            captureContact(QStringLiteral("Q35-open"));
+            switchContact(window, client, q35, true, false);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(position(), QStringLiteral("Q35 · CLOSED"));
+            captureContact(QStringLiteral("Q35-closed"));
+            if (mode == aimora::studio::themes::ThemeMode::Light)
+                switchContact(window, client, q35, false, true);
+            if (QTest::currentTestFailed())
+                return;
+        }
         solve(base, 0.39179711, 60.18036, QStringLiteral("reclosed"));
         service.stop();
         QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Stopped, 15000);

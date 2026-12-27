@@ -8,6 +8,7 @@ on:
       - packages/catalog/**
       - packages/commands/**
       - packages/inspector/**
+      - packages/renderer/**
       - packages/shell/**
       - tests/CMakeLists.txt
       - tests/connected_equipment.py
@@ -33,7 +34,7 @@ jobs:
       JULIA_NUM_PRECOMPILE_TASKS: "1"
       OPENBLAS_NUM_THREADS: "1"
       QT_QPA_PLATFORM: offscreen
-      PLATFORM_SHA: "bbc54bece934d253d25b382e3455f5cfba7230b5"
+      PLATFORM_SHA: "3f7fd5f93fc00cab9bc0522af3d0474ec76577cf"
       RESOURCES_SHA: "c70646d63ce8dad9692d0cf338ac888858f6073d"
       ENGINE_SHA: "c6b452fba1c348b6185bfd0745d049ec8b213dc5"
     steps:
@@ -149,6 +150,8 @@ jobs:
         run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]load-draft$"
       - name: Verify fixed terminal editor and island refusal without a solver
         run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]fixed-terminal-editor$"
+      - name: Verify the feeder copy, breaker contacts and island refusal without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]contact-editor$"
       - name: Require connected Qt journey blank
         run: python AIMORAStudio/tests/connected_equipment.py blank
       - name: Summarize blank outcomes

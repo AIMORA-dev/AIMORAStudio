@@ -793,18 +793,22 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
         }
 
         painter.setBrush(Qt::NoBrush);
-        QPen guidePen{tokens_.accent, 1.0, Qt::DashLine};
-        guidePen.setCosmetic(true);
-        painter.setPen(guidePen);
-        for (const commands::AlignmentGuide& guide : pointerSnap_.guides) {
-            if (guide.orientation == Qt::Vertical) {
-                const qreal x =
-                    precisionViewport_.pixelPoint(QPointF{guide.coordinate, 0.0}, pixelExtent).x();
-                painter.drawLine(QPointF{x, 0.0}, QPointF{x, pixelExtent.height()});
-            } else {
-                const qreal y =
-                    precisionViewport_.pixelPoint(QPointF{0.0, guide.coordinate}, pixelExtent).y();
-                painter.drawLine(QPointF{0.0, y}, QPointF{pixelExtent.width(), y});
+        if (pointerAvailable_) {
+            QPen guidePen{tokens_.accent, 1.0, Qt::DashLine};
+            guidePen.setCosmetic(true);
+            painter.setPen(guidePen);
+            for (const commands::AlignmentGuide& guide : pointerSnap_.guides) {
+                if (guide.orientation == Qt::Vertical) {
+                    const qreal x =
+                        precisionViewport_.pixelPoint(QPointF{guide.coordinate, 0.0}, pixelExtent)
+                            .x();
+                    painter.drawLine(QPointF{x, 0.0}, QPointF{x, pixelExtent.height()});
+                } else {
+                    const qreal y =
+                        precisionViewport_.pixelPoint(QPointF{0.0, guide.coordinate}, pixelExtent)
+                            .y();
+                    painter.drawLine(QPointF{0.0, y}, QPointF{pixelExtent.width(), y});
+                }
             }
         }
 
@@ -966,6 +970,10 @@ DrawingWorkspace::DrawingWorkspace(QWidget* parent) : QWidget{parent} {
             painter.setPen(QPen{tokens_.accent, 1.0});
             painter.setBrush(handle.kind == commands::EditHandleKind::Grip ? tokens_.canvas
                                                                            : tokens_.accent);
+            // The fitted contact blade can be smaller than a filled move diamond.
+            if (selectedIds.size() == 1 && !contactOwner_.isEmpty() &&
+                semanticItemIds_.value(handle.itemId) == contactOwner_)
+                painter.setBrush(Qt::NoBrush);
             if (handle.kind == commands::EditHandleKind::Grip) {
                 painter.drawRect(QRectF{pixel - QPointF{gripRadiusPixels, gripRadiusPixels},
                                         QSizeF{gripRadiusPixels * 2.0, gripRadiusPixels * 2.0}});
@@ -1227,6 +1235,13 @@ void DrawingWorkspace::setSemanticMemberIds(QHash<quint64, QString> semanticMemb
         }
     }
     semanticMemberIds_ = std::move(semanticMemberIds);
+}
+
+void DrawingWorkspace::setContactOwner(const QString& owner) {
+    if (owner == contactOwner_)
+        return;
+    contactOwner_ = owner;
+    interactionSurface_->update();
 }
 
 void DrawingWorkspace::setEditableTextIds(QSet<quint64> editableTextIds) {

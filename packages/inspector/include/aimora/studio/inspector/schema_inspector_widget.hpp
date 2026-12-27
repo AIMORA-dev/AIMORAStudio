@@ -30,9 +30,13 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] bool setDocument(const QJsonObject& object);
     void clearInspection();
     void setTransformBlocker(const QString& reason);
+    void refreshModelIcons();
     void setModelIconProvider(std::function<QIcon(const QJsonObject&)> provider);
     void showPlacementModels(const QJsonArray& models, const QString& query);
     void clearPlacementModels();
+    [[nodiscard]] QWidget* createContactBar(QWidget* parent, bool onDrawing);
+    void operateContact(bool close);
+    [[nodiscard]] bool hasOutstandingWork() const noexcept;
 
     [[nodiscard]] const InspectionDocument* document() const noexcept;
     [[nodiscard]] bool hasLocalEdits() const noexcept;
@@ -40,6 +44,8 @@ class SchemaInspectorWidget final : public QWidget {
     [[nodiscard]] QString statusMessage() const;
 
   signals:
+    void contactRequested(bool close);
+    void contactAvailabilityChanged(const QString& owner, const QString& state, bool available);
     void calculationRequested(const QString& path);
     void equipmentTransformRequested(bool scale);
     void pendingModelChanged(const QString& projection, const QJsonObject& option);

@@ -589,6 +589,7 @@ class RhiGeometryWidget final : public QRhiWidget {
         blend.srcAlpha = QRhiGraphicsPipeline::One;
         blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
         pipeline_->setTargetBlends({blend});
+        pipeline_->setSampleCount(renderTarget()->sampleCount());
         pipeline_->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
         if (!pipeline_->create()) {
             requestFailure();

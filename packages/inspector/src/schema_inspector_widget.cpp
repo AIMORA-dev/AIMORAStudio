@@ -285,6 +285,7 @@ SchemaInspectorWidget::SchemaInspectorWidget(QWidget* parent)
     state_->statusLabel->setTextInteractionFlags(Qt::TextSelectableByKeyboard);
     state_->statusLabel->setObjectName(QStringLiteral("aimora.inspector.status"));
     rootLayout->addWidget(state_->statusLabel);
+    rootLayout->addWidget(createContactBar(this, false));
 
     auto* scrollArea = new QScrollArea{this};
     scrollArea->setWidgetResizable(true);
@@ -472,6 +473,22 @@ QString SchemaInspectorWidget::statusMessage() const {
 void SchemaInspectorWidget::setModelIconProvider(
     std::function<QIcon(const QJsonObject&)> provider) {
     state_->iconProvider = std::move(provider);
+}
+
+void SchemaInspectorWidget::refreshModelIcons() {
+    if (!state_->iconProvider)
+        return;
+    auto* combo =
+        qobject_cast<QComboBox*>(state_->editors.value(QStringLiteral("model.id")).editor);
+    if (!combo)
+        return;
+    for (const auto option : std::as_const(state_->models)) {
+        const auto model = option.toObject();
+        const auto index = combo->findData(model.value(QStringLiteral("id")).toVariant());
+        if (index >= 0)
+            combo->setItemIcon(index, state_->iconProvider(model));
+    }
+    previewSelectedModel();
 }
 
 void SchemaInspectorWidget::clearPlacementModels() {
@@ -985,10 +1002,87 @@ void SchemaInspectorWidget::setTransformBlocker(const QString& reason) {
     }
 }
 
+QWidget* SchemaInspectorWidget::createContactBar(QWidget* parent, bool onDrawing) {
+    auto* bar = new QWidget(parent);
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* position = new QLabel(bar);
+    position->setTextFormat(Qt::PlainText);
+    auto* open = new QPushButton(tr("Open"), bar);
+    auto* close = new QPushButton(tr("Close"), bar);
+    const auto prefix = onDrawing ? QStringLiteral("aimora.canvas.contact.")
+                                  : QStringLiteral("aimora.inspector.contact.");
+    open->setObjectName(prefix + QStringLiteral("open"));
+    close->setObjectName(prefix + QStringLiteral("close"));
+    position->setObjectName(prefix + QStringLiteral("state"));
+    row->addWidget(position);
+    row->addWidget(open);
+    row->addWidget(close);
+    bar->hide();
+    connect(open, &QPushButton::clicked, this, [this] { emit contactRequested(false); });
+    connect(close, &QPushButton::clicked, this, [this] { emit contactRequested(true); });
+    connect(this,
+            &SchemaInspectorWidget::contactAvailabilityChanged,
+            bar,
+            [bar, position, open, close, onDrawing](
+                const QString& owner, const QString& state, bool available) {
+                position->setText(onDrawing ? owner + QStringLiteral(" · ") + state : state);
+                open->setEnabled(available && state == QStringLiteral("CLOSED"));
+                close->setEnabled(available && state == QStringLiteral("OPEN"));
+                bar->setVisible(!state.isEmpty());
+                if (onDrawing) {
+                    bar->adjustSize();
+                    bar->raise();
+                }
+            });
+    return bar;
+}
+
+bool SchemaInspectorWidget::hasOutstandingWork() const noexcept {
+    return hasLocalEdits() || !state_->changedEditors.isEmpty() || !state_->pending.isEmpty();
+}
+
+void SchemaInspectorWidget::operateContact(bool close) {
+    if (!document() || state_->stale || !state_->pending.isEmpty() || hasLocalEdits() ||
+        !state_->changedEditors.isEmpty() || document()->selectionCount != 1 || !state_->client ||
+        !state_->client->isReady())
+        return;
+    const bool breaker = document()->values.contains(QStringLiteral("contact.position"));
+    const auto path = breaker ? QStringLiteral("model.id") : QStringLiteral("terminal.closed");
+    const auto binding = state_->editors.value(path);
+    auto* selector = qobject_cast<QComboBox*>(binding.editor);
+    if (!selector || binding.field.readOnly || !selector->isEnabled())
+        return;
+    const auto prefix = breaker ? QStringLiteral("breaker.rated_") : QString{};
+    const auto target = prefix + (close ? QStringLiteral("closed") : QStringLiteral("open"));
+    const auto previous = prefix + (close ? QStringLiteral("open") : QStringLiteral("closed"));
+    const int index = selector->findData(target);
+    if (index < 0 || selector->currentData().toString() != previous ||
+        document()->values.value(path).value.toString() != previous)
+        return;
+    selector->setCurrentIndex(index);
+    submitCommit();
+}
+
 void SchemaInspectorWidget::updateActions() {
     const bool available = state_->document.has_value();
     const bool pending = !state_->pending.isEmpty();
     const bool connected = state_->client != nullptr && state_->client->isReady();
+    QString position;
+    QString owner;
+    if (available && document()->selectionCount == 1) {
+        const auto key = QStringLiteral("terminal.closed");
+        if (document()->values.contains(QStringLiteral("contact.position")))
+            position =
+                document()->values.value(QStringLiteral("contact.position")).value.toString();
+        else if (state_->editors.contains(key) && !state_->editors.value(key).field.readOnly)
+            position = document()->values.value(key).value.toString().toUpper();
+        owner = document()->identity.assetId;
+    }
+    emit contactAvailabilityChanged(owner,
+                                    position,
+                                    connected && !pending && !state_->stale && !hasLocalEdits() &&
+                                        state_->changedEditors.isEmpty());
     QString reason = state_->transformBlocker;
     if (!connected || !available || state_->stale)
         reason = tr("Reload the selected equipment from the project service.");

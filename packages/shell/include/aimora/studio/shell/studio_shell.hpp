@@ -84,6 +84,7 @@ class DrawingWorkspace final : public QWidget {
     void setElectricalPortSnaps(QVector<commands::SnapCandidate> ports);
     void setSemanticItemIds(QHash<quint64, QString> semanticItemIds);
     void setSemanticMemberIds(QHash<quint64, QString> semanticMemberIds);
+    void setContactOwner(const QString& owner);
     void setEditableTextIds(QSet<quint64> editableTextIds);
     [[nodiscard]] bool replaceSelectionForSemanticIds(const QStringList& semanticIds,
                                                       bool includeBlockMembers = false);
@@ -171,6 +172,7 @@ class DrawingWorkspace final : public QWidget {
     QHash<quint64, QString> routeNodes_;
     QVector<QPointF> branchPoints_;
     QHash<quint64, QString> semanticItemIds_;
+    QString contactOwner_;
     QHash<quint64, QString> semanticMemberIds_;
     QSet<quint64> editableTextIds_;
     QStringList commandSemanticIds_;
@@ -389,6 +391,8 @@ class StudioMainWindow final : public QMainWindow {
     protocol::ServiceClient* projectClient_ = nullptr;
     QString pendingProjectOpen_;
     QString pendingProjectPath_;
+    QString copySourceRevision_;
+    QString copySourceProject_;
     QString pendingProjectSave_;
     bool closeAfterProjectSave_{false};
     QString pendingTransientStudy_;

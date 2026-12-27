@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
@@ -138,6 +139,88 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
     configureWindow();
     createMenus();
     createPanels();
+    auto* contacts =
+        schemaInspector_->createContactBar(drawingWorkspace_->interactionSurface(), true);
+    contacts->move(8, 44);
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::contactAvailabilityChanged,
+            drawingWorkspace_,
+            [this](const QString& owner, const QString& state, bool) {
+                drawingWorkspace_->setContactOwner(state.isEmpty() ? QString{} : owner);
+            });
+    connect(schemaInspector_,
+            &inspector::SchemaInspectorWidget::contactRequested,
+            this,
+            [this](bool close) {
+                const auto* doc = schemaInspector_->document();
+                const auto selected =
+                    drawingInspectionIdentity(drawingWorkspace_->selection().selectedIds());
+                if (!doc || !selected || selected->assetId != doc->identity.assetId ||
+                    selected->projectionId != doc->identity.projectionId ||
+                    selected->viewId != doc->identity.viewId ||
+                    selected->projectId != doc->identity.projectId ||
+                    doc->identity.projectId != semanticProjectId_ ||
+                    !pendingProjectOpen_.isEmpty() || !pendingProjectSave_.isEmpty() ||
+                    !pendingSemanticRequests_.isEmpty() || !pendingTransientStudy_.isEmpty()) {
+                    statusBar()->showMessage(
+                        tr("Finish the current operation and reselect the switch."));
+                    return;
+                }
+                schemaInspector_->operateContact(close);
+            });
+    auto* training = new QPushButton(tr("Training drawing · Create a study-ready feeder…"),
+                                     drawingWorkspace_->interactionSurface());
+    training->setObjectName(QStringLiteral("aimora.canvas.studyCopy"));
+    training->move(8, 84);
+    training->adjustSize();
+    training->hide();
+    connect(training, &QPushButton::clicked, this, [this] {
+        const auto ready = [this] {
+            return !isWindowModified() && !schemaInspector_->hasOutstandingWork() &&
+                   projectClient_ && projectClient_->pendingRequestCount() == 0 &&
+                   projectClient_->isReady() && pendingProjectOpen_.isEmpty() &&
+                   pendingProjectSave_.isEmpty() && pendingSemanticRequests_.isEmpty() &&
+                   pendingTransientStudy_.isEmpty() && !windowFilePath().isEmpty();
+        };
+        if (!ready()) {
+            statusBar()->showMessage(
+                tr("Save your drawing and finish pending edits before opening another project."));
+            return;
+        }
+        const auto revision = semanticRevision_;
+        const auto original = windowFilePath();
+        bool accepted = false;
+        const auto name =
+            QInputDialog::getText(
+                this,
+                tr("Create Balanced Feeder"),
+                tr("The supplied Pump Station drawing is for training and shows Q35 as an unwired "
+                   "spare.\n"
+                   "Create a separate 400 V feeder with connected Q35 and L35 in this folder.\n"
+                   "New filename without the .aimora.yaml extension"),
+                QLineEdit::Normal,
+                QStringLiteral("Balanced Feeder"),
+                &accepted)
+                .trimmed();
+        if (!accepted || !ready() || revision != semanticRevision_ || original != windowFilePath())
+            return;
+        if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
+            statusBar()->showMessage(tr("Enter a filename without a directory."));
+            return;
+        }
+        const auto path = QFileInfo(original).dir().filePath(name + QStringLiteral(".aimora.yaml"));
+        pendingProjectOpen_ = projectClient_->sendRequest(
+            protocol::generated::Method::ProjectCreate,
+            {{QStringLiteral("path"), path},
+             {QStringLiteral("name"), name},
+             {QStringLiteral("mode"), QStringLiteral("industrial_feeder")}});
+        if (!pendingProjectOpen_.isEmpty()) {
+            pendingProjectPath_ = path;
+            copySourceRevision_ = revision;
+            copySourceProject_ = semanticProjectId_;
+        } else
+            statusBar()->showMessage(tr("Could not request the feeder copy."));
+    });
     static_cast<void>(
         drawingWorkspace_->setCustomCommandAliases(workspaceSettings_.customCommandAliases()));
     refreshDrawingAliasLabels();
@@ -430,6 +513,7 @@ StudioMainWindow::StudioMainWindow(themes::ThemeController& themeController,
             this,
             [this](themes::ThemeMode, themes::ThemeMode) {
                 updateTheme();
+                schemaInspector_->refreshModelIcons();
                 updateThemeActions();
             });
     updateTheme();
@@ -503,12 +587,15 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
     }
     pendingProjectOpen_.clear();
     pendingProjectPath_.clear();
+    copySourceProject_.clear();
+    copySourceRevision_.clear();
     pendingProjectSave_.clear();
     closeAfterProjectSave_ = false;
     pendingTransientStudy_.clear();
     catalogLibrary_->setPlacementContext({});
     drawingWorkspace_->setEquipmentContext({});
     transientSetup_ = {};
+    drawingWorkspace_->findChild<QPushButton*>(QStringLiteral("aimora.canvas.studyCopy"))->hide();
     lastTransientResult_ = {};
     updateTransientStudy({});
     commandAction(QStringView{u"results.last-transient"})->setEnabled(false);
@@ -590,6 +677,27 @@ void StudioMainWindow::bindProjectService(protocol::ServiceClient* client) {
             }
             pendingProjectOpen_.clear();
             const QString openedPath = std::exchange(pendingProjectPath_, {});
+            const auto prior = std::exchange(copySourceRevision_, {});
+            const auto source = std::exchange(copySourceProject_, {});
+            if (ok && !prior.isEmpty() &&
+                (source != semanticProjectId_ || prior != semanticRevision_ || isWindowModified() ||
+                 schemaInspector_->hasOutstandingWork() || !pendingSemanticRequests_.isEmpty() ||
+                 !pendingProjectSave_.isEmpty() || !pendingTransientStudy_.isEmpty() ||
+                 client->pendingRequestCount() != 0)) {
+                const auto unused = result.value(QStringLiteral("project_id")).toString();
+                if (unused.isEmpty() || unused == semanticProjectId_ || unused == source ||
+                    client
+                        ->sendRequest(protocol::generated::Method::ProjectClose,
+                                      {{QStringLiteral("project_id"), unused}})
+                        .isEmpty()) {
+                    statusBar()->showMessage(
+                        tr("Created %1. Could not release the unused session.").arg(openedPath));
+                    return;
+                }
+                statusBar()->showMessage(
+                    tr("Created %1. Finish your current edits before opening it.").arg(openedPath));
+                return;
+            }
             if (!ok) {
                 QMessageBox::warning(this, tr("Open Project"), errorMessage);
                 return;
@@ -746,6 +854,10 @@ void StudioMainWindow::updateProjectBrowser(const QJsonArray& rows) {
 
 void StudioMainWindow::updateTransientStudy(const QJsonObject& result) {
     if (result.contains(QStringLiteral("can_run_transient"))) {
+        auto* training =
+            drawingWorkspace_->findChild<QPushButton*>(QStringLiteral("aimora.canvas.studyCopy"));
+        training->setVisible(result.value(QStringLiteral("training_drawing")).toString() ==
+                             QStringLiteral("pump_station"));
         transientSetup_ = QJsonObject{
             {QStringLiteral("can_edit_demand"), result.value(QStringLiteral("can_edit_demand"))},
             {QStringLiteral("conductor_feeder"), result.value(QStringLiteral("conductor_feeder"))},
