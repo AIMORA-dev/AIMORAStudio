@@ -90,8 +90,10 @@ class ServiceProcess final : public QObject {
     void forceStop();
     void handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void cleanupSession();
+    void finalizeStoppedState();
     static void configureProcessTree(QProcess* process);
-    static void killProcessTree(QProcess* process, void*& jobHandle);
+    static void killProcessTree(QProcess* process, void*& jobHandle, qint64& processGroupId);
+    static bool processGroupAlive(qint64 processGroupId);
     static void assignProcessToJob(QProcess* process, void*& jobHandle);
     static void closeJobHandle(void*& jobHandle);
     [[nodiscard]] static QByteArray createSessionToken();
@@ -101,6 +103,8 @@ class ServiceProcess final : public QObject {
     QProcess* process_{nullptr};
     void* provisionJobHandle_{nullptr};
     void* serviceJobHandle_{nullptr};
+    qint64 provisionProcessGroupId_{0};
+    qint64 serviceProcessGroupId_{0};
     QElapsedTimer provisionElapsed_;
     QElapsedTimer startupElapsed_;
     QTimer* provisionTimer_{nullptr};
@@ -109,6 +113,7 @@ class ServiceProcess final : public QObject {
     std::unique_ptr<QTemporaryDir> sessionDirectory_;
     ServiceClient* client_{nullptr};
     QByteArray stdoutBuffer_;
+    QByteArray provisionStderrBuffer_;
     QString endpoint_;
     QString tokenFilePath_;
     QByteArray sessionToken_;

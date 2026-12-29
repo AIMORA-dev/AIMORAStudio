@@ -296,6 +296,73 @@ class ServiceLaunchTests final : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Stopped, 4000);
         QTRY_VERIFY_WITH_TIMEOUT(!processIsAlive(childPid), 4000);
     }
+
+    void provisioningSplitStderrPreservesFailureCode() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments =
+            QStringList{QStringLiteral("--fail-provision-split-stderr")};
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 5000;
+        configuration.startupTimeoutMs = 5000;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        QSignalSpy failures{&process, &ServiceProcess::failed};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Failed, 4000);
+        QCOMPARE(process.failureCode(), QStringLiteral("SERVICE_PROVISION_PRECOMPILE_FAILED"));
+        QCOMPARE(failures.count(), 1);
+    }
+
+#if defined(Q_OS_UNIX)
+    void provisioningCancellationEscalatesToSigtermIgnoringChild() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString pidFilePath = root.filePath(QStringLiteral("stubborn-child.pid"));
+
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationFilePath();
+        configuration.provisionArguments = QStringList{
+            QStringLiteral("--hang-provision-with-sigterm-ignoring-child"),
+            pidFilePath,
+        };
+        configuration.programArguments =
+            QStringList{QStringLiteral("--exit-service-without-ready")};
+        configuration.allowedRoots = QStringList{root.path()};
+        configuration.provisionTimeoutMs = 10000;
+        configuration.startupTimeoutMs = 5000;
+        configuration.shutdownTimeoutMs = 250;
+        configuration.maximumAutomaticRestarts = 0;
+        QVERIFY(configuration.isValid());
+
+        ServiceProcess process{configuration};
+        process.start();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Provisioning, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(pidFilePath), 4000);
+
+        qint64 childPid = 0;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            QFile file{pidFilePath};
+            if (!file.open(QIODevice::ReadOnly)) {
+                return false;
+            }
+            bool ok = false;
+            childPid = file.readAll().trimmed().toLongLong(&ok);
+            return ok && childPid > 0;
+        }()), 4000);
+        QVERIFY(processIsAlive(childPid));
+
+        process.stop();
+        QTRY_COMPARE_WITH_TIMEOUT(process.state(), ServiceProcess::State::Stopped, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(!processIsAlive(childPid), 4000);
+    }
+#endif
 };
 
 int main(int argc, char* argv[]) {
@@ -309,10 +376,26 @@ int main(int argc, char* argv[]) {
         (void)std::fflush(stderr);
         return 1;
     }
+    if (application.arguments().contains(QStringLiteral("--fail-provision-split-stderr"))) {
+        const QByteArray part1 = "AIMORA_SERVICE_PROVISION_";
+        const QByteArray part2 = "ERROR\tPRECOMPILE_FAILED\n";
+        (void)std::fwrite(part1.constData(), 1, static_cast<std::size_t>(part1.size()), stderr);
+        (void)std::fflush(stderr);
+        QTest::qSleep(150);
+        (void)std::fwrite(part2.constData(), 1, static_cast<std::size_t>(part2.size()), stderr);
+        (void)std::fflush(stderr);
+        return 1;
+    }
     if (application.arguments().contains(QStringLiteral("--hang-provision"))) {
         return application.exec();
     }
-    const int childFlagIndex =
+#if defined(Q_OS_UNIX)
+    if (application.arguments().contains(QStringLiteral("--hang-provision-ignore-sigterm"))) {
+        std::signal(SIGTERM, SIG_IGN);
+        return application.exec();
+    }
+#endif
+    const qsizetype childFlagIndex =
         application.arguments().indexOf(QStringLiteral("--hang-provision-with-child"));
     if (childFlagIndex >= 0 && childFlagIndex + 1 < application.arguments().size()) {
         const QString pidFilePath = application.arguments().at(childFlagIndex + 1);
@@ -332,6 +415,29 @@ int main(int argc, char* argv[]) {
         }
         return application.exec();
     }
+#if defined(Q_OS_UNIX)
+    const qsizetype stubbornChildFlagIndex = application.arguments().indexOf(
+        QStringLiteral("--hang-provision-with-sigterm-ignoring-child")
+    );
+    if (stubbornChildFlagIndex >= 0 && stubbornChildFlagIndex + 1 < application.arguments().size()) {
+        const QString pidFilePath = application.arguments().at(stubbornChildFlagIndex + 1);
+        QProcess child;
+        child.start(
+            QCoreApplication::applicationFilePath(),
+            QStringList{QStringLiteral("--hang-provision-ignore-sigterm")}
+        );
+        if (!child.waitForStarted(3000)) {
+            return 2;
+        }
+        QFile file{pidFilePath};
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(QByteArray::number(child.processId()));
+            file.flush();
+            file.close();
+        }
+        return application.exec();
+    }
+#endif
     if (application.arguments().contains(QStringLiteral("--exit-service-without-ready"))) {
         return 0;
     }

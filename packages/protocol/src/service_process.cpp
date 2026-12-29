@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <algorithm>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -21,6 +22,7 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <csignal>
 #include <unistd.h>
 #endif
@@ -120,11 +122,11 @@ ServiceProcess::~ServiceProcess() {
     if(client_ != nullptr) {
         client_->close();
     }
-    killProcessTree(provisionProcess_, provisionJobHandle_);
+    killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
     if(provisionProcess_->state() != QProcess::NotRunning) {
         provisionProcess_->waitForFinished(1000);
     }
-    killProcessTree(process_, serviceJobHandle_);
+    killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
     if(process_->state() != QProcess::NotRunning) {
         process_->waitForFinished(1000);
     }
@@ -182,6 +184,7 @@ void ServiceProcess::start() {
     failureCode_.clear();
     failureMessage_.clear();
     stdoutBuffer_.clear();
+    provisionStderrBuffer_.clear();
     if(!configuration_.provisionArguments.isEmpty()) {
         launchProvisionProcess();
     } else {
@@ -191,6 +194,8 @@ void ServiceProcess::start() {
 
 void ServiceProcess::launchProvisionProcess() {
     setState(State::Provisioning);
+    provisionProcessGroupId_ = 0;
+    provisionStderrBuffer_.clear();
     provisionProcess_->setProgram(configuration_.program);
     provisionProcess_->setArguments(configuration_.provisionArguments);
     provisionProcess_->setProcessChannelMode(QProcess::SeparateChannels);
@@ -201,6 +206,7 @@ void ServiceProcess::launchProvisionProcess() {
 
 void ServiceProcess::launchServiceProcess() {
     setState(State::Starting);
+    serviceProcessGroupId_ = 0;
     process_->setProgram(configuration_.program);
     process_->setArguments(launchArguments());
     process_->setProcessChannelMode(QProcess::SeparateChannels);
@@ -318,6 +324,7 @@ QStringList ServiceProcess::launchArguments() const {
 
 void ServiceProcess::connectProcessSignals() {
     connect(provisionProcess_, &QProcess::started, this, [this]() {
+        provisionProcessGroupId_ = provisionProcess_->processId();
         assignProcessToJob(provisionProcess_, provisionJobHandle_);
     });
     connect(
@@ -330,6 +337,7 @@ void ServiceProcess::connectProcessSignals() {
         if(error == QProcess::FailedToStart && state_ == State::Provisioning) {
             provisionTimer_->stop();
             shutdownTimer_->stop();
+            provisionProcessGroupId_ = 0;
             cleanupSession();
             fail(
                 QStringLiteral("SERVICE_PROVISION_FAILED"),
@@ -345,6 +353,7 @@ void ServiceProcess::connectProcessSignals() {
     );
 
     connect(process_, &QProcess::started, this, [this]() {
+        serviceProcessGroupId_ = process_->processId();
         assignProcessToJob(process_, serviceJobHandle_);
     });
     connect(
@@ -363,6 +372,7 @@ void ServiceProcess::connectProcessSignals() {
         if(error == QProcess::FailedToStart) {
             startupTimer_->stop();
             shutdownTimer_->stop();
+            serviceProcessGroupId_ = 0;
             cleanupSession();
             fail(
                 QStringLiteral("SERVICE_PROCESS_FAILED"),
@@ -379,12 +389,25 @@ void ServiceProcess::connectProcessSignals() {
 }
 
 void ServiceProcess::processProvisionStandardError() {
-    const QByteArray errorOutput = provisionProcess_->readAllStandardError();
-    const qsizetype marker = errorOutput.indexOf("AIMORA_SERVICE_PROVISION_ERROR\t");
+    constexpr qsizetype maximumBufferedStderrBytes = 65536;
+    const QByteArray chunk = provisionProcess_->readAllStandardError();
+    if(!chunk.isEmpty() && provisionStderrBuffer_.size() < maximumBufferedStderrBytes) {
+        const qsizetype remaining = maximumBufferedStderrBytes - provisionStderrBuffer_.size();
+        provisionStderrBuffer_.append(chunk.left(remaining));
+    }
+    constexpr QByteArrayView markerPrefix("AIMORA_SERVICE_PROVISION_ERROR\t");
+    const qsizetype marker = provisionStderrBuffer_.indexOf(markerPrefix);
     if(marker < 0) {
         return;
     }
-    const QByteArray code = errorOutput.mid(marker + 31).split('\t').value(0).split('\n').value(0).trimmed();
+    const QByteArray tail = provisionStderrBuffer_.mid(marker + markerPrefix.size());
+    const qsizetype tab = tail.indexOf('\t');
+    const qsizetype nl = tail.indexOf('\n');
+    const qsizetype delimiter = (tab < 0) ? nl : (nl < 0 ? tab : std::min(tab, nl));
+    if(delimiter < 0 && provisionProcess_->state() != QProcess::NotRunning) {
+        return;
+    }
+    const QByteArray code = (delimiter < 0 ? tail : tail.left(delimiter)).trimmed();
     if(!code.isEmpty()) {
         failureCode_ = QStringLiteral("SERVICE_PROVISION_") + QString::fromLatin1(code);
     }
@@ -392,33 +415,31 @@ void ServiceProcess::processProvisionStandardError() {
 
 void ServiceProcess::handleProvisionFinished(int exitCode, QProcess::ExitStatus exitStatus) {
     provisionTimer_->stop();
-    shutdownTimer_->stop();
-    closeJobHandle(provisionJobHandle_);
+    processProvisionStandardError();
 
     if(state_ == State::Failed && !explicitRestartRequested_) {
+        shutdownTimer_->stop();
+        killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
         cleanupSession();
         return;
     }
 
     if(stopRequested_) {
-        const bool restartExplicitly = explicitRestartRequested_;
-        explicitRestartRequested_ = false;
-        cleanupSession();
-        stopRequested_ = false;
-        setState(State::Stopped);
-        if(restartExplicitly) {
-            QTimer::singleShot(0, this, [this]() {
-                if(!stopRequested_) {
-                    start();
-                }
-            });
-        } else {
-            emit stopped();
+        if(processGroupAlive(provisionProcessGroupId_)) {
+            if(shutdownTimer_->isActive()) {
+                return;
+            }
+            killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
         }
+        shutdownTimer_->stop();
+        killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
+        finalizeStoppedState();
         return;
     }
 
+    shutdownTimer_->stop();
     if(exitStatus != QProcess::NormalExit || exitCode != 0) {
+        killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
         cleanupSession();
         fail(
             failureCode_.isEmpty() ? QStringLiteral("SERVICE_PROVISION_FAILED") : failureCode_,
@@ -426,6 +447,8 @@ void ServiceProcess::handleProvisionFinished(int exitCode, QProcess::ExitStatus 
         );
         return;
     }
+    closeJobHandle(provisionJobHandle_);
+    provisionProcessGroupId_ = 0;
 
     if(qEnvironmentVariableIntValue("AIMORA_TRACE_LATENCY") == 1) {
         qInfo(
@@ -580,6 +603,23 @@ void ServiceProcess::requestGracefulShutdown() {
     }
 }
 
+void ServiceProcess::finalizeStoppedState() {
+    const bool restartExplicitly = explicitRestartRequested_;
+    explicitRestartRequested_ = false;
+    cleanupSession();
+    stopRequested_ = false;
+    setState(State::Stopped);
+    if(restartExplicitly) {
+        QTimer::singleShot(0, this, [this]() {
+            if(!stopRequested_) {
+                start();
+            }
+        });
+    } else {
+        emit stopped();
+    }
+}
+
 void ServiceProcess::forceStop() {
     provisionTimer_->stop();
     startupTimer_->stop();
@@ -587,15 +627,32 @@ void ServiceProcess::forceStop() {
     if(client_ != nullptr) {
         client_->close();
     }
-    killProcessTree(provisionProcess_, provisionJobHandle_);
-    killProcessTree(process_, serviceJobHandle_);
+    killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
+    killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
+    if(stopRequested_
+        && provisionProcess_->state() == QProcess::NotRunning
+        && process_->state() == QProcess::NotRunning
+        && state_ != State::Stopped) {
+        finalizeStoppedState();
+    }
 }
 
 void ServiceProcess::handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
     provisionTimer_->stop();
     startupTimer_->stop();
+    if(stopRequested_ && processGroupAlive(serviceProcessGroupId_)) {
+        if(shutdownTimer_->isActive()) {
+            return;
+        }
+        killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
+    }
     shutdownTimer_->stop();
-    closeJobHandle(serviceJobHandle_);
+    if(stopRequested_ || state_ == State::Failed || exitStatus != QProcess::NormalExit || exitCode != 0) {
+        killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
+    } else {
+        closeJobHandle(serviceJobHandle_);
+        serviceProcessGroupId_ = 0;
+    }
     if(client_ != nullptr) {
         client_->close();
         client_->deleteLater();
@@ -719,8 +776,21 @@ void ServiceProcess::assignProcessToJob(QProcess* process, void*& jobHandle) {
 #endif
 }
 
-void ServiceProcess::killProcessTree(QProcess* process, void*& jobHandle) {
+bool ServiceProcess::processGroupAlive(qint64 processGroupId) {
 #ifdef Q_OS_WIN
+    Q_UNUSED(processGroupId);
+    return false;
+#else
+    if(processGroupId <= 0) {
+        return false;
+    }
+    return ::kill(-static_cast<pid_t>(processGroupId), 0) == 0 || errno == EPERM;
+#endif
+}
+
+void ServiceProcess::killProcessTree(QProcess* process, void*& jobHandle, qint64& processGroupId) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(processGroupId);
     if(jobHandle != nullptr) {
         HANDLE job = static_cast<HANDLE>(jobHandle);
         ::TerminateJobObject(job, 1);
@@ -730,15 +800,18 @@ void ServiceProcess::killProcessTree(QProcess* process, void*& jobHandle) {
     if(process->state() != QProcess::NotRunning) {
         process->kill();
     }
+    processGroupId = 0;
 #else
     Q_UNUSED(jobHandle);
+    const qint64 livePid = process->state() != QProcess::NotRunning ? process->processId() : 0;
+    const qint64 groupId = livePid > 0 ? livePid : processGroupId;
+    if(groupId > 0) {
+        (void)::kill(-static_cast<pid_t>(groupId), SIGKILL);
+    }
     if(process->state() != QProcess::NotRunning) {
-        const qint64 pid = process->processId();
-        if(pid > 0) {
-            (void)::kill(-static_cast<pid_t>(pid), SIGKILL);
-        }
         process->kill();
     }
+    processGroupId = 0;
 #endif
 }
 
