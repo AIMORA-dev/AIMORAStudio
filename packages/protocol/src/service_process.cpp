@@ -389,15 +389,51 @@ void ServiceProcess::connectProcessSignals() {
 }
 
 void ServiceProcess::processProvisionStandardError() {
+    constexpr QByteArrayView markerPrefix("AIMORA_SERVICE_PROVISION_ERROR\t");
     constexpr qsizetype maximumBufferedStderrBytes = 65536;
     const QByteArray chunk = provisionProcess_->readAllStandardError();
-    if(!chunk.isEmpty() && provisionStderrBuffer_.size() < maximumBufferedStderrBytes) {
-        const qsizetype remaining = maximumBufferedStderrBytes - provisionStderrBuffer_.size();
-        provisionStderrBuffer_.append(chunk.left(remaining));
+    if(!chunk.isEmpty()) {
+        if(provisionStderrBuffer_.size() + chunk.size() > maximumBufferedStderrBytes) {
+            const qsizetype existingMarker = provisionStderrBuffer_.indexOf(markerPrefix);
+            if(existingMarker >= 0) {
+                if(existingMarker > 0) {
+                    provisionStderrBuffer_.remove(0, existingMarker);
+                }
+                const qsizetype remaining = maximumBufferedStderrBytes - provisionStderrBuffer_.size();
+                if(remaining > 0) {
+                    provisionStderrBuffer_.append(chunk.left(remaining));
+                }
+            } else {
+                const qsizetype keepTail =
+                    std::min(provisionStderrBuffer_.size(), markerPrefix.size());
+                if(provisionStderrBuffer_.size() > keepTail) {
+                    provisionStderrBuffer_.remove(0, provisionStderrBuffer_.size() - keepTail);
+                }
+                const qsizetype chunkMarker = chunk.lastIndexOf(markerPrefix);
+                if(chunkMarker >= 0) {
+                    provisionStderrBuffer_ = chunk.mid(chunkMarker, maximumBufferedStderrBytes);
+                } else {
+                    const QByteArray combined = provisionStderrBuffer_ + chunk;
+                    const qsizetype combinedMarker = combined.lastIndexOf(markerPrefix);
+                    if(combinedMarker >= 0) {
+                        provisionStderrBuffer_ =
+                            combined.mid(combinedMarker, maximumBufferedStderrBytes);
+                    } else if(combined.size() > markerPrefix.size()) {
+                        provisionStderrBuffer_ = combined.right(markerPrefix.size());
+                    } else {
+                        provisionStderrBuffer_ = combined;
+                    }
+                }
+            }
+        } else {
+            provisionStderrBuffer_.append(chunk);
+        }
     }
-    constexpr QByteArrayView markerPrefix("AIMORA_SERVICE_PROVISION_ERROR\t");
     const qsizetype marker = provisionStderrBuffer_.indexOf(markerPrefix);
     if(marker < 0) {
+        if(provisionStderrBuffer_.size() > markerPrefix.size()) {
+            provisionStderrBuffer_.remove(0, provisionStderrBuffer_.size() - markerPrefix.size());
+        }
         return;
     }
     const QByteArray tail = provisionStderrBuffer_.mid(marker + markerPrefix.size());
@@ -585,22 +621,41 @@ void ServiceProcess::requestGracefulShutdown() {
         }
 #endif
         provisionProcess_->terminate();
-        shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+        if(!shutdownTimer_->isActive()) {
+            shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+        }
         return;
     }
     if(client_ != nullptr && client_->isReady()) {
         const QString requestId = client_->sendRequest(generated::Method::ServiceShutdown);
         if(!requestId.isEmpty()) {
-            shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+            if(!shutdownTimer_->isActive()) {
+                shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+            }
             return;
         }
     }
     if(process_->state() != QProcess::NotRunning) {
+#ifndef Q_OS_WIN
+        const qint64 pid = process_->processId();
+        if(pid > 0) {
+            (void)::kill(-static_cast<pid_t>(pid), SIGTERM);
+        }
+#endif
         process_->terminate();
-        shutdownTimer_->start(configuration_.shutdownTimeoutMs);
-    } else {
-        handleProcessFinished(0, QProcess::NormalExit);
+        if(!shutdownTimer_->isActive()) {
+            shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+        }
+        return;
     }
+    if(processGroupAlive(provisionProcessGroupId_)
+        || processGroupAlive(serviceProcessGroupId_)) {
+        if(!shutdownTimer_->isActive()) {
+            shutdownTimer_->start(configuration_.shutdownTimeoutMs);
+        }
+        return;
+    }
+    handleProcessFinished(0, QProcess::NormalExit);
 }
 
 void ServiceProcess::finalizeStoppedState() {
@@ -640,14 +695,18 @@ void ServiceProcess::forceStop() {
 void ServiceProcess::handleProcessFinished(int exitCode, QProcess::ExitStatus exitStatus) {
     provisionTimer_->stop();
     startupTimer_->stop();
-    if(stopRequested_ && processGroupAlive(serviceProcessGroupId_)) {
+    if(stopRequested_
+        && (processGroupAlive(serviceProcessGroupId_)
+            || processGroupAlive(provisionProcessGroupId_))) {
         if(shutdownTimer_->isActive()) {
             return;
         }
+        killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
         killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
     }
     shutdownTimer_->stop();
     if(stopRequested_ || state_ == State::Failed || exitStatus != QProcess::NormalExit || exitCode != 0) {
+        killProcessTree(provisionProcess_, provisionJobHandle_, provisionProcessGroupId_);
         killProcessTree(process_, serviceJobHandle_, serviceProcessGroupId_);
     } else {
         closeJobHandle(serviceJobHandle_);
