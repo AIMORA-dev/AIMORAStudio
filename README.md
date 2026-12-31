@@ -3,11 +3,11 @@
 [![Studio CI](https://github.com/AIMORA-dev/AIMORAStudio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AIMORA-dev/AIMORAStudio/actions/workflows/ci.yml)
 [Platform architecture](https://github.com/AIMORA-dev/AIMORAPlatform) · [Engineering manual](https://aimora-dev.github.io/AIMORAResources/)
 
-This public repository defines how an AIMORA client identifies a message before the service interprets its contents. It currently provides the TypeScript envelope and a test. The public package has no graphical editor or downloadable desktop application.
+AIMORA Studio defines the TypeScript message format for AIMORA clients. This repository contains the protocol and its tests. For an interactive engineering example, [explore breaker voltages](https://aimora-dev.github.io/switching/) in your browser.
 
 ## Read the message format
 
-The [protocol definition](protocol/src/index.ts) specifies three fields.
+The [protocol definition](protocol/src/index.ts) exports `AIMORA_PROTOCOL_REVISION` and `AIMORAProtocolEnvelope<TPayload>`. The envelope has three fields.
 
 | Field | Role |
 | --- | --- |
@@ -15,7 +15,7 @@ The [protocol definition](protocol/src/index.ts) specifies three fields.
 | `messageType` | Names the requested operation or response. |
 | `payload` | Carries the data for that message. The generic type alone does not validate its contents. |
 
-The [project model](https://github.com/AIMORA-dev/AIMORAPlatform/tree/main/AIMORAProject) defines engineering data. Clients should preserve project identifiers, units and revision information when presenting results.
+The protocol leaves the structure of each payload to the application. The [project model](https://github.com/AIMORA-dev/AIMORAPlatform/tree/main/AIMORAProject) defines engineering data. Clients should preserve project identifiers, units and revision information when presenting results.
 
 ## Check a change
 
