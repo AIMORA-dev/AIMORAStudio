@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "Cite this software and include the exact commit used for your study."
+title: "AIMORA power system simulation platform — AIMORAStudio"
+type: software
+authors:
+  - family-names: Elkholy
+    given-names: Ahmed
+repository-code: "https://github.com/AIMORA-dev/AIMORAStudio"
+url: "https://aimora-dev.github.io/AIMORAResources/"
+keywords:
+  - power systems
+  - electromagnetic transients
