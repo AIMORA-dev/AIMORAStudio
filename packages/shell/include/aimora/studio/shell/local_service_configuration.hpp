@@ -29,6 +29,14 @@ localDrawingServiceConfiguration(const QString& program, const QString& project)
                     QStringLiteral("--threads=1"),
                     QStringLiteral("--project=%1").arg(project),
                     QDir{project}.filePath(QStringLiteral("bin/aimora-service.jl"))};
+    const QString provisionScript =
+        QDir{project}.filePath(QStringLiteral("bin/aimora-service-provision.jl"));
+    if (QFileInfo{provisionScript}.isFile()) {
+        configuration.provisionArguments =
+            QStringList{QStringLiteral("--startup-file=no"),
+                        QStringLiteral("--project=%1").arg(project),
+                        provisionScript};
+    }
     configuration.startupTimeoutMs = drawingServiceStartupTimeoutMs;
     return configuration;
 }
