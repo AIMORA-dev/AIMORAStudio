@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "studio_login.hpp"
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
@@ -329,6 +330,10 @@ int main(int argc, char* argv[]) {
                                parser.values(serviceRootOption),
                                parser.value(workerProgramOption),
                                parser.values(workerArgumentOption));
+    }
+
+    if (!parser.isSet(shellSmokeOption) && !aimora::studio::signIn()) {
+        return EXIT_FAILURE;
     }
 
     std::unique_ptr<QTemporaryDir> smokeSettingsRoot;

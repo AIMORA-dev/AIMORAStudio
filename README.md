@@ -4,6 +4,12 @@
 
 The product target combines semantic power-system editing and study integration with a precise AutoCAD-like single-line-diagram and engineering-drawing workflow while keeping Julia as the only engineering source of truth.
 
+## Sign in to the desktop editor
+
+Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. Restart Studio if the request expires. Each new interactive launch requires an internet connection and a fresh approval.
+
+A free account opens the editor. Production simulations also require [separate activation](https://github.com/AIMORA-dev/.github/blob/main/ACCESS.md). Public source checks and noninteractive smoke tests remain available without signing in.
+
 ## Current status
 
 GUI030 delivers the first visible native application shell:
