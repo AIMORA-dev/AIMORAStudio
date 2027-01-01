@@ -43,7 +43,10 @@ inline QDir runtimeRoot() {
 inline void configureRuntime(QProcessEnvironment& env) {
     env.remove(QStringLiteral("JULIA_PROJECT"));
     env.remove(QStringLiteral("JULIA_BINDIR"));
-    env.insert(QStringLiteral("JULIA_LOAD_PATH"), QStringLiteral("@") + QDir::listSeparator() + QStringLiteral("@stdlib"));
-    env.insert(QStringLiteral("JULIA_DEPOT_PATH"), QDir{runtimeData()}.filePath(QStringLiteral("AIMORA/depot")) + QDir::listSeparator());
+    const auto sep = QDir::listSeparator();
+    env.insert(QStringLiteral("JULIA_LOAD_PATH"),
+               QStringLiteral("@") + sep + QStringLiteral("@stdlib"));
+    const auto depot = QDir{runtimeData()}.filePath(QStringLiteral("AIMORA/depot"));
+    env.insert(QStringLiteral("JULIA_DEPOT_PATH"), depot + sep);
 }
 }

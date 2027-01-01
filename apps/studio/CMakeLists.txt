@@ -24,6 +24,8 @@ target_link_libraries(
 
 if(WIN32)
     target_link_libraries(aimora_studio_app PRIVATE advapi32)
+elseif(APPLE)
+    target_link_libraries(aimora_studio_app PRIVATE "-framework Security" "-framework CoreFoundation")
 endif()
 
 aimora_target_defaults(aimora_studio_app)

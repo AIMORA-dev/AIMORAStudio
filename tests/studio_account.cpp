@@ -74,7 +74,8 @@ int main(int argc, char** argv) {
         child.processEnvironment().value(QStringLiteral("JULIA_LOAD_PATH")) !=
             QStringLiteral("@") + QDir::listSeparator() + QStringLiteral("@stdlib") ||
         child.program() != QDir{root.path()}.filePath(aimora::studio::runtimeExe()) ||
-        !child.arguments().contains(QStringLiteral("--sysimage=") + QDir{root.path()}.filePath(aimora::studio::runtimeImage())) ||
+        !child.arguments().contains(QStringLiteral("--sysimage=") +
+            QDir{root.path()}.filePath(aimora::studio::runtimeImage())) ||
         child.processEnvironment().value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")) !=
             QStringLiteral("123")) {
         return 7;
