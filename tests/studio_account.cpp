@@ -54,6 +54,12 @@ int main(int argc, char** argv) {
         return 5;
     }
     qputenv("AIMORA_STUDIO_ACCOUNT", "123");
+    const auto record = QByteArrayLiteral("version|id|123|research|device|1|10|sig");
+    if (!aimora::studio::needsActivation({}, 5) ||
+        !aimora::studio::needsActivation(record, 10) ||
+        aimora::studio::needsActivation(record, 9)) {
+        return 9;
+    }
     QTemporaryDir root;
     QFile file{root.filePath(QStringLiteral("study with spaces.jl"))};
     if (!root.isValid() || !file.open(QIODevice::WriteOnly)) {
@@ -65,8 +71,10 @@ int main(int argc, char** argv) {
     QProcess child;
     if (!aimora::studio::prepareStudy(child, QDir{root.path()}, file.fileName()) ||
         child.arguments().last() != file.fileName() ||
-        child.processEnvironment().value(QStringLiteral("JULIA_LOAD_PATH")) != QStringLiteral("@;@stdlib") ||
-        child.processEnvironment().value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")) != QStringLiteral("123")) {
+        child.processEnvironment().value(QStringLiteral("JULIA_LOAD_PATH")) !=
+            QStringLiteral("@;@stdlib") ||
+        child.processEnvironment().value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")) !=
+            QStringLiteral("123")) {
         return 7;
     }
     qunsetenv("AIMORA_STUDIO_ACCOUNT");
