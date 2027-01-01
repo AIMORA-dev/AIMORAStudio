@@ -48,6 +48,8 @@ promptDrawingLayerEdit(QWidget* parent,
     fieldsScroll.setObjectName(QStringLiteral("layerFieldsScroll"));
     fieldsScroll.setAccessibleName(QObject::tr("Drawing layer fields"));
     fieldsScroll.setWidgetResizable(true);
+    fieldsScroll.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    fieldsScroll.setMinimumSize(80, 48);
     fieldsScroll.setFrameShape(QFrame::NoFrame);
     auto fields = std::make_unique<QWidget>();
     QFormLayout layout{fields.get()};
@@ -162,7 +164,9 @@ promptDrawingLayerEdit(QWidget* parent,
         const QSize available = (screen->availableGeometry().size() - QSize{64, 64})
                                     .expandedTo(QSize{1, 1});
         choice.setMaximumWidth(std::max(120, available.width() / 2));
-        dialog.resize(dialog.sizeHint().boundedTo(available));
+        dialogLayout.setSizeConstraint(QLayout::SetNoConstraint);
+        dialog.setMaximumSize(available);
+        dialog.resize(QSize{560, 480}.boundedTo(available));
     }
     if (dialog.exec() != QDialog::Accepted) {
         return std::nullopt;

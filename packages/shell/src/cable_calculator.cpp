@@ -304,7 +304,7 @@ void equipmentDraft(QWidget& parent,
     using protocol::generated::Method;
     QTemporaryDir root;
     std::unique_ptr<ServiceProcess> local;
-    QPointer<ServiceClient> service;
+    QPointer<ServiceClient> service{connected};
     QDialog dialog{&parent};
     const bool load = operation == Method::CalculatorLoadDraft;
     dialog.setWindowTitle(load ? QObject::tr("Standalone Load Calculator")
@@ -539,7 +539,9 @@ void equipmentDraft(QWidget& parent,
                        (load ? QObject::tr("Calculation %1").arg(signature.left(12)) : signature));
     };
     const auto start = [&](ServiceClient* client) {
-        service = client;
+        if (!connected) {
+            service = client;
+        }
         if (!service ||
             !service->capabilities().contains(protocol::generated::methodName(operation))) {
             status.setText(

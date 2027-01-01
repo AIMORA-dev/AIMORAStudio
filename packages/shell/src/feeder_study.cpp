@@ -298,7 +298,7 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId) {
                 }
                 nominal.setText(tr("Calculation incomplete or stale. Reopen this dialog."));
                 const auto pf = result.value(QStringLiteral("power_factor"));
-                const auto finite = [](QJsonValue v) {
+                const auto finite = [](const QJsonValue& v) {
                     return v.isDouble() && std::isfinite(v.toDouble());
                 };
                 if (!current() || result.value(QStringLiteral("revision")).toString() != revision ||
@@ -482,7 +482,7 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
     dialog.setWindowTitle(phase ? tr("Unbalanced Power Flow Results")
                                 : tr("Balanced Power Flow Results"));
     dialog.setObjectName(QStringLiteral("feeder.results"));
-    auto* layout = new QVBoxLayout{&dialog};
+    QVBoxLayout layout{&dialog};
     auto* heading = new QLabel{&dialog};
     heading->setTextFormat(Qt::PlainText);
     heading->setText((phase ?
@@ -520,9 +520,9 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
                                                     QString::number(reactive.toDouble(), 'g', 6),
                                                     summary));
     }
-    layout->addWidget(heading);
+    layout.addWidget(heading);
     auto* tabs = new QTabWidget{&dialog};
-    layout->addWidget(tabs);
+    layout.addWidget(tabs);
     const auto owners = result.value(QStringLiteral("terminal_owners")).toObject();
     QHash<QString, QStringList> busOwners;
     for (const auto& terminal : result.value(QStringLiteral("terminals")).toArray()) {
@@ -776,7 +776,7 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
         lastTransientResult_.remove(QStringLiteral("drawing_scene"));
         updateTransientStudy(transientSetup_);
     }
-    layout->addWidget(new QLabel{
+    layout.addWidget(new QLabel{
         tr("Press Enter or double-click a row to select related equipment in the current view."),
         &dialog});
     dialog.resize(phase ? QSize{1100, 665} : QSize{840, 490});

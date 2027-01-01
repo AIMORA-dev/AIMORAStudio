@@ -379,6 +379,16 @@ class ShellAccessibilityTests final : public QObject {
         aimora::studio::themes::ThemeController themeController{*qApp, themeSettings};
         aimora::studio::shell::StudioMainWindow window{themeController, settings};
         window.show();
+        // Exercise the command dock as well as native menus and the drawing surface.
+        auto* completer = window.findChild<QCompleter*>(
+            QStringLiteral("aimora.command-completer"));
+        QVERIFY(completer != nullptr);
+        auto* editor = qobject_cast<QLineEdit*>(completer->widget());
+        QVERIFY(editor != nullptr);
+        for (QWidget* view = editor; view != nullptr; view = view->parentWidget()) {
+            view->show();
+        }
+        editor->setFocus();
         QCoreApplication::processEvents();
         auto* rootInterface = QAccessible::queryAccessibleInterface(&window);
         if (rootInterface == nullptr) {

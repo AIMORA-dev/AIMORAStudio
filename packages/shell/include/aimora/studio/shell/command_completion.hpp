@@ -70,6 +70,12 @@ class CommandCompletion final : public QObject {
         if (watched == &editor_ && event->type() == QEvent::FocusOut) {
             composing_ = false;
         }
+        // Let Escape dismiss the proposed suffix before the window cancels a command.
+        if (watched == &editor_ && event->type() == QEvent::ShortcutOverride &&
+            hasSuggestion() && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+            event->accept();
+            return true;
+        }
         if (watched == &editor_ && event->type() == QEvent::KeyPress && hasSuggestion()) {
             const auto* key = static_cast<QKeyEvent*>(event);
             const bool backward =
