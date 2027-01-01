@@ -6,7 +6,9 @@ The product target combines semantic power-system editing and study integration 
 
 ## Sign in to the desktop editor
 
-Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license in a matching packaged Windows installation can open Studio offline under the licensed account. On Windows, choosing **Remember me** in Center allows Studio to reconnect online through Windows Credential Manager for up to one year. Use `--switch-account` to sign in with a different account. Sign out in Center to end online reconnection. If the code expires, select **Get a new code**.
+Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license can open a matching packaged installation offline until the subscription expires.
+
+Choose **Remember me** in Center to reconnect online for up to one year on a personal computer. Studio uses Windows Credential Manager, macOS Keychain or Linux Secret Service. On Linux, install the system `secret-tool` utility and unlock the desktop keyring to save a sign-in. If the keyring is unavailable, you can still sign in for the current session. Use `--switch-account` to sign in with a different account. Sign out in Center to end online reconnection. If the code expires, select **Get a new code**.
 
 In compatible packaged builds, choose **Activate AIMORA** on startup or **License → Activate AIMORA** in the editor. Match the displayed code in Center and accept the approved agreement. After accepting a renewal, choose **License → Install renewal**. If Windows blocks the assistant, use the signed installer’s publisher-verification instructions or ask your administrator.
 
@@ -202,8 +204,10 @@ Sheet previews and PDF export use the four bundled DejaVu Sans faces. The unmodi
 
 Qt is an independent third-party dependency. Each distributed build must record the exact Qt edition, version, modules, licence route, notices, source/relinking obligations where applicable, and dependency inventory. This repository does not provide legal advice.
 
-## Run a licensed study on Windows
+## Run a licensed study
 
-In Studio installed with the Windows runtime, choose **Studies → Run licensed study**. Select a trusted Julia study file and confirm the filename. The runtime checks your license and account before reading the script. Output appears in the study window. Relative paths start in the script folder. Save any results you need before closing the window.
+Desktop integration is under test on Windows, macOS and Linux. Customer distribution remains on hold.
+
+In a packaged Studio installation with the licensed runtime, choose **Studies → Run licensed study**. Select a trusted Julia study file and confirm the filename. The runtime checks your license and account before reading the script. Output appears in the study window. Relative paths start in the script folder. Save any results you need before closing the window.
 
 Use **License → Install renewal** after accepting renewed terms in Center. For a new agreement, choose **License → Activate AIMORA**. This command runs a script independently of the open drawing.
