@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include "remembered_account.hpp"
 #include <QCryptographicHash>
+#include <QMessageBox>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QElapsedTimer>
@@ -80,6 +82,9 @@ inline bool signInAttempt(bool& restart) {
                              QNetworkRequest::ManualRedirectPolicy);
         request.setHeader(QNetworkRequest::ContentTypeHeader,
                           QStringLiteral("application/octet-stream"));
+#ifdef Q_OS_WIN
+        request.setRawHeader("X-Aimora-Remember", "1");
+#endif
         request.setTransferTimeout(15000);
         auto* reply = network.post(request, proof);
         QObject::connect(reply, &QNetworkReply::finished, &dialog, [&, reply]() {
@@ -96,6 +101,15 @@ inline bool signInAttempt(bool& restart) {
                 response.value(QStringLiteral("challenge")).toString() == challenge &&
                 validId.match(id).hasMatch()) {
                 account = id.toLatin1();
+#ifdef Q_OS_WIN
+                const auto token = response.value(QStringLiteral("resume")).toString().toLatin1();
+                CredDeleteW(credentialName, CRED_TYPE_GENERIC, 0);
+                if (!token.isEmpty() && !rememberStudio(token)) {
+                    QMessageBox::information(&dialog, QObject::tr("AIMORA Studio"),
+                        QObject::tr("Windows could not save your sign-in. "
+                                    "You can continue for this session."));
+                }
+#endif
                 dialog.accept();
                 return;
             }

@@ -334,7 +334,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (!parser.isSet(shellSmokeOption) && !aimora::studio::useInstalledAccount() &&
-        !aimora::studio::signIn()) {
+        !aimora::studio::resumeStudio() && !aimora::studio::signIn()) {
         return EXIT_FAILURE;
     }
 

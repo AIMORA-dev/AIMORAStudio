@@ -22,6 +22,10 @@ target_link_libraries(
         Qt6::Widgets
 )
 
+if(WIN32)
+    target_link_libraries(aimora_studio_app PRIVATE advapi32)
+endif()
+
 aimora_target_defaults(aimora_studio_app)
 
 set(AIMORA_BRANDING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../AIMORAResources/branding"

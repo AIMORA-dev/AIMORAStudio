@@ -4,6 +4,8 @@ on:
     branches: [dev]
     paths:
       - apps/studio/studio_login.hpp
+      - apps/studio/remembered_account.hpp
+      - apps/studio/installed_account.hpp
       - apps/studio/main.cpp
       - tests/studio_account.cpp
       - .github/workflows/studio-account.yml
