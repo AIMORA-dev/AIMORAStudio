@@ -44,7 +44,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libglvnd-dev libxkbcommon-dev libegl-dev libvulkan-dev
+          sudo apt-get install -y --no-install-recommends libglvnd-dev libxkbcommon-dev libegl-dev libvulkan-dev xvfb xauth libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
       - name: Install locked Qt using portable Julia bootstrap
         run: julia --startup-file=no tools/install-native-qt.jl
       - name: Check SDK receipts and child process streams
@@ -57,8 +57,31 @@ jobs:
         run: julia --startup-file=no tools/native-dev.jl -- ctest --test-dir build/portable-sdk --output-on-failure
       - name: Stage the installed client and runtime dependencies
         run: julia --startup-file=no tools/native-dev.jl -- cmake --install build/portable-sdk --prefix build/installed-sdk
+      - name: Sign and verify the staged macOS test bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=build/installed-sdk/aimora-studio.app
+          test -d "$app/Contents/Frameworks"
+          # Ad hoc signatures are only for testing, never for distribution.
+          find "$app/Contents" -depth \( -name '*.dylib' -o -name '*.framework' -o -name '*.app' \) -print0 |
+            while IFS= read -r -d '' item; do
+              /usr/bin/codesign --force --sign - --timestamp=none "$item"
+            done
+          /usr/bin/codesign --force --sign - --timestamp=none "$app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
       - name: Check both installed themes without SDK search paths
-        run: julia --startup-file=no tools/check-installed-studio.jl build/installed-sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset QT_QPA_PLATFORM
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum julia --startup-file=no tools/check-installed-studio.jl build/installed-sdk
+          else
+            julia --startup-file=no tools/check-installed-studio.jl build/installed-sdk
+          fi
+
 
   windows-address-sanitizer:
     runs-on: windows-latest

@@ -1043,11 +1043,13 @@ bool SchemaInspectorWidget::hasOutstandingWork() const noexcept {
 }
 
 void SchemaInspectorWidget::operateContact(bool close) {
-    if (!document() || state_->stale || !state_->pending.isEmpty() || hasLocalEdits() ||
-        !state_->changedEditors.isEmpty() || document()->selectionCount != 1 || !state_->client ||
-        !state_->client->isReady())
+    if (state_->stale || !state_->pending.isEmpty() || hasLocalEdits() ||
+        !state_->changedEditors.isEmpty() || !state_->client || !state_->client->isReady())
         return;
-    const bool breaker = document()->values.contains(QStringLiteral("contact.position"));
+    const auto* selected = document();
+    if (!selected || selected->selectionCount != 1)
+        return;
+    const bool breaker = selected->values.contains(QStringLiteral("contact.position"));
     const auto path = breaker ? QStringLiteral("model.id") : QStringLiteral("terminal.closed");
     const auto binding = state_->editors.value(path);
     auto* selector = qobject_cast<QComboBox*>(binding.editor);
@@ -1058,31 +1060,31 @@ void SchemaInspectorWidget::operateContact(bool close) {
     const auto previous = prefix + (close ? QStringLiteral("open") : QStringLiteral("closed"));
     const int index = selector->findData(target);
     if (index < 0 || selector->currentData().toString() != previous ||
-        document()->values.value(path).value.toString() != previous)
+        selected->values.value(path).value.toString() != previous)
         return;
     selector->setCurrentIndex(index);
     submitCommit();
 }
 
 void SchemaInspectorWidget::updateActions() {
-    const bool available = state_->document.has_value();
     const bool pending = !state_->pending.isEmpty();
     const bool connected = state_->client != nullptr && state_->client->isReady();
     QString position;
     QString owner;
-    if (available && document()->selectionCount == 1) {
+    if (const auto* selected = document(); selected && selected->selectionCount == 1) {
         const auto key = QStringLiteral("terminal.closed");
-        if (document()->values.contains(QStringLiteral("contact.position")))
+        if (selected->values.contains(QStringLiteral("contact.position")))
             position =
-                document()->values.value(QStringLiteral("contact.position")).value.toString();
+                selected->values.value(QStringLiteral("contact.position")).value.toString();
         else if (state_->editors.contains(key) && !state_->editors.value(key).field.readOnly)
-            position = document()->values.value(key).value.toString().toUpper();
-        owner = document()->identity.assetId;
+            position = selected->values.value(key).value.toString().toUpper();
+        owner = selected->identity.assetId;
     }
     emit contactAvailabilityChanged(owner,
                                     position,
                                     connected && !pending && !state_->stale && !hasLocalEdits() &&
                                         state_->changedEditors.isEmpty());
+    const bool available = state_->document.has_value();
     QString reason = state_->transformBlocker;
     if (!connected || !available || state_->stale)
         reason = tr("Reload the selected equipment from the project service.");
@@ -1105,10 +1107,10 @@ void SchemaInspectorWidget::updateActions() {
     state_->revertButton->setEnabled(available && state_->draft.isDirty() && !pending);
     state_->reloadButton->setEnabled(state_->requestedIdentity.has_value() && connected &&
                                      !pending);
-    state_->undoButton->setEnabled(available && connected && state_->document->undoAvailable &&
-                                   !state_->draft.isDirty() && !pending);
-    state_->redoButton->setEnabled(available && connected && state_->document->redoAvailable &&
-                                   !state_->draft.isDirty() && !pending);
+    state_->undoButton->setEnabled(connected && !pending && !state_->draft.isDirty() &&
+                                   state_->document && state_->document->undoAvailable);
+    state_->redoButton->setEnabled(connected && !pending && !state_->draft.isDirty() &&
+                                   state_->document && state_->document->redoAvailable);
 }
 
 void SchemaInspectorWidget::setStatus(const QString& message, bool error) {

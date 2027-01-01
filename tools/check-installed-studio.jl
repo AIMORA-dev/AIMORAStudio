@@ -25,7 +25,12 @@ function check_installed_studio(arguments)
     environment["QT_SCALE_FACTOR"] = "2"
     function check_terminal_report(arguments, expected_report)
         output = IOBuffer()
-        run(pipeline(setenv(Cmd(arguments), environment); stdout=output, stderr=output))
+        try
+            run(pipeline(setenv(Cmd(arguments), environment); stdout=output, stderr=output))
+        catch
+            print(stderr, String(take!(output)))
+            rethrow()
+        end
         report = String(take!(output))
         print(report)
         occursin(expected_report, report) || error("Missing required terminal report: $expected_report")
