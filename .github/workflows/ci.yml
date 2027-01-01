@@ -82,6 +82,7 @@ jobs:
           cmake -S . -B build
           -DBUILD_TESTING=ON
           -DAIMORA_WARNINGS_AS_ERRORS=ON
+          -DAIMORA_VERIFY_MACOS_STAGING=${{ runner.os == 'macOS' && 'ON' || 'OFF' }}
           -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -121,6 +122,20 @@ jobs:
         if: runner.os == 'Windows'
       - name: Verify install tree
         run: cmake --install build --config Release --prefix staging
+      - name: Sign and verify the staged macOS test bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=staging/aimora-studio.app
+          test -d "$app/Contents/Frameworks"
+          # Ad hoc signatures are only for testing, never for distribution.
+          find "$app/Contents" -depth \( -name '*.dylib' -o -name '*.framework' -o -name '*.app' \) -print0 |
+            while IFS= read -r -d '' item; do
+              /usr/bin/codesign --force --sign - --timestamp=none "$item"
+            done
+          /usr/bin/codesign --force --sign - --timestamp=none "$app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
       - name: Verify installed Linux shell without SDK paths
         if: runner.os == 'Linux'
         run: >-

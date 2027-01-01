@@ -52,9 +52,15 @@ install(
 )
 
 if(WIN32 OR UNIX)
+    set(aimora_deploy_options)
+    if(APPLE AND AIMORA_VERIFY_MACOS_STAGING)
+        # CI signs nested bundles after all Qt deployment changes are complete.
+        list(APPEND aimora_deploy_options DEPLOY_TOOL_OPTIONS "-no-codesign")
+    endif()
     qt6_generate_deploy_app_script(
         TARGET aimora_studio_app
         OUTPUT_SCRIPT AIMORA_STUDIO_RUNTIME_DEPLOY_SCRIPT
+        ${aimora_deploy_options}
     )
     install(SCRIPT "${AIMORA_STUDIO_RUNTIME_DEPLOY_SCRIPT}")
 endif()
