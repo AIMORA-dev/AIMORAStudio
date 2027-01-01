@@ -56,8 +56,8 @@ inline QString activationAssistant() {
     return QFileInfo{file}.isFile() ? file : QString{};
 }
 
-inline bool activateRuntime(QWidget* parent, bool renew = false) {
-    const auto script = activationAssistant();
+namespace detail {
+inline bool runAssistant(QWidget* parent, const QString& script, bool renew) {
     if (script.isEmpty()) return false;
 #ifdef Q_OS_WIN
     const auto system = qEnvironmentVariable("SystemRoot");
@@ -82,6 +82,7 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
     QPushButton cancel{QObject::tr("Cancel"), &dialog};
     layout.addWidget(&cancel);
     QObject::connect(&cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    bool confirmed = false;
     QProcess assistant;
     QByteArray output;
     QByteArray diagnostics;
@@ -109,6 +110,7 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
     QObject::connect(&assistant, &QProcess::finished, &dialog,
                      [&](int result, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && result == 0) {
+            confirmed = true;
             dialog.accept();
         } else {
             diagnostics += assistant.readAllStandardError();
@@ -151,7 +153,12 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
         assistant.kill();
         assistant.waitForFinished(2000);
     }
-    return success;
+    return success && confirmed;
+}
+} // namespace detail
+
+inline bool activateRuntime(QWidget* parent, bool renew = false) {
+    return detail::runAssistant(parent, activationAssistant(), renew);
 }
 
 } // namespace aimora::studio

@@ -60,12 +60,51 @@ int main(int argc, char** argv) {
         aimora::studio::needsActivation(record, 9)) {
         return 9;
     }
+    qputenv("AIMORA_STUDIO_ACCOUNT", "456");
+    if (!aimora::studio::needsActivation(record, 9)) return 11;
+    qputenv("AIMORA_STUDIO_ACCOUNT", "123");
     QTemporaryDir root;
     QFile file{root.filePath(QStringLiteral("study with spaces.jl"))};
     if (!root.isValid() || !file.open(QIODevice::WriteOnly)) {
         return 6;
     }
     file.close();
+#ifndef Q_OS_WIN
+    // Exercise the real dialog and child process with a disposable assistant.
+    QFile fixture{root.filePath(QStringLiteral("test assistant"))};
+    if (!fixture.open(QIODevice::WriteOnly)) return 12;
+    fixture.write(R"(#!/bin/sh
+set -eu
+test "$AIMORA_STUDIO_ACCOUNT" = 123
+echo 'Confirm this code in AIMORA Center: ABCD1234'
+echo 'Open https://aimora-access.ahmelkholy.workers.dev/account#activate=abcd123400000000000000000000000000000000000000000000000000000000'
+if [ "$1" = renew ]; then exec sleep 4; fi
+test "$1" = activate
+sleep 1
+)");
+    fixture.close();
+    if (!fixture.setPermissions(QFile::ReadOwner | QFile::ExeOwner)) return 13;
+    bool linkShown = false;
+    QTimer inspect;
+    QObject::connect(&inspect, &QTimer::timeout, [&]() {
+        auto* modal = QApplication::activeModalWidget();
+        if (!modal) return;
+        for (auto* label : modal->findChildren<QLabel*>()) {
+            if (label->text().contains(QStringLiteral("Open AIMORA Center"))) linkShown = true;
+        }
+    });
+    inspect.start(30);
+    const auto run = [&](bool renew) {
+        return aimora::studio::detail::runAssistant(nullptr, fixture.fileName(), renew);
+    };
+    if (!run(false) || !linkShown) return 14;
+    inspect.stop();
+    QTimer::singleShot(100, []() {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (modal) modal->accept();
+    });
+    if (run(true)) return 15;
+#endif
     qputenv("LOCALAPPDATA", root.path().toUtf8());
     qputenv("JULIA_LOAD_PATH", "unrelated");
     QProcess child;

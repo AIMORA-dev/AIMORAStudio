@@ -46,7 +46,9 @@ inline bool prepareStudy(QProcess& child, const QDir& root, const QString& file)
 // Only a prompt hint. The child runtime must verify every study independently.
 inline bool needsActivation(const QByteArray& record, qint64 now) {
     const auto fields = record.trimmed().split('|');
-    return fields.size() != 8 || fields.at(6).toLongLong() <= now;
+    const auto account = qgetenv("AIMORA_STUDIO_ACCOUNT");
+    return fields.size() != 8 || account.isEmpty() || fields.at(2) != account ||
+           fields.at(6).toLongLong() <= now;
 }
 
 inline bool checkStudyAccess(QWidget& parent) {
