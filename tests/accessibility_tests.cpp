@@ -386,6 +386,15 @@ class ShellAccessibilityTests final : public QObject {
         }
         QVERIFY(rootInterface->isValid());
         QVector<QAccessibleInterface*> pending{rootInterface};
+        // Native macOS menu items belong to the application accessibility tree.
+        if (auto* menu = QAccessible::queryAccessibleInterface(window.menuBar())) {
+            pending.append(menu);
+        }
+        for (auto* control : window.findChildren<QWidget*>()) {
+            if (control->isVisible() && control->isEnabled()) {
+                pending.append(QAccessible::queryAccessibleInterface(control));
+            }
+        }
         QSet<QAccessibleInterface*> visited;
         qsizetype namedControls = 0;
         while (!pending.isEmpty()) {

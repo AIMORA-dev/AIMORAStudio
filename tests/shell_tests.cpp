@@ -91,6 +91,13 @@ namespace {
 
 } // namespace
 
+// A single nested QJsonArray can select the copy constructor on some compilers.
+static QJsonArray oneRow(const QJsonArray& row) {
+    QJsonArray rows;
+    rows.append(row);
+    return rows;
+}
+
 class ShellTests final : public QObject {
     Q_OBJECT
 
@@ -133,7 +140,7 @@ class ShellTests final : public QObject {
             {QStringLiteral("text"), label},
             {QStringLiteral("font_family"), QStringLiteral("DejaVu Sans Condensed")},
             {QStringLiteral("font_point_size"), 12},
-            {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
+            {QStringLiteral("points"), oneRow(QJsonArray{0, 0})}};
         const auto plot = aimora::studio::shell::decodePlotScene(
             {{QStringLiteral("items"), QJsonArray{text}},
              {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}});
@@ -152,7 +159,7 @@ class ShellTests final : public QObject {
                                {QStringLiteral("kind"), QStringLiteral("text")},
                                {QStringLiteral("text"), QStringLiteral("Cable")},
                                {QStringLiteral("font_point_size"), 10},
-                               {QStringLiteral("points"), QJsonArray{QJsonArray{0, 0}}}};
+                               {QStringLiteral("points"), oneRow(QJsonArray{0, 0})}};
         const QJsonObject model{{QStringLiteral("items"), QJsonArray{text}},
                                 {QStringLiteral("unsupported_owner_ids"), QJsonArray{}}};
         const auto wireNearLabel = [&](int x, bool electrical, bool expected) {
@@ -230,7 +237,7 @@ class ShellTests final : public QObject {
     void vectorSheetPlot() {
         const auto page = [](const QString& text, int width = 420) {
             const QJsonObject artwork{
-                {QStringLiteral("rules"), QJsonArray{QJsonArray{0, 10, 90, 10, 0.35}}},
+                {QStringLiteral("rules"), oneRow(QJsonArray{0, 10, 90, 10, 0.35})},
                 {QStringLiteral("cells"),
                  QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{0, 10, 90, 70}},
                                         {QStringLiteral("text"), text}}}}};
@@ -318,10 +325,10 @@ class ShellTests final : public QObject {
             const QJsonObject cell{{QStringLiteral("rect"), QJsonArray{10, 0, 40, 10}},
                                    {QStringLiteral("text"), QStringLiteral("1")}};
             const QJsonObject frame{
-                {QStringLiteral("rules"), QJsonArray{QJsonArray{x, 10, 90, 10, 0.5}}},
+                {QStringLiteral("rules"), oneRow(QJsonArray{x, 10, 90, 10, 0.5})},
                 {QStringLiteral("cells"), QJsonArray{cell}}};
             const QJsonObject title{
-                {QStringLiteral("rules"), QJsonArray{QJsonArray{10, 90, 90, 90, 0.35}}},
+                {QStringLiteral("rules"), oneRow(QJsonArray{10, 90, 90, 90, 0.35})},
                 {QStringLiteral("cells"),
                  QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{10, 80, 80, 10}},
                                         {QStringLiteral("text"), QStringLiteral("Sheet 1 / 2")}}}}};
@@ -351,7 +358,7 @@ class ShellTests final : public QObject {
         QVERIFY(image.pixelColor(120, 40).lightness() < 40);
         QVERIFY(!decode(-1).scene);
         const QJsonObject index{
-            {QStringLiteral("rules"), QJsonArray{QJsonArray{10, 80, 90, 80, 0.35}}},
+            {QStringLiteral("rules"), oneRow(QJsonArray{10, 80, 90, 80, 0.35})},
             {QStringLiteral("cells"),
              QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{10, 80, 80, 10}},
                                     {QStringLiteral("text"), QStringLiteral("Schedule")}}}}};
@@ -414,7 +421,7 @@ class ShellTests final : public QObject {
         QCOMPARE(image.pixelColor(60, 90), QColor{Qt::white});
         const auto titleAt = [](int y) {
             return QJsonObject{
-                {QStringLiteral("rules"), QJsonArray{QJsonArray{50, y, 80, y, 0.35}}},
+                {QStringLiteral("rules"), oneRow(QJsonArray{50, y, 80, y, 0.35})},
                 {QStringLiteral("cells"),
                  QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{50, y, 30, 10}},
                                         {QStringLiteral("text"), QStringLiteral("Overview")}}}}};
@@ -1236,7 +1243,7 @@ class ShellTests final : public QObject {
                                   {QStringLiteral("symbol_geometries"), QJsonArray{geometry}},
                                   {QStringLiteral("symbol_instances"), QJsonArray{instance}}};
         const QJsonObject legend{
-            {QStringLiteral("rules"), QJsonArray{QJsonArray{0, 10, 90, 10, 0.35}}},
+            {QStringLiteral("rules"), oneRow(QJsonArray{0, 10, 90, 10, 0.35})},
             {QStringLiteral("cells"),
              QJsonArray{QJsonObject{{QStringLiteral("rect"), QJsonArray{0, 10, 90, 70}},
                                     {QStringLiteral("text"), QString{}}}}},

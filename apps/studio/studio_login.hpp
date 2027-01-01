@@ -19,7 +19,7 @@
 
 namespace aimora::studio {
 
-inline bool signIn() {
+inline bool signInAttempt(bool& restart) {
     // Only the digest enters the browser. The proof never enters a URL or settings.
     QByteArray proof;
     for (int i = 0; i < 8; ++i) {
@@ -84,6 +84,9 @@ inline bool signIn() {
         auto* reply = network.post(request, proof);
         QObject::connect(reply, &QNetworkReply::finished, &dialog, [&, reply]() {
             reply->deleteLater();
+            if (clock.elapsed() >= 300000) {
+                return;
+            }
             const auto response = QJsonDocument::fromJson(reply->read(1024)).object();
             const QString id = response.value(QStringLiteral("account")).toString();
             const QRegularExpression validId{QStringLiteral("^(?:[0-9]+|[ep][a-f0-9]{64})$")};
@@ -102,9 +105,30 @@ inline bool signIn() {
             open->setEnabled(true);
         });
     });
-    QTimer::singleShot(300000, &dialog, &QDialog::reject);
+    QTimer::singleShot(300000, &dialog, [&]() {
+        status->setText(QObject::tr("The code expired. Request a new code to continue."));
+        next->hide();
+        open->setEnabled(true);
+        open->setText(QObject::tr("Get a new code"));
+        open->disconnect(&dialog);
+        QObject::connect(open, &QPushButton::clicked, &dialog, [&]() {
+            restart = true;
+            dialog.reject();
+        });
+    });
     return dialog.exec() == QDialog::Accepted && !account.isEmpty() &&
            qputenv("AIMORA_STUDIO_ACCOUNT", account);
+}
+
+inline bool signIn() {
+    bool restart = false;
+    do {
+        restart = false;
+        if (signInAttempt(restart)) {
+            return true;
+        }
+    } while (restart);
+    return false;
 }
 
 } // namespace aimora::studio

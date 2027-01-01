@@ -6,7 +6,7 @@ The product target combines semantic power-system editing and study integration 
 
 ## Sign in to the desktop editor
 
-Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. Restart Studio if the request expires. Each new interactive launch requires an internet connection and a fresh approval.
+Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license in a matching packaged Windows installation can open Studio offline under the licensed account. Other interactive launches need an online confirmation. If the code expires, select **Get a new code**.
 
 A free account opens the editor. Production simulations also require [separate activation](https://github.com/AIMORA-dev/.github/blob/main/ACCESS.md). Public source checks and noninteractive smoke tests remain available without signing in.
 
@@ -25,7 +25,7 @@ GUI030 delivers the first visible native application shell:
 - native About dialog;
 - offscreen shell smoke tests and Qt Test automation.
 
-GUI030 does not yet connect to Julia, render semantic SLD objects, edit equipment parameters, execute CAD commands, plot engineering PDF, or exchange DXF. Those capabilities remain in later dependency-ordered packets.
+The connected equipment section below covers workflows added after the initial shell.
 
 ## Insert equipment
 
@@ -194,7 +194,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the frozen ownership and future produ
 
 ## Licence
 
-This repository's AIMORA-authored content is distributed under the PolyForm Noncommercial License 1.0.0. Research, education, personal study, public-interest noncommercial use, and other purposes permitted by that licence are free; commercial use requires a separate written agreement with Ahmed Elkholy <ahmed_elkholy@f-eng.tanta.edu.eg>. There is no licence key, activation, telemetry, or technical feature restriction. Clearly identified third-party material retains its own terms, and copies received under an earlier licence retain those prior grants.
+This repository's AIMORA-authored content is distributed under the PolyForm Noncommercial License 1.0.0. Research, education, personal study, public-interest noncommercial use, and other purposes permitted by that licence are free; commercial use requires a separate [written agreement](https://aimora-access.ahmelkholy.workers.dev/contact). Interactive Studio sign-in and production runtime activation are described above. Clearly identified third-party material retains its own terms, and copies received under an earlier licence retain those prior grants.
 
 Sheet previews and PDF export use the four bundled DejaVu Sans faces. The unmodified fonts come from [DejaVu Fonts](https://dejavu-fonts.github.io/) via Arch Linux `ttf-dejavu 2.37+18+g9b5d1b2f-8`. The [font licence and notices](packages/shell/resources/dejavu/LICENSE) travel with the application and are installed under `share/licenses/AIMORAStudio/DejaVu`. Studio registers the faces for its own process only.
 

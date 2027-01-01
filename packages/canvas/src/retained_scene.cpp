@@ -353,7 +353,7 @@ RetainedScene::RetainedScene(const quint64 generation,
                              SceneStatistics statistics)
     : generation_{generation}, styles_{std::move(styles)}, segments_{std::move(segments)},
       symbolGeometries_{std::move(symbolGeometries)}, symbolInstances_{std::move(symbolInstances)},
-      texts_{std::move(texts)}, page_{page}, overlays_{std::move(overlays)},
+      texts_{std::move(texts)}, page_{std::move(page)}, overlays_{std::move(overlays)},
       spatialIndex_{std::move(spatialIndex)}, statistics_{statistics} {}
 
 quint64 RetainedScene::generation() const noexcept {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "installed_account.hpp"
 #include "studio_login.hpp"
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
@@ -332,7 +333,8 @@ int main(int argc, char* argv[]) {
                                parser.values(workerArgumentOption));
     }
 
-    if (!parser.isSet(shellSmokeOption) && !aimora::studio::signIn()) {
+    if (!parser.isSet(shellSmokeOption) && !aimora::studio::useInstalledAccount() &&
+        !aimora::studio::signIn()) {
         return EXIT_FAILURE;
     }
 
