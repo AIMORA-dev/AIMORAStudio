@@ -34,16 +34,12 @@ inline bool prepareStudy(QProcess& child, const QDir& root, const QString& file)
     env.insert(QStringLiteral("AIMORA_LICENSED_CHILD"), QStringLiteral("1"));
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::MergedChannels);
-    child.setWorkingDirectory(root.absolutePath());
+    child.setWorkingDirectory(QFileInfo{file}.absolutePath());
     child.setProgram(root.filePath(QStringLiteral("runtime/bin/julia.exe")));
     child.setArguments({QStringLiteral("--startup-file=no"), QStringLiteral("--history-file=no"),
         QStringLiteral("--sysimage=") + root.filePath(QStringLiteral("runtime/bin/aimora.dll")),
         QStringLiteral("--project=") + root.filePath(QStringLiteral("environment")),
-        QStringLiteral("-e"),
-        QStringLiteral("using AIMORA; AIMORA.require_solver(); "
-                       "@assert AIMORA.backend_metadata().licensed_runtime; "
-                       "@assert AIMORA.backend_metadata().account_verified; "
-                       "let f = popfirst!(ARGS); cd(dirname(f)); include(f); end"),
+        QStringLiteral("-L"), root.filePath(QStringLiteral("license-example.jl")),
         QStringLiteral("--"), QFileInfo{file}.absoluteFilePath()});
     return true;
 }

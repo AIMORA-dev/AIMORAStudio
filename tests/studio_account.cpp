@@ -77,6 +77,12 @@ int main(int argc, char** argv) {
             QStringLiteral("123")) {
         return 7;
     }
+    const auto args = child.arguments();
+    if (args.size() != 8 || args.at(4) != QStringLiteral("-L") ||
+        args.at(5) != root.filePath(QStringLiteral("license-example.jl")) ||
+        args.at(6) != QStringLiteral("--") || args.contains(QStringLiteral("-e"))) {
+        return 10;
+    }
     qunsetenv("AIMORA_STUDIO_ACCOUNT");
     if (aimora::studio::prepareStudy(child, QDir{root.path()}, file.fileName())) {
         return 8;
