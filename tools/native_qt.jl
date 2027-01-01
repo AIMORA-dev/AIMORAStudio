@@ -135,12 +135,12 @@ function developer_environment(root::String; qt_root::String = "",
         end
         if !isempty(compiler_path)
             occursin(r"^Tools/mingw\d+_64$", compiler_path) || error("Invalid SDK compiler path.")
-            compiler = joinpath(abspath(root), split(compiler_path, '/')...)
-            isfile(joinpath(compiler, "bin", "g++.exe")) || error("The matching MinGW compiler is missing.")
-            pushfirst!(paths, joinpath(compiler, "bin"))
-            environment["AIMORA_MINGW_ROOT"] = compiler
-            environment["CC"] = joinpath(compiler, "bin", "gcc.exe")
-            environment["CXX"] = joinpath(compiler, "bin", "g++.exe")
+            mingw_root = joinpath(abspath(root), split(compiler_path, '/')...)
+            isfile(joinpath(mingw_root, "bin", "g++.exe")) || error("The matching MinGW compiler is missing.")
+            pushfirst!(paths, joinpath(mingw_root, "bin"))
+            environment["AIMORA_MINGW_ROOT"] = mingw_root
+            environment["CC"] = joinpath(mingw_root, "bin", "gcc.exe")
+            environment["CXX"] = joinpath(mingw_root, "bin", "g++.exe")
         elseif isnothing(Sys.which("cl")) && isnothing(Sys.which("g++"))
             error("Provide the Qt-compatible Windows compiler environment for this manually provisioned kit.")
         end
@@ -200,11 +200,11 @@ function install_sdk(root::String; compiler::String = get(ENV, "AIMORA_QT_COMPIL
         compiler_id = only(dependencies)
         suffix = replace(compiler_id, "qt.tools.win64_mingw" => "")
         compiler_repository = "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/tools_mingw" * suffix
-        compiler = select_package(packages(compiler_repository,
+        compiler_package = select_package(packages(compiler_repository,
             joinpath(cache, "mingw" * suffix * "-Updates.xml"), receipts), compiler_id)
         compiler_relative = "Tools/mingw" * suffix * "_64"
-        compiler_version = first(split(compiler.version, '-'))
-        push!(selections, (compiler_repository, compiler, r"^mingw.*\.7z$"))
+        compiler_version = first(split(compiler_package.version, '-'))
+        push!(selections, (compiler_repository, compiler_package, r"^mingw.*\.7z$"))
     end
     ownership = joinpath(root, ".aimora-qt-" * version)
     compiler_root = isempty(compiler_relative) ? "" : joinpath(root, split(compiler_relative, '/')...)
@@ -229,8 +229,16 @@ function install_sdk(root::String; compiler::String = get(ENV, "AIMORA_QT_COMPIL
                 (startswith(path, "/") || occursin(r"^[A-Za-z]:", path) || ".." in split(path, '/')) &&
                     error("Unsafe path in Qt archive: $path")
             end
-            extract_root = startswith(package.name, "qt.tools.") ? root :
-                occursin(r"^(MinGW-|d3dcompiler_|opengl32sw-)", archive) ? joinpath(qt_root, "bin") : qt_root
+            extract_root = if startswith(package.name, "qt.tools.")
+                root
+            elseif startswith(archive, "icu-linux-")
+                # Unlike qtbase, this archive contains bare library names.
+                joinpath(qt_root, "lib")
+            elseif occursin(r"^(MinGW-|d3dcompiler_|opengl32sw-)", archive)
+                joinpath(qt_root, "bin")
+            else
+                qt_root
+            end
             mkpath(extract_root)
             println("Extracting ", archive)
             extract_archive(cmake, downloaded, extract_root)
@@ -245,8 +253,8 @@ function install_sdk(root::String; compiler::String = get(ENV, "AIMORA_QT_COMPIL
     publish_sdk_receipt(receipt_path, receipt) do
         environment = developer_environment(root; qt_root, compiler_relative_path = compiler_relative, compiler)
         if Sys.iswindows() && compiler != "msvc"
-            compiler = joinpath(compiler_root, "bin", "g++.exe")
-            strip(read(setenv(Cmd([compiler, "-dumpfullversion"]), environment), String)) == compiler_version ||
+            compiler_executable = joinpath(compiler_root, "bin", "g++.exe")
+            strip(read(setenv(Cmd([compiler_executable, "-dumpfullversion"]), environment), String)) == compiler_version ||
                 error("Installed MinGW does not match Qt's dependency metadata.")
         end
     end
