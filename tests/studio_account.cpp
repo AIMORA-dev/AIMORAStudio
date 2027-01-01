@@ -77,7 +77,8 @@ int main(int argc, char** argv) {
 set -eu
 test "$AIMORA_STUDIO_ACCOUNT" = 123
 echo 'Confirm this code in AIMORA Center: ABCD1234'
-echo 'Open https://aimora-access.ahmelkholy.workers.dev/account#activate=abcd123400000000000000000000000000000000000000000000000000000000'
+id=abcd123400000000000000000000000000000000000000000000000000000000
+echo "Open https://aimora-access.ahmelkholy.workers.dev/account#activate=$id"
 if [ "$1" = renew ]; then exec sleep 4; fi
 test "$1" = activate
 sleep 1
