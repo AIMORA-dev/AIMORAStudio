@@ -1,18 +1,29 @@
-# AIMORAStudio
+# AIMORA Studio
 
-`AIMORAStudio` is the public native desktop client for AIMORA. The accepted first-release architecture is C++20, Qt 6.11.2 Widgets, CMake, and an out-of-process Julia engineering service.
+[![Studio CI](https://github.com/AIMORA-dev/AIMORAStudio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AIMORA-dev/AIMORAStudio/actions/workflows/ci.yml)
+[Platform architecture](https://github.com/AIMORA-dev/AIMORAPlatform) · [Engineering manual](https://aimora-dev.github.io/AIMORAResources/)
 
-The product target combines semantic power-system editing and study integration with a precise AutoCAD-like single-line-diagram and engineering-drawing workflow while keeping Julia as the only engineering source of truth.
+AIMORA Studio is the desktop editor for power system diagrams. Build a single-line diagram, insert equipment and inspect its properties. In a packaged installation, you can also launch a licensed study.
+
+The editor uses C++20 and Qt Widgets. It communicates with a separate engineering service through the [native client protocol](packages/protocol/). See the [client configuration](packages/protocol/include/aimora/studio/protocol/client_configuration.hpp) for the connection settings. For a study you can explore in a browser, open the [breaker voltage example](https://aimora-dev.github.io/switching/).
 
 ## Sign in to the desktop editor
 
-Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license can open a matching packaged installation offline until the subscription expires.
+Open **AIMORA Center** from the sign-in dialog. Sign in with your AIMORA account, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license can open a matching packaged installation offline until the subscription expires.
 
 Choose **Remember me** in Center to reconnect online for up to one year on a personal computer. Studio uses Windows Credential Manager, macOS Keychain or Linux Secret Service. On Linux, install the system `secret-tool` utility and unlock the desktop keyring to save a sign-in. If the keyring is unavailable, you can still sign in for the current session. Use `--switch-account` to sign in with a different account. Sign out in Center to end online reconnection. If the code expires, select **Get a new code**.
 
 In compatible packaged builds, choose **Activate AIMORA** on startup or **License → Activate AIMORA** in the editor. Match the displayed code in Center and accept the approved agreement. After accepting a renewal, choose **License → Install renewal**. If Windows blocks the assistant, use the signed installer’s publisher-verification instructions or ask your administrator.
 
 A free account opens the editor. Production simulations also require [separate activation](https://github.com/AIMORA-dev/.github/blob/main/ACCESS.md). Public source checks and noninteractive smoke tests remain available without signing in.
+
+## Run a licensed study
+
+Desktop integration is under test on Windows, macOS and Linux. Customer distribution remains on hold.
+
+In a packaged Studio installation with the licensed runtime, choose **Studies → Run licensed study**. Select a trusted Julia study file and confirm the filename. The runtime checks your license and account before reading the script. Output appears in the study window. Relative paths start in the script folder. Save any results you need before closing the window.
+
+Use **License → Install renewal** after accepting renewed terms in Center. For a new agreement, choose **License → Activate AIMORA**. This command runs a script independently of the open drawing.
 
 ## Current status
 
@@ -196,6 +207,12 @@ No implementation script or source used by GUI030 is kept only in a temporary di
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the frozen ownership and future product boundary.
 
+[Contributing](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Citation](CITATION.cff)
+
+## Using AI tools
+
+AI tools and agents may help you learn AIMORA, run studies and build noncommercial projects. Commercial use, including commercial AI training, needs written permission. Keep license and attribution notices, and do not use AI to bypass activation or obtain the private solver. See the [AI use policy](https://github.com/AIMORA-dev/.github/blob/main/AI-USE.md).
+
 ## Licence
 
 This repository's AIMORA-authored content is distributed under the PolyForm Noncommercial License 1.0.0. Research, education, personal study, public-interest noncommercial use, and other purposes permitted by that licence are free; commercial use requires a separate [written agreement](https://aimora-access.ahmelkholy.workers.dev/contact). Interactive Studio sign-in and production runtime activation are described above. Clearly identified third-party material retains its own terms, and copies received under an earlier licence retain those prior grants.
@@ -203,11 +220,3 @@ This repository's AIMORA-authored content is distributed under the PolyForm Nonc
 Sheet previews and PDF export use the four bundled DejaVu Sans faces. The unmodified fonts come from [DejaVu Fonts](https://dejavu-fonts.github.io/) via Arch Linux `ttf-dejavu 2.37+18+g9b5d1b2f-8`. The [font licence and notices](packages/shell/resources/dejavu/LICENSE) travel with the application and are installed under `share/licenses/AIMORAStudio/DejaVu`. Studio registers the faces for its own process only.
 
 Qt is an independent third-party dependency. Each distributed build must record the exact Qt edition, version, modules, licence route, notices, source/relinking obligations where applicable, and dependency inventory. This repository does not provide legal advice.
-
-## Run a licensed study
-
-Desktop integration is under test on Windows, macOS and Linux. Customer distribution remains on hold.
-
-In a packaged Studio installation with the licensed runtime, choose **Studies → Run licensed study**. Select a trusted Julia study file and confirm the filename. The runtime checks your license and account before reading the script. Output appears in the study window. Relative paths start in the script folder. Save any results you need before closing the window.
-
-Use **License → Install renewal** after accepting renewed terms in Center. For a new agreement, choose **License → Activate AIMORA**. This command runs a script independently of the open drawing.
