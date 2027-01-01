@@ -15,7 +15,6 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPointer>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -304,7 +303,7 @@ void equipmentDraft(QWidget& parent,
     using protocol::generated::Method;
     QTemporaryDir root;
     std::unique_ptr<ServiceProcess> local;
-    QPointer<ServiceClient> service{connected};
+    ServiceClient* service = nullptr;
     QDialog dialog{&parent};
     const bool load = operation == Method::CalculatorLoadDraft;
     dialog.setWindowTitle(load ? QObject::tr("Standalone Load Calculator")
@@ -539,8 +538,15 @@ void equipmentDraft(QWidget& parent,
                        (load ? QObject::tr("Calculation %1").arg(signature.left(12)) : signature));
     };
     const auto start = [&](ServiceClient* client) {
-        if (!connected) {
-            service = client;
+        // The modal dialog can outlive the connection. Clear the observer before
+        // any queued preview can use a disconnected client.
+        service = client;
+        if (client) {
+            QObject::connect(client, &QObject::destroyed, &dialog, [client, &service]() {
+                if (service == client) {
+                    service = nullptr;
+                }
+            });
         }
         if (!service ||
             !service->capabilities().contains(protocol::generated::methodName(operation))) {
@@ -578,8 +584,10 @@ void equipmentDraft(QWidget& parent,
         status.setText(QObject::tr("Unable to create a temporary Service directory."));
     dialog.resize(load ? 700 : 870, load ? 416 : 760);
     dialog.exec();
-    if (service)
+    if (service) {
         QObject::disconnect(service, nullptr, &dialog, nullptr);
+        service = nullptr;
+    }
     if (local && local->state() != ServiceProcess::State::Stopped &&
         local->state() != ServiceProcess::State::Failed) {
         QObject::disconnect(local.get(), nullptr, &dialog, nullptr);
