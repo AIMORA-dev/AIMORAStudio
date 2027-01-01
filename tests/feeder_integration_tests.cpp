@@ -1603,7 +1603,8 @@ class FeederIntegrationTests final : public QObject {
                     QVERIFY(reason->height() >= reason->heightForWidth(reason->width()));
                     for (const auto& bus :
                          {QStringLiteral("bus.w35"), QStringLiteral("bus.load35")})
-                        QVERIFY2(reason->text().contains(bus + QStringLiteral(" · unsupplied_bus")),
+                        QVERIFY2(reason->text().contains(bus + QStringLiteral(
+                            " · unsupplied_bus")),
                                  qPrintable(reason->text()));
                     QVERIFY(!ok->isEnabled());
                     if (!output.isEmpty())
@@ -1804,7 +1805,8 @@ class FeederIntegrationTests final : public QObject {
                 QVERIFY(label);
                 QVERIFY(drawing->replaceSelectionForSemanticIds({QStringLiteral("Q35")}));
                 QTRY_VERIFY_WITH_TIMEOUT(
-                    label->isVisible() && label->text() == QStringLiteral("Q35 · ") + state, 90000);
+                    label->isVisible() && label->text() == QStringLiteral("Q35 · ") + state,
+                        90000);
                 QVERIFY(drawing->zoomToExtents());
                 QEvent leave{QEvent::Leave};
                 QApplication::sendEvent(surface, &leave);

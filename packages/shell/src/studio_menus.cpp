@@ -113,7 +113,8 @@ void StudioMainWindow::createMenus() {
 
 #ifdef Q_OS_MACOS
     QAction* closeWindow = registerAction(
-        QStringLiteral("file.close"), tr("Close Window"), QStringLiteral("File"), QKeySequence::Close);
+        QStringLiteral("file.close"), tr("Close Window"), QStringLiteral("File"),
+            QKeySequence::Close);
     connect(closeWindow, &QAction::triggered, this, &QWidget::close);
     menu(QStringView{u"file"})->addAction(closeWindow);
 
@@ -901,12 +902,14 @@ void StudioMainWindow::createMenus() {
     menu(QStringView{u"electrical"})->addAction(bayLoad);
     connect(bayLoad, &QAction::triggered, this, [this]() { extendBay(true); });
     for (const auto& entry : {qMakePair(QStringLiteral("network.cable"), tr("Power Cable")),
-                              qMakePair(QStringLiteral("network.overhead_line"), tr("Overhead Line"))}) {
+                              qMakePair(QStringLiteral("network.overhead_line"),
+                                  tr("Overhead Line"))}) {
         QAction* action = registerAction(QStringLiteral("equipment.") + entry.first,
                                          entry.second, QStringLiteral("Electrical"));
         menu(QStringView{u"electrical"})->addAction(action);
         connect(action, &QAction::triggered, this, [this, key = entry.first]() {
-            if (auto* library = panel(QStringView{u"panel.equipment-library"}); library != nullptr) {
+            if (auto* library =
+                panel(QStringView{u"panel.equipment-library"}); library != nullptr) {
                 library->show();
                 library->raise();
             }

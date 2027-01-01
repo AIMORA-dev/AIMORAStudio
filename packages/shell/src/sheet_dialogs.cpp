@@ -567,7 +567,8 @@ void previewSheet(QWidget* parent,
         const auto update = [&]() {
             const auto plan = planPrint(sheet, area, sizing());
             confirm->button(QDialogButtonBox::Ok)->setEnabled(plan.error.isEmpty());
-            details->setText(plan.error.isEmpty() ? trSheet("%1% · %2 across × %3 down · %4 copies")
+            details->setText(plan.error.isEmpty() ?
+                trSheet("%1% · %2 across × %3 down · %4 copies")
                                                         .arg(100 * plan.scale, 0, 'f', 2)
                                                         .arg(plan.columns)
                                                         .arg(plan.rows)

@@ -122,7 +122,8 @@ void StudioMainWindow::showSeriesCalculator() {
                         {QStringLiteral("asset"), asset.text().trimmed()},
                         {QStringLiteral("scenario"), scenario.currentText()},
                         {QStringLiteral("updates"), changes}});
-        message.setText(pending.isEmpty() ? tr("Could not request preview.") : tr("Calculating…"));
+        message.setText(pending.isEmpty() ? tr("Could not request preview.") :
+            tr("Calculating…"));
     });
     connect(
         projectClient_,
@@ -229,7 +230,8 @@ void StudioMainWindow::showSeriesCalculator() {
                     return;
                 }
                 length.setEnabled(false);
-                message.setText(tr("Protected nominal test · %1 · %2\nCalculated nominal current · "
+                message.setText(tr(
+                    "Protected nominal test · %1 · %2\nCalculated nominal current · "
                                    "Primary %3 A · Secondary %4 A")
                                     .arg(result.value(QStringLiteral("source")).toString(),
                                          saved ? tr("Recorded") : tr("Review before recording"),
@@ -313,8 +315,10 @@ void equipmentDraft(QWidget& parent,
         load ? QObject::tr("Balanced three-phase demand at nominal voltage. Positive kvar is "
                            "inductive, negative is capacitive. "
                            "This preview does not run a study or edit a project.")
-             : QObject::tr("Positive-sequence series model · supplied resistance · no temperature "
-                           "correction or shunt.\nUse “unknown” for a fixed R1 with unspecified "
+             : QObject::tr(
+                 "Positive-sequence series model · supplied resistance · no temperature "
+                           "correction or shunt.\nUse “unknown” for a fixed R1 with "
+                               "unspecified "
                            "temperature. This preview does not edit a project.")};
     explanation.setWordWrap(true);
     layout.addWidget(&explanation);

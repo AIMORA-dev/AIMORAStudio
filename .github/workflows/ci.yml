@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install exact Qt
+        if: runner.os != 'Windows'
         uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
         with:
           version: ${{ env.AIMORA_QT_VERSION }}
@@ -50,6 +51,32 @@ jobs:
           cache: true
           setup-python: true
           aqtversion: "==3.3.*"
+      - name: Install Qt 6.11.2 from the MSVC 2022 repository
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qt splits the Windows repository by compiler. aqt 3.3 looks in the unsplit tree.
+          repository=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6112/qt6_6112_msvc2022_64
+          prefix="$RUNNER_TEMP/qt-msvc"
+          mkdir -p "$prefix"
+          install_qt_archive() {
+            local package=$1 module=$2 expected=$3
+            local archive="6.11.2-0-202608131017${module}-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            curl --fail --location --retry 3 --retry-all-errors --proto '=https' --output "$archive" "$repository/$package/$archive"
+            echo "$expected  $archive" | sha256sum --check -
+            7z x -y "-o$prefix" "$archive" > /dev/null
+          }
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtbase fd984b7264361b4dd3fd2a417702ca1258e4086268f2ee6a69b9a393d9c3f6bb
+          install_qt_archive qt.qt6.6112.addons.qtshadertools.win64_msvc2022_64 qtshadertools d434c320f5788cf54c71e68ab28488ceb2f1ba725e63241530155347a4c5081e
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtsvg 417f44499c835b2303f3ff78043179bb23442f33d5d2816fbf7e8dbf275b1c89
+          test -f "$prefix/bin/Qt6Core.dll"
+          test -f "$prefix/bin/qsb.exe"
+          test -f "$prefix/plugins/platforms/qoffscreen.dll"
+          printf '[Paths]\nPrefix=..\n' > "$prefix/bin/qt.conf"
+          cygpath -w "$prefix/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$(cygpath -m "$prefix/plugins")" >> "$GITHUB_ENV"
       - name: Configure
         run: >-
           cmake -S . -B build

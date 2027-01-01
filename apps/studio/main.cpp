@@ -636,7 +636,8 @@ int main(int argc, char* argv[]) {
         application.setFileOpenHandler(
             [openOrCreateDrawing](QString path) { openOrCreateDrawing(false, std::move(path)); });
         if (!initialProjectPath.isEmpty()) {
-            QTimer::singleShot(0, &window, [openOrCreateDrawing, createInitialDrawing, initialProjectPath]() {
+            QTimer::singleShot(0, &window, [openOrCreateDrawing, createInitialDrawing,
+                initialProjectPath]() {
                 openOrCreateDrawing(createInitialDrawing, initialProjectPath);
             });
         }

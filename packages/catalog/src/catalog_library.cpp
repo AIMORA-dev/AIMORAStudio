@@ -832,7 +832,8 @@ void CatalogLibraryWidget::setPlacementContext(const QJsonObject& equipment) {
         QStandardItem* item = state_->sourceModel->item(row);
         const QJsonObject entry = equipment.value(item->data(IdRole).toString()).toObject();
         const bool available = entry.value(QStringLiteral("available")).toBool();
-        const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled, QPalette::Text);
+        const QColor color = palette().color(available ? QPalette::Active : QPalette::Disabled,
+            QPalette::Text);
         QStringList terms;
         for (const auto& model : entry.value(QStringLiteral("models")).toArray()) {
             const auto variant = model.toObject();

@@ -485,7 +485,8 @@ bool StudioMainWindow::showFeederResult(const QJsonObject& result) {
     auto* layout = new QVBoxLayout{&dialog};
     auto* heading = new QLabel{&dialog};
     heading->setTextFormat(Qt::PlainText);
-    heading->setText((phase ? tr("%1 · Revision %2 · Mismatch %3 A\nEarth-referenced RMS voltage. "
+    heading->setText((phase ?
+        tr("%1 · Revision %2 · Mismatch %3 A\nEarth-referenced RMS voltage. "
                                  "Current and power enter the equipment.")
                             : tr("%1 · Revision %2 · Mismatch %3 pu\nLine voltages RMS. Terminal "
                                  "power is positive into "

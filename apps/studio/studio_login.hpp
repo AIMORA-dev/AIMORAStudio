@@ -47,7 +47,8 @@ inline bool signIn() {
     code->setAlignment(Qt::AlignCenter);
     layout.addWidget(code);
     auto* open = new QPushButton(QObject::tr("Open AIMORA Center"), &dialog);
-    auto* status = new QLabel(QObject::tr("After approval, return here and select Continue."), &dialog);
+    auto* status = new QLabel(QObject::tr("After approval, return here and select Continue."),
+        &dialog);
     status->setWordWrap(true);
     auto* next = new QPushButton(QObject::tr("Continue"), &dialog);
     auto* cancel = new QPushButton(QObject::tr("Cancel"), &dialog);

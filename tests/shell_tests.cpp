@@ -1030,8 +1030,10 @@ class ShellTests final : public QObject {
         QWidget* controls = window.findChild<QWidget*>(QStringLiteral("aimora.window-controls"));
         QVERIFY(controls != nullptr);
         const bool defaultLeft =
-            aimora::studio::shell::CompactWindowChrome::defaultControlsSide() == QStringLiteral("left");
-        QCOMPARE(window.menuBar()->cornerWidget(defaultLeft ? Qt::TopLeftCorner : Qt::TopRightCorner),
+            aimora::studio::shell::CompactWindowChrome::defaultControlsSide() == QStringLiteral(
+                "left");
+        QCOMPARE(window.menuBar()->cornerWidget(defaultLeft ? Qt::TopLeftCorner :
+            Qt::TopRightCorner),
                  controls);
         chrome.applySide(QStringLiteral("left"));
         QCOMPARE(window.menuBar()->cornerWidget(Qt::TopLeftCorner), controls);
