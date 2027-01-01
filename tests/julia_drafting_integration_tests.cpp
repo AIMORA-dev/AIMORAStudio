@@ -54,6 +54,7 @@
 #include <QTransform>
 #include <QTreeWidget>
 #include <QWheelEvent>
+#include <QMouseEvent>
 #include <QWindow>
 #include <algorithm>
 #include <array>
@@ -286,9 +287,13 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QVERIFY(surface->rect().contains(where));
             const auto before = window.semanticRevision();
             const auto count = workspace->dispatchedCanonicalEditCount();
-            // QTest's QWidget overload warps the system cursor and may return
-            // before a native motion event arrives. Deliver the move via QPA.
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            // Deliver the hover before opening the popup, without moving the system cursor.
+            auto* handle = window.windowHandle();
+            QVERIFY(handle);
+            QMouseEvent hover{QEvent::MouseMove, QPointF{surface->mapTo(&window, where)},
+                              QPointF{surface->mapToGlobal(where)}, Qt::NoButton,
+                              Qt::NoButton, Qt::NoModifier};
+            QApplication::sendEvent(handle, &hover);
             if (mouse)
                 QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, where);
             else
@@ -459,7 +464,12 @@ class JuliaDraftingIntegrationTests final : public QObject {
                     if (!dialog)
                         return;
                     auto* buttons = dialog->findChild<QDialogButtonBox*>();
-                    if (buttons && !buttons->button(QDialogButtonBox::Ok)->isEnabled()) {
+                    auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+                    if (!ok) {
+                        dialog->reject();
+                        return;
+                    }
+                    if (!ok->isEnabled()) {
                         if (convert) {
                             auto* leads =
                                 dialog->findChild<QComboBox*>(QStringLiteral("aimora.board.lead"));
@@ -488,11 +498,11 @@ class JuliaDraftingIntegrationTests final : public QObject {
                             }
                         }
                     }
-                    ready = ready && buttons->button(QDialogButtonBox::Ok)->isEnabled();
+                    ready = ready && ok->isEnabled();
                     if (cancel || !ready)
                         dialog->reject();
                     else
-                        QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
+                        QTest::mouseClick(ok, Qt::LeftButton);
                 });
                 board->trigger();
                 QVERIFY(ready);

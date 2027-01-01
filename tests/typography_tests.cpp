@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QJsonArray>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTimer>
 #include <QtTest>
@@ -195,7 +196,10 @@ void TypographyTests::paragraphResizePreviewsLocallyAndCommitsOnce() {
     QCOMPARE(decoded.scene->texts().front().paragraphWidth, initialWidth);
     pointer(QEvent::MouseButtonPress, grip, Qt::LeftButton, Qt::LeftButton);
     pointer(QEvent::MouseMove, destination, Qt::NoButton, Qt::LeftButton);
-    QTest::keyClick(surface, Qt::Key_Escape);
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        QKeyEvent escape{type, Qt::Key_Escape, Qt::NoModifier};
+        QApplication::sendEvent(surface, &escape);
+    }
     pointer(QEvent::MouseButtonRelease, destination, Qt::LeftButton, Qt::NoButton);
     QCOMPARE(requests.size(), qsizetype{1});
     pointer(QEvent::MouseButtonPress, grip, Qt::LeftButton, Qt::LeftButton);
