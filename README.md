@@ -6,7 +6,9 @@ The product target combines semantic power-system editing and study integration 
 
 ## Sign in to the desktop editor
 
-Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license in a matching packaged Windows installation can open Studio offline under the licensed account. Other interactive launches need an online confirmation. If the code expires, select **Get a new code**.
+Open **AIMORA Center** from the sign-in dialog. Sign in with GitHub or a passkey, check that the eight characters in your browser match Studio, and approve. Return to Studio and select **Continue** within five minutes. A valid device license in a matching packaged Windows installation can open Studio offline under the licensed account. On Windows, choosing **Remember me** in Center allows Studio to reconnect online through Windows Credential Manager for up to one year. Use `--switch-account` to sign in with a different account. Sign out in Center to end online reconnection. If the code expires, select **Get a new code**.
+
+In compatible packaged builds, choose **Activate AIMORA** on startup or **License → Activate AIMORA** in the editor. Match the displayed code in Center and accept the approved agreement. After accepting a renewal, choose **License → Install renewal**. If Windows blocks the assistant, use the signed installer’s publisher-verification instructions or ask your administrator.
 
 A free account opens the editor. Production simulations also require [separate activation](https://github.com/AIMORA-dev/.github/blob/main/ACCESS.md). Public source checks and noninteractive smoke tests remain available without signing in.
 
