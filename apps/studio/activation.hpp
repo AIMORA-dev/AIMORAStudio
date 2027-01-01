@@ -67,7 +67,7 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
     const auto exe = QDir{system}.filePath(
         QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
 #else
-    const auto exe = script;
+    const auto& exe = script;
 #endif
     QDialog dialog{parent};
     dialog.setWindowTitle(QObject::tr("Activate AIMORA"));
@@ -76,6 +76,9 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
     QLabel message{QObject::tr("Connecting to AIMORA Center…"), &dialog};
     message.setWordWrap(true);
     layout.addWidget(&message);
+    QLabel fallback{&dialog};
+    fallback.setOpenExternalLinks(true);
+    layout.addWidget(&fallback);
     QPushButton cancel{QObject::tr("Cancel"), &dialog};
     layout.addWidget(&cancel);
     QObject::connect(&cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
@@ -93,6 +96,14 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
             message.setText(QObject::tr("Approve only if your browser shows %1. "
                                         "Return here when activation finishes.")
                                 .arg(match.captured(1)));
+            const QRegularExpression link{QStringLiteral("Open https://aimora-access"
+                "\\.ahmelkholy\\.workers\\.dev/account#activate=([0-9a-f]{64})")};
+            const auto url = link.match(QString::fromLocal8Bit(output));
+            if (url.hasMatch() && url.captured(1).left(8).toUpper() == match.captured(1)) {
+                fallback.setText(QStringLiteral("<a href=\"https://aimora-access."
+                    "ahmelkholy.workers.dev/account#activate=%1\">Open AIMORA Center</a>")
+                    .arg(url.captured(1)));
+            }
         }
     });
     QObject::connect(&assistant, &QProcess::finished, &dialog,
@@ -114,6 +125,7 @@ inline bool activateRuntime(QWidget* parent, bool renew = false) {
                        diagnostics.contains("unavailable")) {
                 reason = QObject::tr("Check your connection and start a new activation.");
             }
+            fallback.clear();
             message.setText(reason);
             cancel.setText(QObject::tr("Close"));
         }
