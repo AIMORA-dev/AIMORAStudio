@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "activation.hpp"
 #include "installed_account.hpp"
-#include <QMenu>
+#include "licensed_study.hpp"
 #include "studio_login.hpp"
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
@@ -701,6 +701,15 @@ int main(int argc, char* argv[]) {
     }
 
     if (!aimora::studio::activationAssistant().isEmpty()) {
+        if (auto* studies = window.findChild<QMenu*>(QStringLiteral("menu.studies"))) {
+            auto* run = studies->addAction(QObject::tr("Run licensed study…"));
+            QObject::connect(run, &QAction::triggered, &window, [&window]() {
+                const auto assistant = aimora::studio::activationAssistant();
+                if (!assistant.isEmpty()) {
+                    aimora::studio::runStudy(window, QFileInfo{assistant}.absoluteDir());
+                }
+            });
+        }
         auto* licensing = window.menuBar()->addMenu(QObject::tr("License"));
         for (const bool renew : {false, true}) {
             auto* item = licensing->addAction(renew ? QObject::tr("Install renewal")

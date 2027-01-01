@@ -201,3 +201,9 @@ This repository's AIMORA-authored content is distributed under the PolyForm Nonc
 Sheet previews and PDF export use the four bundled DejaVu Sans faces. The unmodified fonts come from [DejaVu Fonts](https://dejavu-fonts.github.io/) via Arch Linux `ttf-dejavu 2.37+18+g9b5d1b2f-8`. The [font licence and notices](packages/shell/resources/dejavu/LICENSE) travel with the application and are installed under `share/licenses/AIMORAStudio/DejaVu`. Studio registers the faces for its own process only.
 
 Qt is an independent third-party dependency. Each distributed build must record the exact Qt edition, version, modules, licence route, notices, source/relinking obligations where applicable, and dependency inventory. This repository does not provide legal advice.
+
+## Run a licensed study on Windows
+
+In Studio installed with the Windows runtime, choose **Studies → Run licensed study**. Select a trusted Julia study file and confirm the filename. The runtime checks your license and account before reading the script. Output appears in the study window. Relative paths start in the script folder. Save any results you need before closing the window.
+
+Use **License → Install renewal** after accepting renewed terms in Center. For a new agreement, choose **License → Activate AIMORA**. This command runs a script independently of the open drawing.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "../apps/studio/studio_login.hpp"
 #include "../apps/studio/activation.hpp"
+#include "../apps/studio/licensed_study.hpp"
+#include <QTemporaryDir>
 #include <QApplication>
 
 namespace {
@@ -50,6 +52,26 @@ int main(int argc, char** argv) {
     clickChoice(QStringLiteral("Install renewal"));
     if (!aimora::studio::chooseAccess([](bool renew) { return renew; }, [] { return false; })) {
         return 5;
+    }
+    qputenv("AIMORA_STUDIO_ACCOUNT", "123");
+    QTemporaryDir root;
+    QFile file{root.filePath(QStringLiteral("study with spaces.jl"))};
+    if (!root.isValid() || !file.open(QIODevice::WriteOnly)) {
+        return 6;
+    }
+    file.close();
+    qputenv("LOCALAPPDATA", root.path().toUtf8());
+    qputenv("JULIA_LOAD_PATH", "unrelated");
+    QProcess child;
+    if (!aimora::studio::prepareStudy(child, QDir{root.path()}, file.fileName()) ||
+        child.arguments().last() != file.fileName() ||
+        child.processEnvironment().value(QStringLiteral("JULIA_LOAD_PATH")) != QStringLiteral("@;@stdlib") ||
+        child.processEnvironment().value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")) != QStringLiteral("123")) {
+        return 7;
+    }
+    qunsetenv("AIMORA_STUDIO_ACCOUNT");
+    if (aimora::studio::prepareStudy(child, QDir{root.path()}, file.fileName())) {
+        return 8;
     }
     qputenv("AIMORA_STUDIO_ACCOUNT", "123");
     bool checked = false;
