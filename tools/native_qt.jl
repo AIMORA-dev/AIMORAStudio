@@ -171,6 +171,9 @@ function publish_sdk_receipt(validate_sdk::Function, receipt_path::String, recei
     return receipt_path
 end
 
+# The Linux Qt package ships qmake's matching ICU libraries as a separate archive.
+const KIT_ARCHIVES = r"^(qtbase-|qttools-|qttranslations-|icu-linux-|MinGW-.*-runtime\.7z$|d3dcompiler_|opengl32sw-)"
+
 function install_sdk(root::String; compiler::String = get(ENV, "AIMORA_QT_COMPILER", "default"))
     cmake = Sys.which("cmake")
     isnothing(cmake) && error("Install CMake 3.28+ before provisioning Qt.")
@@ -208,8 +211,7 @@ function install_sdk(root::String; compiler::String = get(ENV, "AIMORA_QT_COMPIL
     if !isfile(ownership) && (ispath(qt_root) || (!isempty(compiler_root) && ispath(compiler_root)))
         error("An unmanaged SDK occupies this location. Select a separate --sdk-root.")
     end
-    push!(selections, (repository, kit,
-        r"^(qtbase-|qttools-|qttranslations-|MinGW-.*-runtime\.7z$|d3dcompiler_|opengl32sw-)"))
+    push!(selections, (repository, kit, KIT_ARCHIVES))
     push!(selections, (repository, shaders, r"^qtshadertools-.*\.7z$"))
     write(ownership, version * "\n")
     for (source, package, pattern) in selections

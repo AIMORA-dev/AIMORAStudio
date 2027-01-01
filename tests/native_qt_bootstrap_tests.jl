@@ -4,6 +4,12 @@ using TOML
 include(joinpath(@__DIR__, "..", "tools", "native_qt.jl"))
 include(joinpath(@__DIR__, "..", "tools", "studio_installation.jl"))
 
+@testset "Linux SDK includes the ICU runtime used by qmake" begin
+    @test occursin(NativeQt.KIT_ARCHIVES, "icu-linux-Rhel8.6-x86_64.7z")
+    @test occursin(NativeQt.KIT_ARCHIVES, "qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z")
+    @test !occursin(NativeQt.KIT_ARCHIVES, "qtwebengine-Linux.7z")
+end
+
 @testset "Native Qt compiler selection remains explicit" begin
     @test_throws ErrorException NativeQt.host_kit(compiler = "unknown")
     if Sys.iswindows()
