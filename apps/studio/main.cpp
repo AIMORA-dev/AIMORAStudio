@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#include "activation.hpp"
 #include "installed_account.hpp"
+#include <QMenu>
 #include "studio_login.hpp"
 #include "aimora/studio/core/application_info.hpp"
 #include "aimora/studio/protocol/generated/service_protocol.hpp"
@@ -250,6 +252,9 @@ int main(int argc, char* argv[]) {
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("Native AIMORAStudio drawing-first desktop shell."));
+    const QCommandLineOption switchAccount{QStringLiteral("switch-account"),
+        QStringLiteral("Ask for a different AIMORA account on this launch.")};
+    parser.addOption(switchAccount);
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -333,9 +338,34 @@ int main(int argc, char* argv[]) {
                                parser.values(workerArgumentOption));
     }
 
-    if (!parser.isSet(shellSmokeOption) && !aimora::studio::useInstalledAccount() &&
-        !aimora::studio::resumeStudio() && !aimora::studio::signIn()) {
-        return EXIT_FAILURE;
+    if (!parser.isSet(shellSmokeOption)) {
+        bool verified = !parser.isSet(switchAccount) &&
+                        (aimora::studio::useInstalledAccount() || aimora::studio::resumeStudio());
+        if (!verified && !parser.isSet(switchAccount) &&
+            !aimora::studio::activationAssistant().isEmpty()) {
+            QMessageBox choice;
+            choice.setWindowTitle(QObject::tr("Welcome to AIMORA"));
+            choice.setText(QObject::tr("Activate a license or sign in to use the editor."));
+            auto* activate = choice.addButton(QObject::tr("Activate AIMORA"),
+                                              QMessageBox::AcceptRole);
+            auto* editor = choice.addButton(QObject::tr("Sign in"), QMessageBox::ActionRole);
+            choice.addButton(QMessageBox::Cancel);
+            choice.exec();
+            if (choice.clickedButton() == activate) {
+                verified = aimora::studio::activateWindows(nullptr) &&
+                           aimora::studio::useInstalledAccount();
+                if (!verified) {
+                    QMessageBox::warning(nullptr, QObject::tr("Activation incomplete"),
+                        QObject::tr("Check your agreement in Center and restart activation."));
+                    return EXIT_FAILURE;
+                }
+            } else if (choice.clickedButton() != editor) {
+                return EXIT_FAILURE;
+            }
+        }
+        if (!verified && !aimora::studio::signIn()) {
+            return EXIT_FAILURE;
+        }
     }
 
     std::unique_ptr<QTemporaryDir> smokeSettingsRoot;
@@ -681,6 +711,21 @@ int main(int argc, char* argv[]) {
                             << Qt::endl;
         window.close();
         return healthy ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    if (!aimora::studio::activationAssistant().isEmpty()) {
+        auto* licensing = window.menuBar()->addMenu(QObject::tr("License"));
+        for (const bool renew : {false, true}) {
+            auto* item = licensing->addAction(renew ? QObject::tr("Install renewal")
+                                                    : QObject::tr("Activate AIMORA"));
+            QObject::connect(item, &QAction::triggered, &window, [&, renew]() {
+                const bool ok = aimora::studio::activateWindows(&window, renew) &&
+                                aimora::studio::useInstalledAccount();
+                QMessageBox::information(&window, QObject::tr("AIMORA license"),
+                    ok ? QObject::tr("License verified. Restart Studio to reload services.")
+                       : QObject::tr("Activation incomplete. Check your license in Center."));
+            });
+        }
     }
 
     if (window.shouldStartMaximized() && !parser.isSet(windowedOption)) {
