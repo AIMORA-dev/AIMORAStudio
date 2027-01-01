@@ -131,6 +131,13 @@ No package in this repository owns physical equipment equations, topology, units
 
 ## Build
 
+On Ubuntu 24.04, install the development libraries Qt GUI needs before configuring CMake.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libglvnd-dev libxkbcommon-dev libegl-dev libvulkan-dev
+```
+
 Prerequisites:
 
 - CMake 3.28 or newer;

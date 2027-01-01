@@ -25,6 +25,11 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1.12'
+      - name: Install Qt GUI build dependencies on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglvnd-dev libxkbcommon-dev libegl-dev libvulkan-dev
       - name: Install locked native Qt SDK
         run: julia --startup-file=no tools/install-native-qt.jl
       - name: Configure instrumented protocol owner
