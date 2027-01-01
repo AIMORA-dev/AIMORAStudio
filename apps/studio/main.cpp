@@ -344,7 +344,7 @@ int main(int argc, char* argv[]) {
         if (!verified && !parser.isSet(switchAccount) &&
             !aimora::studio::activationAssistant().isEmpty()) {
             verified = aimora::studio::chooseAccess([](bool renew) {
-                return aimora::studio::activateWindows(nullptr, renew) &&
+                return aimora::studio::activateRuntime(nullptr, renew) &&
                        aimora::studio::useInstalledAccount();
             }, aimora::studio::signIn);
         } else if (!verified) {
@@ -715,7 +715,7 @@ int main(int argc, char* argv[]) {
             auto* item = licensing->addAction(renew ? QObject::tr("Install renewal")
                                                     : QObject::tr("Activate AIMORA"));
             QObject::connect(item, &QAction::triggered, &window, [&, renew]() {
-                const bool ok = aimora::studio::activateWindows(&window, renew) &&
+                const bool ok = aimora::studio::activateRuntime(&window, renew) &&
                                 aimora::studio::useInstalledAccount();
                 QMessageBox::information(&window, QObject::tr("AIMORA license"),
                     ok ? QObject::tr("License verified. Restart Studio to reload services.")

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
+#include "runtime_paths.hpp"
 
 #include <QCoreApplication>
 #include <QDialog>
@@ -45,27 +46,29 @@ bool chooseAccess(Activate activate, SignIn signIn) {
 }
 
 inline QString activationAssistant() {
+    const auto root = runtimeRoot();
 #ifdef Q_OS_WIN
-    QDir root{QCoreApplication::applicationDirPath()};
-    if (root.dirName() == QStringLiteral("bin") && !root.cdUp()) {
-        return {};
-    }
     const auto file = root.filePath(QStringLiteral("Activate.ps1"));
-    if (QFileInfo{file}.isFile()) {
-        return file;
-    }
+#else
+    const auto file = root.filePath(QStringLiteral("AIMORA"));
+    if (!QFileInfo{file}.isExecutable()) return {};
 #endif
-    return {};
+    return QFileInfo{file}.isFile() ? file : QString{};
 }
 
-inline bool activateWindows(QWidget* parent, bool renew = false) {
+inline bool activateRuntime(QWidget* parent, bool renew = false) {
     const auto script = activationAssistant();
+    if (script.isEmpty()) return false;
+#ifdef Q_OS_WIN
     const auto system = qEnvironmentVariable("SystemRoot");
     if (script.isEmpty() || !QDir::isAbsolutePath(system)) {
         return false;
     }
     const auto exe = QDir{system}.filePath(
         QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+#else
+    const auto exe = script;
+#endif
     QDialog dialog{parent};
     dialog.setWindowTitle(QObject::tr("Activate AIMORA"));
     dialog.setMinimumWidth(420);
@@ -104,7 +107,7 @@ inline bool activateWindows(QWidget* parent, bool renew = false) {
                 reason = QObject::tr("Windows blocked the assistant. Ask your administrator "
                                      "to verify the signed package and publisher trust.");
             } else if (diagnostics.contains("clock")) {
-                reason = QObject::tr("Synchronize the Windows clock before retrying.");
+                reason = QObject::tr("Synchronize the system clock before retrying.");
             } else if (diagnostics.contains("No later term")) {
                 reason = QObject::tr("Accept your renewal in Center first.");
             } else if (diagnostics.contains("timed out") ||
@@ -115,12 +118,16 @@ inline bool activateWindows(QWidget* parent, bool renew = false) {
             cancel.setText(QObject::tr("Close"));
         }
     });
+#ifdef Q_OS_WIN
     QStringList args{QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
                      QStringLiteral("-ExecutionPolicy"), QStringLiteral("AllSigned"),
                      QStringLiteral("-File"), script};
     if (renew) {
         args.append(QStringLiteral("-Renew"));
     }
+#else
+    QStringList args{renew ? QStringLiteral("renew") : QStringLiteral("activate")};
+#endif
     assistant.setWorkingDirectory(QFileInfo{script}.absolutePath());
     assistant.start(exe, args);
     if (!assistant.waitForStarted(5000)) {

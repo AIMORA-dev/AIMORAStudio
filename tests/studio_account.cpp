@@ -72,7 +72,9 @@ int main(int argc, char** argv) {
     if (!aimora::studio::prepareStudy(child, QDir{root.path()}, file.fileName()) ||
         child.arguments().last() != file.fileName() ||
         child.processEnvironment().value(QStringLiteral("JULIA_LOAD_PATH")) !=
-            QStringLiteral("@;@stdlib") ||
+            QStringLiteral("@") + QDir::listSeparator() + QStringLiteral("@stdlib") ||
+        child.program() != QDir{root.path()}.filePath(aimora::studio::runtimeExe()) ||
+        !child.arguments().contains(QStringLiteral("--sysimage=") + QDir{root.path()}.filePath(aimora::studio::runtimeImage())) ||
         child.processEnvironment().value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")) !=
             QStringLiteral("123")) {
         return 7;

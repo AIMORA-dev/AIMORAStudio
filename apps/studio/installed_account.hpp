@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
+#include "runtime_paths.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -14,8 +15,7 @@ namespace aimora::studio {
 // An account ID alone cannot authorize a session. Only use the installed runtime
 // next to the editor, never a project path, PATH entry or user-supplied command.
 inline bool useInstalledAccount() {
-#ifdef Q_OS_WIN
-    const auto local = qEnvironmentVariable("LOCALAPPDATA");
+    const auto local = runtimeData();
     if (!QDir::isAbsolutePath(local)) {
         return false;
     }
@@ -28,20 +28,15 @@ inline bool useInstalledAccount() {
     if (fields.size() != 8 || !id.match(QString::fromLatin1(fields.at(2))).hasMatch()) {
         return false;
     }
-    QDir root{QCoreApplication::applicationDirPath()};
-    if (root.dirName() == QStringLiteral("bin") && !root.cdUp()) {
-        return false;
-    }
-    const auto exe = root.filePath(QStringLiteral("runtime/bin/julia.exe"));
-    const auto image = root.filePath(QStringLiteral("runtime/bin/aimora.dll"));
+    const auto root = runtimeRoot();
+    const auto exe = root.filePath(runtimeExe());
+    const auto image = root.filePath(runtimeImage());
     if (!QFileInfo::exists(exe) || !QFileInfo::exists(image)) {
         return false;
     }
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("AIMORA_STUDIO_ACCOUNT"), QString::fromLatin1(fields.at(2)));
-    environment.insert(QStringLiteral("JULIA_LOAD_PATH"), QStringLiteral("@;@stdlib"));
-    environment.insert(QStringLiteral("JULIA_DEPOT_PATH"),
-                       QDir{local}.filePath(QStringLiteral("AIMORA/depot;")));
+    configureRuntime(environment);
     QProcess verifier;
     verifier.setProcessEnvironment(environment);
     verifier.setWorkingDirectory(root.absolutePath());
@@ -62,9 +57,6 @@ inline bool useInstalledAccount() {
     return verifier.exitStatus() == QProcess::NormalExit && verifier.exitCode() == 0 &&
            verifier.readAllStandardOutput() == QByteArrayLiteral("true") &&
            qputenv("AIMORA_STUDIO_ACCOUNT", fields.at(2));
-#else
-    return false;
-#endif
 }
 
 } // namespace aimora::studio

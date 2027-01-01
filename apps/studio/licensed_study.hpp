@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
+#include "runtime_paths.hpp"
 
 #include "activation.hpp"
 #include <QDateTime>
@@ -22,22 +23,20 @@ namespace aimora::studio {
 // Keep the filename separate from the Julia program, including on paths with spaces.
 inline bool prepareStudy(QProcess& child, const QDir& root, const QString& file) {
     auto env = QProcessEnvironment::systemEnvironment();
-    const auto local = env.value(QStringLiteral("LOCALAPPDATA"));
+    const auto local = runtimeData();
     if (env.value(QStringLiteral("AIMORA_STUDIO_ACCOUNT")).isEmpty() ||
         !QDir::isAbsolutePath(local) || !QFileInfo{file}.isFile() ||
         !file.endsWith(QStringLiteral(".jl"), Qt::CaseInsensitive)) {
         return false;
     }
-    env.insert(QStringLiteral("JULIA_LOAD_PATH"), QStringLiteral("@;@stdlib"));
-    env.insert(QStringLiteral("JULIA_DEPOT_PATH"),
-               QDir{local}.filePath(QStringLiteral("AIMORA/depot;")));
+    configureRuntime(env);
     env.insert(QStringLiteral("AIMORA_LICENSED_CHILD"), QStringLiteral("1"));
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::MergedChannels);
     child.setWorkingDirectory(QFileInfo{file}.absolutePath());
-    child.setProgram(root.filePath(QStringLiteral("runtime/bin/julia.exe")));
+    child.setProgram(root.filePath(runtimeExe()));
     child.setArguments({QStringLiteral("--startup-file=no"), QStringLiteral("--history-file=no"),
-        QStringLiteral("--sysimage=") + root.filePath(QStringLiteral("runtime/bin/aimora.dll")),
+        QStringLiteral("--sysimage=") + root.filePath(runtimeImage()),
         QStringLiteral("--project=") + root.filePath(QStringLiteral("environment")),
         QStringLiteral("-L"), root.filePath(QStringLiteral("license-example.jl")),
         QStringLiteral("--"), QFileInfo{file}.absoluteFilePath()});
@@ -51,7 +50,7 @@ inline bool needsActivation(const QByteArray& record, qint64 now) {
 }
 
 inline bool checkStudyAccess(QWidget& parent) {
-    const auto local = qEnvironmentVariable("LOCALAPPDATA");
+    const auto local = runtimeData();
     if (!QDir::isAbsolutePath(local) || qEnvironmentVariableIsEmpty("AIMORA_STUDIO_ACCOUNT")) {
         return false;
     }
@@ -70,7 +69,7 @@ inline bool checkStudyAccess(QWidget& parent) {
     choice.exec();
     const auto* selected = choice.clickedButton();
     return (selected == activate || selected == renew) &&
-           activateWindows(&parent, selected == renew);
+           activateRuntime(&parent, selected == renew);
 }
 
 inline void runStudy(QWidget& parent, const QDir& root) {
