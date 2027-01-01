@@ -73,6 +73,14 @@ class JuliaDraftingIntegrationTests final : public QObject {
     Q_OBJECT
 
   private:
+    // Use window coordinates so hover is delivered before the next keystroke.
+    static void hoverWindow(QWindow* handle, const QPoint& point) {
+        QVERIFY(handle);
+        QMouseEvent hover{QEvent::MouseMove, QPointF{point}, QPointF{handle->mapToGlobal(point)},
+                          Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+        QApplication::sendEvent(handle, &hover);
+    }
+
     // Qt test output may be routed solely to XML on Windows. Flush a synthetic
     // milestone independently of the test logger, even if the runner stops early.
     static void drawingProgress(const QString& event) {
@@ -287,13 +295,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QVERIFY(surface->rect().contains(where));
             const auto before = window.semanticRevision();
             const auto count = workspace->dispatchedCanonicalEditCount();
-            // Deliver the hover before opening the popup, without moving the system cursor.
-            auto* handle = window.windowHandle();
-            QVERIFY(handle);
-            QMouseEvent hover{QEvent::MouseMove, QPointF{surface->mapTo(&window, where)},
-                              QPointF{surface->mapToGlobal(where)}, Qt::NoButton,
-                              Qt::NoButton, Qt::NoModifier};
-            QApplication::sendEvent(handle, &hover);
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, where));
             if (mouse)
                 QTest::mouseDClick(surface, Qt::LeftButton, Qt::NoModifier, where);
             else
@@ -362,7 +364,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
             QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
             for (int i = 0; i < turns; ++i)
                 QTest::keyClick(surface, Qt::Key_R);
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, where));
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, where);
             QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
             QVERIFY(port(pin).value(QStringLiteral("open")).toBool());
@@ -394,7 +396,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 const auto buttonPoint = [&] {
                     return move()->mapTo(&window, move()->rect().center());
                 };
-                QTest::mouseMove(window.windowHandle(), buttonPoint());
+                hoverWindow(window.windowHandle(), buttonPoint());
                 QTRY_VERIFY_WITH_TIMEOUT(ready(), 120000);
                 capture(QStringLiteral("align"));
                 QCOMPARE(workspace->selection().size(), 1);
@@ -1079,7 +1081,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
             const auto where = pixel({140, 270});
             QTest::keyClick(surface, Qt::Key_Return, Qt::ShiftModifier);
             QTest::keyClick(surface, Qt::Key_R);
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, where));
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, where));
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, where);
             QTRY_VERIFY_WITH_TIMEOUT(window.semanticRevision() != before, 180000);
             QCOMPARE(position(port(newWay)), QPointF(140, 260));
@@ -1115,7 +1117,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
         }
         QCOMPARE(latest().value(QStringLiteral("drawing_scene")), savedScene);
         if (industrial) {
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, pixel({500, 115})));
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, pixel({500, 115})));
             const auto revision = window.semanticRevision();
             for (const auto& mode : {QStringLiteral("dark"), QStringLiteral("light")}) {
                 const auto key = QStringLiteral("view.theme.") + mode;
@@ -1210,7 +1212,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                              Qt::NoScrollPhase,
                              false};
             QVERIFY(QApplication::sendEvent(surface, &zoom));
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, pixel({575, 425})));
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, pixel({575, 425})));
             capture(QStringLiteral("outgoing"));
             QVERIFY(activateView(QStringLiteral("Incoming supply and distribution · model")));
             QTRY_COMPARE_WITH_TIMEOUT(latest().value(QStringLiteral("drawing_view_id")).toString(),
@@ -1428,7 +1430,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                        QStringLiteral("nameplate.voltage"));
             point = QPoint(surface->width() * 3 / 4, surface->height() * 5 / 6);
         }
-        QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, point));
+        hoverWindow(window.windowHandle(), surface->mapTo(&window, point));
         QTest::keyClick(surface, industrial ? Qt::Key_Insert : Qt::Key_R);
         QTRY_VERIFY(QApplication::activePopupWidget());
         field = QApplication::activePopupWidget()->findChild<QLineEdit*>();
@@ -1458,7 +1460,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                         .pixelPoint({80, 70}, surface->size())
                         .toPoint();
             QVERIFY(surface->rect().contains(point));
-            QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, point));
+            hoverWindow(window.windowHandle(), surface->mapTo(&window, point));
             capture(QStringLiteral("placement"));
             QTest::keyClick(surface, Qt::Key_R);
             QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, point);
@@ -1830,7 +1832,7 @@ class JuliaDraftingIntegrationTests final : public QObject {
                 QVERIFY(window.property("aimoraCrossedLabel").toString().isEmpty());
                 capture(QStringLiteral("clearance"));
                 workingZoom(-15);
-                QTest::mouseMove(window.windowHandle(), surface->mapTo(&window, QPoint{60, 110}));
+                hoverWindow(window.windowHandle(), surface->mapTo(&window, QPoint{60, 110}));
                 capture(QStringLiteral("caption"));
                 QVERIFY(workspace->zoomToExtents());
             }
