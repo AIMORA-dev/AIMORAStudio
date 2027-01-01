@@ -48,6 +48,10 @@ inline bool activateWindows(QWidget* parent, bool renew = false) {
     QObject::connect(&cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     QProcess assistant;
     QByteArray output;
+    QByteArray diagnostics;
+    QObject::connect(&assistant, &QProcess::readyReadStandardError, &dialog, [&]() {
+        diagnostics += assistant.readAllStandardError();
+    });
     QObject::connect(&assistant, &QProcess::readyReadStandardOutput, &dialog, [&]() {
         output += assistant.readAllStandardOutput();
         const QRegularExpression code{QStringLiteral("Center: ([0-9A-F]{8})")};
@@ -63,10 +67,26 @@ inline bool activateWindows(QWidget* parent, bool renew = false) {
         if (status == QProcess::NormalExit && result == 0) {
             dialog.accept();
         } else {
-            dialog.reject();
+            diagnostics += assistant.readAllStandardError();
+            QString reason = QObject::tr("Check the agreement and account in Center.");
+            if (diagnostics.contains("PSSecurityException") ||
+                diagnostics.contains("UnauthorizedAccess")) {
+                reason = QObject::tr("Windows blocked the assistant. Ask your administrator "
+                                     "to verify the signed package and publisher trust.");
+            } else if (diagnostics.contains("clock")) {
+                reason = QObject::tr("Synchronize the Windows clock before retrying.");
+            } else if (diagnostics.contains("No later term")) {
+                reason = QObject::tr("Accept your renewal in Center first.");
+            } else if (diagnostics.contains("timed out") ||
+                       diagnostics.contains("unavailable")) {
+                reason = QObject::tr("Check your connection and start a new activation.");
+            }
+            message.setText(reason);
+            cancel.setText(QObject::tr("Close"));
         }
     });
     QStringList args{QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                     QStringLiteral("-ExecutionPolicy"), QStringLiteral("AllSigned"),
                      QStringLiteral("-File"), script};
     if (renew) {
         args.append(QStringLiteral("-Renew"));
