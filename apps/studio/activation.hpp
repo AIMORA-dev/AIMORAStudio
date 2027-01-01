@@ -24,18 +24,20 @@ bool chooseAccess(Activate activate, SignIn signIn) {
         choice.setWindowTitle(QObject::tr("Welcome to AIMORA"));
         choice.setText(retry
             ? QObject::tr("Activation incomplete. Try again or sign in to use the free editor.")
-            : QObject::tr("Activate a license or sign in to use the editor."));
+            : QObject::tr("Activate or renew a license, or sign in to use the free editor."));
         auto* license = choice.addButton(QObject::tr("Activate AIMORA"), QMessageBox::AcceptRole);
+        auto* renewal = choice.addButton(QObject::tr("Install renewal"), QMessageBox::ActionRole);
         auto* editor = choice.addButton(QObject::tr("Sign in"), QMessageBox::ActionRole);
         choice.addButton(QMessageBox::Cancel);
         choice.exec();
         if (choice.clickedButton() == editor) {
             return signIn();
         }
-        if (choice.clickedButton() != license) {
+        const bool renew = choice.clickedButton() == renewal;
+        if (!renew && choice.clickedButton() != license) {
             return false;
         }
-        if (activate()) {
+        if (activate(renew)) {
             return true;
         }
         retry = true;

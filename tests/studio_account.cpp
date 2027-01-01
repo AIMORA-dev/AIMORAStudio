@@ -25,25 +25,31 @@ void clickChoice(const QString& text) {
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     int attempts = 0;
+    bool requestedRenewal = false;
     int logins = 0;
     clickChoice(QStringLiteral("Activate AIMORA"));
-    const bool authorized = aimora::studio::chooseAccess([&]() {
+    const bool authorized = aimora::studio::chooseAccess([&](bool renew) {
         ++attempts;
+        requestedRenewal = renew;
         clickChoice(QStringLiteral("Sign in"));
         return false;
     }, [&]() {
         ++logins;
         return true;
     });
-    if (!authorized || attempts != 1 || logins != 1) {
+    if (!authorized || requestedRenewal || attempts != 1 || logins != 1) {
         return 3;
     }
     clickChoice(QStringLiteral("Activate AIMORA"));
-    if (aimora::studio::chooseAccess([] {
+    if (aimora::studio::chooseAccess([](bool) {
         clickChoice(QStringLiteral("Sign in"));
         return false;
     }, [] { return false; })) {
         return 4;
+    }
+    clickChoice(QStringLiteral("Install renewal"));
+    if (!aimora::studio::chooseAccess([](bool renew) { return renew; }, [] { return false; })) {
+        return 5;
     }
     qputenv("AIMORA_STUDIO_ACCOUNT", "123");
     bool checked = false;

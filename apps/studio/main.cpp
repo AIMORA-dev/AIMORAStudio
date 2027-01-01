@@ -343,8 +343,8 @@ int main(int argc, char* argv[]) {
                         (aimora::studio::useInstalledAccount() || aimora::studio::resumeStudio());
         if (!verified && !parser.isSet(switchAccount) &&
             !aimora::studio::activationAssistant().isEmpty()) {
-            verified = aimora::studio::chooseAccess([] {
-                return aimora::studio::activateWindows(nullptr) &&
+            verified = aimora::studio::chooseAccess([](bool renew) {
+                return aimora::studio::activateWindows(nullptr, renew) &&
                        aimora::studio::useInstalledAccount();
             }, aimora::studio::signIn);
         } else if (!verified) {
