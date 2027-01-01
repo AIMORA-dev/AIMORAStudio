@@ -33,7 +33,11 @@ set(AIMORA_STUDIO_LIBRARY_TARGETS
     ${AIMORA_STUDIO_RENDERER_RESOURCE_TARGETS}
 )
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(APPLE)
+    # The installed executable must resolve Qt without the developer SDK.
+    set_property(TARGET aimora_studio_app PROPERTY
+        INSTALL_RPATH "@executable_path/../Frameworks")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     file(RELATIVE_PATH aimora_install_lib_from_bin
         "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
     set_property(TARGET aimora_studio_app APPEND PROPERTY

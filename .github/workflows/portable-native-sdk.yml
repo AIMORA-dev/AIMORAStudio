@@ -3,6 +3,7 @@ name: Portable native SDK
 on:
   pull_request:
     paths:
+      - cmake/AIMORAInstall.cmake
       - tools/native_qt.jl
       - tools/native_msvc.jl
       - tools/install-native-qt.jl
@@ -50,7 +51,7 @@ jobs:
       - name: Check SDK receipts and child process streams
         run: julia --startup-file=no tests/native_qt_bootstrap_tests.jl
       - name: Configure native client through the SDK environment
-        run: julia --startup-file=no tools/native-dev.jl -- cmake -S . -B build/portable-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAIMORA_WARNINGS_AS_ERRORS=ON
+        run: julia --startup-file=no tools/native-dev.jl -- cmake -S . -B build/portable-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAIMORA_WARNINGS_AS_ERRORS=ON -DAIMORA_VERIFY_MACOS_STAGING=${{ runner.os == 'macOS' && 'ON' || 'OFF' }}
       - name: Build native client
         run: julia --startup-file=no tools/native-dev.jl -- cmake --build build/portable-sdk --parallel 2
       - name: Run native checks
@@ -64,6 +65,8 @@ jobs:
           set -euo pipefail
           app=build/installed-sdk/aimora-studio.app
           test -d "$app/Contents/Frameworks"
+          otool -l "$app/Contents/MacOS/aimora-studio" > "$RUNNER_TEMP/studio-load-commands.txt"
+          grep -F 'path @executable_path/../Frameworks (' "$RUNNER_TEMP/studio-load-commands.txt"
           # Ad hoc signatures are only for testing, never for distribution.
           find "$app/Contents" -depth \( -name '*.dylib' -o -name '*.framework' -o -name '*.app' \) -print0 |
             while IFS= read -r -d '' item; do
