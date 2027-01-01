@@ -343,27 +343,14 @@ int main(int argc, char* argv[]) {
                         (aimora::studio::useInstalledAccount() || aimora::studio::resumeStudio());
         if (!verified && !parser.isSet(switchAccount) &&
             !aimora::studio::activationAssistant().isEmpty()) {
-            QMessageBox choice;
-            choice.setWindowTitle(QObject::tr("Welcome to AIMORA"));
-            choice.setText(QObject::tr("Activate a license or sign in to use the editor."));
-            auto* activate = choice.addButton(QObject::tr("Activate AIMORA"),
-                                              QMessageBox::AcceptRole);
-            auto* editor = choice.addButton(QObject::tr("Sign in"), QMessageBox::ActionRole);
-            choice.addButton(QMessageBox::Cancel);
-            choice.exec();
-            if (choice.clickedButton() == activate) {
-                verified = aimora::studio::activateWindows(nullptr) &&
-                           aimora::studio::useInstalledAccount();
-                if (!verified) {
-                    QMessageBox::warning(nullptr, QObject::tr("Activation incomplete"),
-                        QObject::tr("Check your agreement in Center and restart activation."));
-                    return EXIT_FAILURE;
-                }
-            } else if (choice.clickedButton() != editor) {
-                return EXIT_FAILURE;
-            }
+            verified = aimora::studio::chooseAccess([] {
+                return aimora::studio::activateWindows(nullptr) &&
+                       aimora::studio::useInstalledAccount();
+            }, aimora::studio::signIn);
+        } else if (!verified) {
+            verified = aimora::studio::signIn();
         }
-        if (!verified && !aimora::studio::signIn()) {
+        if (!verified) {
             return EXIT_FAILURE;
         }
     }

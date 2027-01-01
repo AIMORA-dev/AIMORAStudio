@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLabel>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -13,6 +14,33 @@
 #include <QVBoxLayout>
 
 namespace aimora::studio {
+
+// A cancelled or failed activation leaves free editor sign-in available.
+template <class Activate, class SignIn>
+bool chooseAccess(Activate activate, SignIn signIn) {
+    bool retry = false;
+    for (;;) {
+        QMessageBox choice;
+        choice.setWindowTitle(QObject::tr("Welcome to AIMORA"));
+        choice.setText(retry
+            ? QObject::tr("Activation incomplete. Try again or sign in to use the free editor.")
+            : QObject::tr("Activate a license or sign in to use the editor."));
+        auto* license = choice.addButton(QObject::tr("Activate AIMORA"), QMessageBox::AcceptRole);
+        auto* editor = choice.addButton(QObject::tr("Sign in"), QMessageBox::ActionRole);
+        choice.addButton(QMessageBox::Cancel);
+        choice.exec();
+        if (choice.clickedButton() == editor) {
+            return signIn();
+        }
+        if (choice.clickedButton() != license) {
+            return false;
+        }
+        if (activate()) {
+            return true;
+        }
+        retry = true;
+    }
+}
 
 inline QString activationAssistant() {
 #ifdef Q_OS_WIN
