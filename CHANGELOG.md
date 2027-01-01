@@ -1,5 +1,7 @@
-# Client protocol release notes
+# AIMORA Studio release notes
 
-## Unreleased · public preview
+## Unreleased · native desktop preview
 
-Documented the three fields in the existing 0.1.0 message envelope and the scope of the public protocol test. No payload schema, graphical application or protocol revision is introduced.
+- The desktop editor uses C++20 and Qt Widgets. It replaces the earlier TypeScript protocol preview. See [the native protocol](packages/protocol/) for the client configuration and [the contributor guide](CONTRIBUTING.md) for build and test commands.
+- Interactive sessions use AIMORA Center. A free account opens the editor. Running a production study also requires a valid device license and a compatible runtime.
+- Packaged builds support activation and renewal through Center. Runtime distribution remains on hold.

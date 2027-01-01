@@ -1,0 +1,187 @@
+name: Connected equipment checks
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/connected-equipment.yml
+      - packages/catalog/**
+      - packages/commands/**
+      - packages/inspector/**
+      - packages/renderer/**
+      - packages/shell/**
+      - tests/CMakeLists.txt
+      - tests/connected_equipment.py
+      - tests/check_feeder.cmake
+      - tests/feeder_integration_tests.cpp
+      - tests/interaction_tests.cpp
+      - tests/julia_drafting_integration_tests.cpp
+
+permissions:
+  contents: read
+
+jobs:
+  equipment:
+    if: github.ref == 'refs/heads/dev'
+    name: Connected equipment on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      JULIA_NUM_THREADS: "1"
+      JULIA_NUM_PRECOMPILE_TASKS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
+      PLATFORM_SHA: "55ed60601542b91fe5bb696e8f278aee714b52be"
+      RESOURCES_SHA: "c70646d63ce8dad9692d0cf338ac888858f6073d"
+      ENGINE_SHA: "c6b452fba1c348b6185bfd0745d049ec8b213dc5"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: AIMORAStudio
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORAPlatform
+          path: AIMORAPlatform
+          ref: ${{ env.PLATFORM_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORAResources
+          path: AIMORAResources
+          ref: ${{ env.RESOURCES_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORA.jl
+          path: AIMORA.jl
+          ref: ${{ env.ENGINE_SHA }}
+          persist-credentials: false
+      - name: Confirm exact sibling revisions
+        shell: bash
+        run: |
+          set -eu
+          test "$(git -C AIMORAStudio rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C AIMORAPlatform rev-parse HEAD)" = "$PLATFORM_SHA"
+          test "$(git -C AIMORAResources rev-parse HEAD)" = "$RESOURCES_SHA"
+          test "$(git -C AIMORA.jl rev-parse HEAD)" = "$ENGINE_SHA"
+          feeder=AIMORAResources/AIMORACases/examples/core/balanced_feeder/feeder.aimora.yaml
+          wc -c "$feeder"
+          if command -v sha256sum >/dev/null; then sha256sum "$feeder"; else shasum -a 256 "$feeder"; fi
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: "1.12.6"
+      - uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        if: runner.os == 'macOS'
+        with:
+          version: "6.11.2"
+          target: desktop
+          modules: qtshadertools
+          cache: false
+          setup-python: true
+          aqtversion: "==3.3.*"
+      - name: Install Qt 6.11.2 from the MSVC 2022 repository
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qt splits the Windows repository by compiler. aqt 3.3 looks in the unsplit tree.
+          repository=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6112/qt6_6112_msvc2022_64
+          prefix="$RUNNER_TEMP/qt-msvc"
+          mkdir -p "$prefix"
+          install_qt_archive() {
+            local package=$1 module=$2 expected=$3
+            local archive="6.11.2-0-202608131017${module}-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            curl --fail --location --retry 3 --retry-all-errors --proto '=https' --output "$archive" "$repository/$package/$archive"
+            echo "$expected  $archive" | sha256sum --check -
+            7z x -y "-o$prefix" "$archive" > /dev/null
+          }
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtbase fd984b7264361b4dd3fd2a417702ca1258e4086268f2ee6a69b9a393d9c3f6bb
+          install_qt_archive qt.qt6.6112.addons.qtshadertools.win64_msvc2022_64 qtshadertools d434c320f5788cf54c71e68ab28488ceb2f1ba725e63241530155347a4c5081e
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtsvg 417f44499c835b2303f3ff78043179bb23442f33d5d2816fbf7e8dbf275b1c89
+          test -f "$prefix/bin/Qt6Core.dll"
+          test -f "$prefix/bin/qsb.exe"
+          test -f "$prefix/plugins/platforms/qoffscreen.dll"
+          printf '[Paths]\nPrefix=..\n' > "$prefix/bin/qt.conf"
+          cygpath -w "$prefix/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$(cygpath -m "$prefix/plugins")" >> "$GITHUB_ENV"
+      - name: Load the public Service and configure Qt
+        shell: bash
+        run: |
+          set -eu
+          julia --startup-file=no --project=AIMORAPlatform/AIMORAService -e 'using Pkg; Pkg.instantiate(); using AIMORAService'
+          julia_exe=$(julia --startup-file=no -e 'print(replace(joinpath(Sys.BINDIR, Base.julia_exename()), "\\"=>"/"))')
+          cmake -S AIMORAStudio -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+            -DAIMORA_WARNINGS_AS_ERRORS=ON "-DAIMORA_NATIVE_JULIA_EXECUTABLE=$julia_exe" \
+            "-DAIMORA_NATIVE_SERVICE_PROJECT=$GITHUB_WORKSPACE/AIMORAPlatform/AIMORAService"
+          cmake --build build --config Release --target aimora_studio_julia_drafting_tests aimora_studio_feeder_tests aimora_studio_interaction_tests --parallel 2
+      - name: Check Windows Qt startup and enumerate the connected rows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:QT_DEBUG_PLUGINS = '1'
+          $env:QT_FORCE_STDERR_LOGGING = '1'
+          $env:QT_QPA_FONTDIR = (Resolve-Path build/tests/offscreen-fonts).Path
+          $exe = (Resolve-Path build/tests/Release/aimora_studio_julia_drafting_tests.exe).Path
+          $bin = Join-Path $env:CMAKE_PREFIX_PATH 'bin'
+          $qt = Join-Path $env:CMAKE_PREFIX_PATH 'plugins'
+          Copy-Item "$bin/Qt6*.dll" (Split-Path $exe)
+          Copy-Item "$qt/platforms" (Split-Path $exe) -Recurse
+          & $exe -datatags
+          if ($LASTEXITCODE -ne 0) {
+            throw ('Windows Qt startup failed with 0x{0:X8}' -f $LASTEXITCODE)
+          }
+      - name: Verify native interaction and exact grid alignment
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]interaction$"
+      - name: Verify Project semantic SLD edits and terminal route persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=AIMORAPlatform/AIMORAProject -e 'using Pkg; Pkg.test()' 2>&1 | tee project-test.log
+          grep -F 'Automatic terminal elbows retract without deleting authored bends' project-test.log
+      - name: Require each connected Service test
+        run: python AIMORAStudio/tests/connected_equipment.py service
+      - name: Verify the project-free cable calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]cable-draft$"
+      - name: Verify the project-free load calculator without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]load-draft$"
+      - name: Verify fixed terminal editor and island refusal without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]fixed-terminal-editor$"
+      - name: Verify the feeder copy, breaker contacts and island refusal without a solver
+        run: ctest --test-dir build -C Release --no-tests=error --output-on-failure -R "^aimora[.]julia-drafting[.]contact-editor$"
+      - name: Require connected Qt journey blank
+        run: python AIMORAStudio/tests/connected_equipment.py blank
+      - name: Summarize blank outcomes
+        if: always()
+        run: python AIMORAStudio/tests/connected_equipment.py outcomes blank
+      - name: Preserve blank progress
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connected-${{ matrix.os }}-blank
+          path: |
+            progress-blank.txt
+            outcomes-blank.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Require connected Qt journey pump-station
+        run: python AIMORAStudio/tests/connected_equipment.py pump-station
+      - name: Summarize pump-station outcomes
+        if: always()
+        run: python AIMORAStudio/tests/connected_equipment.py outcomes pump-station
+      - name: Preserve pump-station progress
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connected-${{ matrix.os }}-pump-station
+          path: |
+            progress-pump-station.txt
+            outcomes-pump-station.json
+          retention-days: 7
+          if-no-files-found: warn

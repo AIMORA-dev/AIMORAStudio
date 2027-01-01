@@ -1,8 +1,8 @@
-name: Studio CI
+name: Native Studio CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   schedule:
     - cron: "0 3 * * 0"
@@ -12,17 +12,209 @@ permissions:
   contents: read
 
 concurrency:
-  group: studio-${{ github.workflow }}-${{ github.ref }}
+  group: native-studio-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  AIMORA_QT_VERSION: "6.11.2"
+  QT_QPA_PLATFORM: "offscreen"
+
 jobs:
-  test:
+  source-contract:
+    name: Source and theme contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Verify native repository structure
+        run: |
+          cmake -DAIMORA_SOURCE_DIR="${GITHUB_WORKSPACE}" -P cmake/VerifySourceTree.cmake
+          cmake -DAIMORA_SOURCE_DIR="${GITHUB_WORKSPACE}" -P cmake/VerifyThemeFixtures.cmake
+          git diff --check
+
+  native-build:
+    name: ${{ matrix.os }} native shell
+    needs: source-contract
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    uses: AIMORA-dev/.github/.github/workflows/node-smoke.yml@c4eea2f0d3237419875db67a8c8d8752fce790cd
-    with:
-      runner: ${{ matrix.os }}
-      node-version: '22'
-      test-command: npm test
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install exact Qt
+        if: runner.os != 'Windows'
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: ${{ env.AIMORA_QT_VERSION }}
+          target: desktop
+          modules: qtshadertools
+          cache: true
+          setup-python: true
+          aqtversion: "==3.3.*"
+      - name: Install Qt 6.11.2 from the MSVC 2022 repository
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Qt splits the Windows repository by compiler. aqt 3.3 looks in the unsplit tree.
+          repository=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6112/qt6_6112_msvc2022_64
+          prefix="$RUNNER_TEMP/qt-msvc"
+          mkdir -p "$prefix"
+          install_qt_archive() {
+            local package=$1 module=$2 expected=$3
+            local archive="6.11.2-0-202608131017${module}-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            curl --fail --location --retry 3 --retry-all-errors --proto '=https' --output "$archive" "$repository/$package/$archive"
+            echo "$expected  $archive" | sha256sum --check -
+            7z x -y "-o$prefix" "$archive" > /dev/null
+          }
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtbase fd984b7264361b4dd3fd2a417702ca1258e4086268f2ee6a69b9a393d9c3f6bb
+          install_qt_archive qt.qt6.6112.addons.qtshadertools.win64_msvc2022_64 qtshadertools d434c320f5788cf54c71e68ab28488ceb2f1ba725e63241530155347a4c5081e
+          install_qt_archive qt.qt6.6112.win64_msvc2022_64 qtsvg 417f44499c835b2303f3ff78043179bb23442f33d5d2816fbf7e8dbf275b1c89
+          test -f "$prefix/bin/Qt6Core.dll"
+          test -f "$prefix/bin/qsb.exe"
+          test -f "$prefix/plugins/platforms/qoffscreen.dll"
+          printf '[Paths]\nPrefix=..\n' > "$prefix/bin/qt.conf"
+          cygpath -w "$prefix/bin" >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$prefix")" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$(cygpath -m "$prefix/plugins")" >> "$GITHUB_ENV"
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DBUILD_TESTING=ON
+          -DAIMORA_WARNINGS_AS_ERRORS=ON
+          -DAIMORA_VERIFY_MACOS_STAGING=${{ runner.os == 'macOS' && 'ON' || 'OFF' }}
+          -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Run light and dark shell smoke
+        run: cmake --build build --config Release --target aimora_studio_smoke
+      - name: Qualify native Windows accessibility at 200 percent
+        if: runner.os == 'Windows'
+        run: >-
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/Release/aimora_studio_accessibility_tests.exe"
+          -P cmake/VerifyNativeAccessibility.cmake
+      - name: Qualify native macOS accessibility at 200 percent
+        if: runner.os == 'macOS'
+        run: >-
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/aimora_studio_accessibility_tests"
+          -P cmake/VerifyNativeAccessibility.cmake
+      - name: Provision Linux display qualification
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb xauth libxcb-cursor0
+      - name: Qualify Linux X11 accessibility at 200 percent
+        if: runner.os == 'Linux'
+        run: >-
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
+          cmake
+          "-DAIMORA_ACCESSIBILITY_EXECUTABLE=${{ github.workspace }}/build/tests/aimora_studio_accessibility_tests"
+          -P cmake/VerifyNativeAccessibility.cmake
+      - name: Verify architecture command
+        run: build/apps/studio/aimora-studio --architecture
+        if: runner.os != 'Windows'
+      - name: Verify architecture command on Windows
+        run: .\build\apps\studio\Release\aimora-studio.exe --architecture
+        if: runner.os == 'Windows'
+      - name: Verify install tree
+        run: cmake --install build --config Release --prefix staging
+      - name: Sign and verify the staged macOS test bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=staging/aimora-studio.app
+          test -d "$app/Contents/Frameworks"
+          # Ad hoc signatures are only for testing, never for distribution.
+          find "$app/Contents" -depth \( -name '*.dylib' -o -name '*.framework' -o -name '*.app' \) -print0 |
+            while IFS= read -r -d '' item; do
+              /usr/bin/codesign --force --sign - --timestamp=none "$item"
+            done
+          /usr/bin/codesign --force --sign - --timestamp=none "$app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+      - name: Verify installed Linux shell without SDK paths
+        if: runner.os == 'Linux'
+        run: >-
+          xvfb-run --auto-servernum
+          cmake
+          "-DAIMORA_INSTALLED_EXECUTABLE=${{ github.workspace }}/staging/bin/aimora-studio"
+          -P cmake/VerifyInstalledShell.cmake
+      - name: Verify installed Windows shell without SDK paths
+        if: runner.os == 'Windows'
+        run: >-
+          cmake
+          "-DAIMORA_INSTALLED_EXECUTABLE=${{ github.workspace }}/staging/bin/aimora-studio.exe"
+          -P cmake/VerifyInstalledShell.cmake
+
+  quality:
+    name: Formatting and clang-tidy
+    needs: source-contract
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install exact Qt
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: ${{ env.AIMORA_QT_VERSION }}
+          target: desktop
+          modules: qtshadertools
+          cache: true
+          setup-python: true
+          aqtversion: "==3.3.*"
+      - name: Install static-analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-tidy
+      - name: Check deterministic formatting
+        run: cmake -DAIMORA_SOURCE_DIR="${GITHUB_WORKSPACE}" -P cmake/VerifyFormatting.cmake
+      - name: Configure clang-tidy build
+        env:
+          CC: clang
+          CXX: clang++
+        run: >-
+          cmake -S . -B build-quality
+          -DBUILD_TESTING=ON
+          -DAIMORA_WARNINGS_AS_ERRORS=ON
+          -DAIMORA_ENABLE_CLANG_TIDY=ON
+          -DCMAKE_BUILD_TYPE=Debug
+      - name: Build with clang-tidy
+        run: cmake --build build-quality --parallel
+      - name: Test quality build
+        run: ctest --test-dir build-quality --output-on-failure
+
+  sanitizers:
+    name: ASan and UBSan
+    needs: source-contract
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install exact Qt
+        uses: jurplel/install-qt-action@48d3ad6db93f3627c8ee7a0454bc6f3744f7e730
+        with:
+          version: ${{ env.AIMORA_QT_VERSION }}
+          target: desktop
+          modules: qtshadertools
+          cache: true
+          setup-python: true
+          aqtversion: "==3.3.*"
+      - name: Configure sanitizer build
+        env:
+          CC: clang
+          CXX: clang++
+        run: >-
+          cmake -S . -B build-sanitizers
+          -DBUILD_TESTING=ON
+          -DAIMORA_WARNINGS_AS_ERRORS=ON
+          -DAIMORA_ENABLE_SANITIZERS=ON
+          -DCMAKE_BUILD_TYPE=Debug
+      - name: Build sanitizer targets
+        run: cmake --build build-sanitizers --parallel
+      - name: Test sanitizer build
+        env:
+          ASAN_OPTIONS: detect_leaks=0:strict_string_checks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-sanitizers --output-on-failure
