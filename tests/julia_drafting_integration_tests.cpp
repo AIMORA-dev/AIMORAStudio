@@ -416,8 +416,16 @@ class JuliaDraftingIntegrationTests final : public QObject {
                         QCOMPARE(dialog->textValue(), input);
                     }
                 });
-                QTest::mouseClick(
-                    window.windowHandle(), Qt::LeftButton, Qt::NoModifier, buttonPoint());
+                const QPoint point = buttonPoint();
+                auto* handle = window.windowHandle();
+                QVERIFY(handle);
+                const QPointF global{handle->mapToGlobal(point)};
+                QMouseEvent press{QEvent::MouseButtonPress, QPointF{point}, global,
+                                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+                QApplication::sendEvent(handle, &press);
+                QMouseEvent release{QEvent::MouseButtonRelease, QPointF{point}, global,
+                                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+                QApplication::sendEvent(handle, &release);
                 QCOMPARE(clicked.count(), 1);
                 QCOMPARE(workspace->dispatchedCanonicalEditCount(), requests + 1);
                 QTRY_VERIFY_WITH_TIMEOUT(replies.size() > responses, 180000);
