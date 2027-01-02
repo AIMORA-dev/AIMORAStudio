@@ -234,6 +234,7 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
                                  .value(QStringLiteral("nominal_load_preview"))
                                  .toBool();
     if (suggestion && (!edit || phase || !loadPreview ||
+                       !transientSetup_.value(QStringLiteral("can_edit_demand")).toBool() ||
                        !projectClient_->capabilities().contains(
                            QStringLiteral("calculator.branch")))) {
         statusBar()->showMessage(tr("The load preview service is unavailable."));
@@ -452,6 +453,7 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
     if (choice != QDialog::Accepted)
         return;
     if (suggestion && (review.isEmpty() || semanticDrawingViewId_ != originalView ||
+                       !transientSetup_.value(QStringLiteral("can_edit_demand")).toBool() ||
                        originalClient != projectClient_ || !pendingProjectOpen_.isEmpty() ||
                        !pendingProjectSave_.isEmpty())) {
         statusBar()->showMessage(tr("The drawing changed. Start a fresh review."));

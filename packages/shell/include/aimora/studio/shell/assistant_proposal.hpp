@@ -16,7 +16,7 @@ inline QString proposalVersion() {
 inline QJsonArray parseProposal(const QByteArray& bytes, const QString& nonce, bool load) {
     if (bytes.size() > 4096 || nonce.isEmpty())
         return {};
-    const auto row = QJsonDocument::fromJson(bytes).array();
+    auto row = QJsonDocument::fromJson(bytes).array();
     if (row.size() != (load ? 5 : 7) || row.at(0).toString() != proposalVersion() ||
         row.at(1).toString() != nonce)
         return {};

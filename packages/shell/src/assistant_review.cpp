@@ -16,7 +16,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
-#include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -56,7 +55,10 @@ void StudioMainWindow::reviewAssistantProposal() {
     const auto revision = semanticRevision_;
     const auto view = semanticDrawingViewId_;
     const auto project = semanticProjectId_;
-    QPointer<protocol::ServiceClient> client{projectClient_};
+    auto* client = projectClient_;
+    QObject lifetime;
+    if (client)
+        connect(client, &QObject::destroyed, &lifetime, [&client]() { client = nullptr; });
     const auto current = [&]() {
         return client && client == projectClient_ && client == semanticEditClient_ &&
                client->isReady() && !project.isEmpty() && !revision.isEmpty() &&
@@ -75,9 +77,11 @@ void StudioMainWindow::reviewAssistantProposal() {
     dialog.setMinimumWidth(460);
     QFormLayout form{&dialog};
     QComboBox target;
+    target.setObjectName(QStringLiteral("review.target"));
     target.addItem(tr("Drawing annotation"));
     const auto cases = feederScenarios();
     if (!hasConductorStudy() &&
+        transientSetup_.value(QStringLiteral("can_edit_demand")).toBool() &&
         client->capabilities().contains(QStringLiteral("calculator.branch"))) {
         for (const auto& name : {QStringLiteral("Base"), QStringLiteral("Peak")}) {
             const auto scenario = cases.value(name).toObject();

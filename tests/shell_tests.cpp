@@ -18,6 +18,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -607,7 +609,7 @@ class ShellTests final : public QObject {
         using namespace aimora::studio::protocol;
         QTemporaryDir root;
         QVERIFY(root.isValid());
-        const auto projectPath = root.filePath(QStringLiteral("project.aimora.yaml"));
+        const auto projectPath = root.filePath(QStringLiteral("review-fixture.aimora.yaml"));
         QFile project{projectPath};
         QVERIFY(project.open(QIODevice::WriteOnly));
         project.close();
@@ -637,8 +639,9 @@ class ShellTests final : public QObject {
         window.show();
         QVERIFY(window.openDrawingProject(projectPath));
         QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 10000);
-        enum class Choice { Cancel, Expire, Apply, Stale };
+        enum class Choice { Cancel, Expire, Apply, Demand, DeclineLoad, Stale };
         const auto run = [&](Choice choice) {
+            const bool load = choice == Choice::Demand || choice == Choice::DeclineLoad;
             bool started = false;
             bool completed = false;
             QString directory;
@@ -652,6 +655,24 @@ class ShellTests final : public QObject {
                     dialog->reject();
                     return;
                 }
+                if (load && dialog->objectName() == QStringLiteral("feeder.scenario")) {
+                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                    auto* active = dialog->findChild<QLineEdit*>(QStringLiteral("feeder.active"));
+                    auto* q = dialog->findChild<QLineEdit*>(QStringLiteral("feeder.reactive"));
+                    if (!buttons || !active || !q || active->text() != QStringLiteral("45") ||
+                        q->text() != QStringLiteral("18") || !active->isReadOnly() ||
+                        !q->isReadOnly())
+                        return;
+                    auto* submit = buttons->button(QDialogButtonBox::Ok);
+                    if (submit && submit->isEnabled()) {
+                        completed = true;
+                        if (choice == Choice::Demand)
+                            submit->click();
+                        else
+                            dialog->reject();
+                    }
+                    return;
+                }
                 auto* start = dialog->findChild<QPushButton*>(QStringLiteral("review.start"));
                 auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("review.apply"));
                 auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("review.folder"));
@@ -660,6 +681,12 @@ class ShellTests final : public QObject {
                     return;
                 if (!started) {
                     started = true;
+                    if (load) {
+                        auto* box = dialog->findChild<QComboBox*>(QStringLiteral("review.target"));
+                        if (!box || box->count() < 2)
+                            return;
+                        box->setCurrentIndex(1);
+                    }
                     start->click();
                     directory = folder->text();
                     if (directory.isEmpty() || apply->isEnabled())
@@ -683,16 +710,22 @@ class ShellTests final : public QObject {
 #else
                         const auto python = QStringLiteral("python3");
 #endif
-                        const QStringList args{QStringLiteral("-I"), helper, directory,
-                                               QStringLiteral("line"), QStringLiteral("0"),
-                                               QStringLiteral("0"), QStringLiteral("40"),
-                                               QStringLiteral("0")};
+                        QStringList args{QStringLiteral("-I"), helper, directory};
+                        if (load)
+                            args << QStringLiteral("demand") << QStringLiteral("45")
+                                 << QStringLiteral("18");
+                        else
+                            args << QStringLiteral("line") << QStringLiteral("0")
+                                 << QStringLiteral("0") << QStringLiteral("40")
+                                 << QStringLiteral("0");
                         if (QProcess::execute(python, args) != 0)
                             dialog->reject();
                         return;
                     }
-                    const QJsonArray reply{row.at(0), row.at(1), QStringLiteral("line"),
-                                           0, 0, 40, 0};
+                    QJsonArray reply{row.at(0), row.at(1), QStringLiteral("line"), 0, 0, 40, 0};
+                    if (load)
+                        reply = {row.at(0), row.at(1), QStringLiteral("demand"),
+                                 QStringLiteral("45"), QStringLiteral("18")};
                     QFile file{directory + QStringLiteral("/proposal.json")};
                     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
                         return;
@@ -703,7 +736,7 @@ class ShellTests final : public QObject {
                     return;
                 if (timeout->isActive() || !folder->text().isEmpty())
                     return;
-                completed = true;
+                completed = !load;
                 if (choice == Choice::Cancel) {
                     dialog->reject();
                     return;
@@ -723,11 +756,16 @@ class ShellTests final : public QObject {
         const auto original = window.semanticRevision();
         run(Choice::Cancel);
         run(Choice::Expire);
+        run(Choice::DeclineLoad);
         QCOMPARE(window.semanticRevision(), original);
         QVERIFY(!window.isWindowModified());
         run(Choice::Apply);
         QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
         QVERIFY(window.semanticRevision() != original);
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 10000);
+        run(Choice::Demand);
+        QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
         QVERIFY(window.saveDrawingProject());
         QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 10000);
         run(Choice::Stale);
