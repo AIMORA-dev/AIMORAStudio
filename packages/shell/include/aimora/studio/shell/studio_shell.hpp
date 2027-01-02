@@ -295,6 +295,7 @@ class StudioMainWindow final : public QMainWindow {
     [[nodiscard]] WorkspaceRestoreStatus restoreStatus() const noexcept;
     [[nodiscard]] bool shouldStartMaximized() const;
 
+    void reviewAssistantProposal();
     void saveWorkspace();
     void resetWorkspace();
     void bindInspectionService(protocol::ServiceClient* client);
@@ -329,7 +330,8 @@ class StudioMainWindow final : public QMainWindow {
     void runTransientStudy();
     void switchFeederLink();
     void showSeriesCalculator();
-    void chooseFeederCase(bool edit, QString loadId = {});
+    void chooseFeederCase(bool edit, QString loadId = {}, const QString& proposedCase = {},
+                          const QString& proposedP = {}, const QString& proposedQ = {});
     void clearConductorResults();
     bool hasConductorStudy() const;
     QJsonObject feederScenarios() const;

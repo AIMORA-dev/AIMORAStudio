@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
+#include "aimora/studio/shell/assistant_proposal.hpp"
 #include "aimora/studio/shell/command_completion.hpp"
 #include "aimora/studio/shell/command_input_focus.hpp"
 #include "aimora/studio/shell/compact_window_chrome.hpp"
@@ -17,6 +18,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
@@ -33,6 +36,7 @@
 #include <QPainter>
 #include <QPair>
 #include <QPrinter>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -102,6 +106,30 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void assistantProposalIsBoundedAndSinglePurpose() {
+        using namespace aimora::studio::shell;
+        const auto nonce = QStringLiteral("session");
+        const auto proposal = [&](const QByteArray& values, bool load = false) {
+            return parseProposal("[\"aimora-review-v1\",\"session\"," + values + "]", nonce, load);
+        };
+        QVERIFY(!proposal(R"("line",0,1,1,1)").isEmpty());
+        QVERIFY(!proposal(R"("rectangle",0,0,1,1)").isEmpty());
+        QVERIFY(!proposal(R"("demand","45","-0.1")", true).isEmpty());
+        QVERIFY(proposal(R"("study.run",0,0,1,1)").isEmpty());
+        QVERIFY(proposal(R"("rectangle",0,0,0,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,0,0)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,0.5,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,1000001,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,1,1)", true).isEmpty());
+        QVERIFY(proposal(R"("demand","45","18")").isEmpty());
+        QVERIFY(proposal(R"("demand","-1","1")", true).isEmpty());
+        QVERIFY(proposal(R"("demand","1","NaN")", true).isEmpty());
+        QVERIFY(proposal(R"("demand","1","1","extra")", true).isEmpty());
+        QVERIFY(parseProposal(R"(["aimora-review-v1","old","line",1,2,3,4])",
+                              nonce, false).isEmpty());
+        QVERIFY(parseProposal(QByteArray(4097, 'x'), nonce, false).isEmpty());
+    }
+
     void paperInkAndLineweights() {
         using namespace aimora::studio::shell;
         const QJsonObject line{
@@ -575,6 +603,174 @@ class ShellTests final : public QObject {
         controller.setRequestedMode(aimora::studio::themes::ThemeMode::Dark);
         QCOMPARE(workspace->sceneSurface()->scene()->styles().first().stroke,
                  aimora::studio::themes::darkThemeTokens().textPrimary);
+    }
+
+    void assistantReviewRequiresOperatorAndCurrentProject() {
+        using namespace aimora::studio::protocol;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto projectPath = root.filePath(QStringLiteral("review-fixture.aimora.yaml"));
+        QFile project{projectPath};
+        QVERIFY(project.open(QIODevice::WriteOnly));
+        project.close();
+        QSettings settings{root.filePath(QStringLiteral("save-recovery.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/aimora_studio_mock_service") +
+#ifdef Q_OS_WIN
+                                QStringLiteral(".exe");
+#else
+                                QString{};
+#endif
+        configuration.allowedRoots = {root.path()};
+        configuration.maximumAutomaticRestarts = 0;
+        ServiceProcess service{configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 10000);
+        auto* client = service.client();
+        if (client == nullptr) {
+            QFAIL("Missing ready project service client.");
+        }
+        window.bindProjectService(client);
+        window.show();
+        QVERIFY(window.openDrawingProject(projectPath));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 10000);
+        enum class Choice { Cancel, Expire, Apply, Demand, DeclineLoad, Stale };
+        const auto run = [&](Choice choice) {
+            const bool load = choice == Choice::Demand || choice == Choice::DeclineLoad;
+            bool started = false;
+            bool completed = false;
+            QString directory;
+            QTimer driver;
+            int attempts = 0;
+            connect(&driver, &QTimer::timeout, &window, [&]() {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (dialog == nullptr)
+                    return;
+                if (++attempts > 100) {
+                    dialog->reject();
+                    return;
+                }
+                if (load && dialog->objectName() == QStringLiteral("feeder.scenario")) {
+                    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+                    auto* active = dialog->findChild<QLineEdit*>(QStringLiteral("feeder.active"));
+                    auto* q = dialog->findChild<QLineEdit*>(QStringLiteral("feeder.reactive"));
+                    if (!buttons || !active || !q || active->text() != QStringLiteral("45") ||
+                        q->text() != QStringLiteral("18") || !active->isReadOnly() ||
+                        !q->isReadOnly())
+                        return;
+                    auto* submit = buttons->button(QDialogButtonBox::Ok);
+                    if (submit && submit->isEnabled()) {
+                        completed = true;
+                        if (choice == Choice::Demand)
+                            submit->click();
+                        else
+                            dialog->reject();
+                    }
+                    return;
+                }
+                auto* start = dialog->findChild<QPushButton*>(QStringLiteral("review.start"));
+                auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("review.apply"));
+                auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("review.folder"));
+                auto* timeout = dialog->findChild<QTimer*>(QStringLiteral("review.timeout"));
+                if (!start || !apply || !folder || !timeout)
+                    return;
+                if (!started) {
+                    started = true;
+                    if (load) {
+                        auto* box = dialog->findChild<QComboBox*>(QStringLiteral("review.target"));
+                        if (!box || box->count() < 2)
+                            return;
+                        box->setCurrentIndex(1);
+                    }
+                    start->click();
+                    directory = folder->text();
+                    if (directory.isEmpty() || apply->isEnabled())
+                        return;
+                    QFile context{directory + QStringLiteral("/context.json")};
+                    if (!context.open(QIODevice::ReadOnly))
+                        return;
+                    const auto row = QJsonDocument::fromJson(context.readAll()).array();
+                    context.close();
+                    if (row.at(2).toString() != window.semanticRevision())
+                        return;
+                    if (choice == Choice::Expire) {
+                        timeout->start(1);
+                        completed = true;
+                        return;
+                    }
+                    const auto helper = qEnvironmentVariable("AIMORA_TEST_PROPOSAL");
+                    if (!helper.isEmpty()) {
+#ifdef Q_OS_WIN
+                        const auto python = QStringLiteral("python");
+#else
+                        const auto python = QStringLiteral("python3");
+#endif
+                        QStringList args{QStringLiteral("-I"), helper, directory};
+                        if (load)
+                            args << QStringLiteral("demand") << QStringLiteral("45")
+                                 << QStringLiteral("18");
+                        else
+                            args << QStringLiteral("line") << QStringLiteral("0")
+                                 << QStringLiteral("0") << QStringLiteral("40")
+                                 << QStringLiteral("0");
+                        if (QProcess::execute(python, args) != 0)
+                            dialog->reject();
+                        return;
+                    }
+                    QJsonArray reply{row.at(0), row.at(1), QStringLiteral("line"), 0, 0, 40, 0};
+                    if (load)
+                        reply = {row.at(0), row.at(1), QStringLiteral("demand"),
+                                 QStringLiteral("45"), QStringLiteral("18")};
+                    QFile file{directory + QStringLiteral("/proposal.json")};
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                        return;
+                    file.write(QJsonDocument(reply).toJson());
+                    return;
+                }
+                if (!apply->isEnabled())
+                    return;
+                if (timeout->isActive() || !folder->text().isEmpty())
+                    return;
+                completed = !load;
+                if (choice == Choice::Cancel) {
+                    dialog->reject();
+                    return;
+                }
+                if (choice == Choice::Stale)
+                    window.bindSemanticEditService(client, QStringLiteral("project.drafting"),
+                                                   QStringLiteral("changed"));
+                apply->click();
+            });
+            driver.start(40);
+            window.reviewAssistantProposal();
+            driver.stop();
+            QVERIFY(started);
+            QVERIFY(completed);
+            QVERIFY(!QFileInfo::exists(directory));
+        };
+        const auto original = window.semanticRevision();
+        run(Choice::Cancel);
+        run(Choice::Expire);
+        run(Choice::DeclineLoad);
+        QCOMPARE(window.semanticRevision(), original);
+        QVERIFY(!window.isWindowModified());
+        run(Choice::Apply);
+        QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
+        QVERIFY(window.semanticRevision() != original);
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 10000);
+        run(Choice::Demand);
+        QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 10000);
+        run(Choice::Stale);
+        QVERIFY(!window.isWindowModified());
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("changed")));
     }
 
     void interruptedSaveKeepsTheDrawingAndOffersTheOriginalPath() {

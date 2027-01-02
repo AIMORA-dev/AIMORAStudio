@@ -17,6 +17,14 @@ In compatible packaged builds, choose **Activate AIMORA** on startup or **Licens
 
 A free account opens the editor. Production simulations also require [separate activation](https://github.com/AIMORA-dev/.github/blob/main/ACCESS.md). Public source checks and noninteractive smoke tests remain available without signing in.
 
+## Review an AI proposal
+
+Open an editable drawing and choose **Tools → Review AI proposal**. Select a drawing annotation or one balanced load and scenario. Check the visible coordinates, view, revision and selected values before choosing **Start local review**. Share the temporary folder path only with a trusted local assistant using [AIMORA Skills](https://github.com/AIMORA-dev/AIMORASkills). Keep the dialog open.
+
+Studio waits five minutes for one line, rectangle or load suggestion. Check the dashed drawing preview before applying an annotation. For a load, choose **Review demand** and inspect the nominal calculation before applying. This option requires the compatible balanced feeder and calculator service. Review any manually typed ratings separately.
+
+Cancel to discard a proposal. If the project or view changes, start again. Studio removes the temporary folder on receipt or normal exit from the review. Do not store other files there. Save changes yourself. No project files, credentials or service tokens are included in the review context. Your assistant may send the shared values to its provider.
+
 ## Run a licensed study
 
 Desktop integration is under test on Windows, macOS and Linux. Customer distribution remains on hold.

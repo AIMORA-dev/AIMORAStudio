@@ -150,6 +150,16 @@ class MockConnection final : public QObject {
 
         if (method == QStringLiteral("project.open")) {
             drawingOpen_ = true;
+            reviewFixture_ = parameters.value(QStringLiteral("path")).toString().endsWith(
+                QStringLiteral("review-fixture.aimora.yaml"));
+            const QJsonObject load{{QStringLiteral("id"), QStringLiteral("L35")},
+                                   {QStringLiteral("p_text"), QStringLiteral("35")},
+                                   {QStringLiteral("q_text"), QStringLiteral("15")}};
+            const QJsonObject scenario{{QStringLiteral("loads"), QJsonArray{load}},
+                                       {QStringLiteral("nominal_load_preview"), true},
+                                       {QStringLiteral("valid"), true}};
+            const QJsonObject cases{{QStringLiteral("Base"), scenario},
+                                    {QStringLiteral("Peak"), scenario}};
             writeControl(success(
                 requestId,
                 {{QStringLiteral("project_id"), QStringLiteral("project.drafting")},
@@ -159,8 +169,28 @@ class MockConnection final : public QObject {
                  {QStringLiteral("drawing_layer_id"), QStringLiteral("layer.drafting")},
                  {QStringLiteral("modified"), drawingRevision_ != savedDrawingRevision_},
                  {QStringLiteral("can_save"), true},
+                 {QStringLiteral("can_run_transient"), false},
+                 {QStringLiteral("can_edit_demand"), reviewFixture_},
+                 {QStringLiteral("balanced_feeder"), reviewFixture_ ? cases : QJsonObject{}},
                  {QStringLiteral("edit_operations"), QJsonArray{QStringLiteral("draw.line")}},
                  {QStringLiteral("drawing_scene"), drawingScene()}}));
+        } else if (reviewFixture_ && method == QStringLiteral("calculator.preview")) {
+            // Fixed protocol fields for the UI test. No numerical study is performed.
+            const QJsonArray formulas{QStringLiteral("S"), QStringLiteral("I"),
+                                      QStringLiteral("PF")};
+            writeControl(success(requestId, {
+                {QStringLiteral("revision"), QString::number(drawingRevision_)},
+                {QStringLiteral("scenario"), parameters.value(QStringLiteral("scenario"))},
+                {QStringLiteral("asset"), parameters.value(QStringLiteral("asset"))},
+                {QStringLiteral("bus"), QStringLiteral("bus.fixture")},
+                {QStringLiteral("apparent_kva"), 1},
+                {QStringLiteral("nominal_kv_ll"), 1},
+                {QStringLiteral("nominal_current_a"), 1},
+                {QStringLiteral("power_factor"), 1},
+                {QStringLiteral("reactive_direction"), QStringLiteral("inductive")},
+                {QStringLiteral("formulas"), formulas},
+                {QStringLiteral("baseline"), QString(64, QLatin1Char('a'))},
+                {QStringLiteral("reviewed"), QString(64, QLatin1Char('b'))}}));
         } else if (method == QStringLiteral("semantic.commit") ||
                    method == QStringLiteral("project.save")) {
             if (!drawingOpen_ || parameters.value(QStringLiteral("project_id")).toString() !=
@@ -185,6 +215,29 @@ class MockConnection final : public QObject {
                              {QStringLiteral("revision"), QString::number(drawingRevision_)},
                              {QStringLiteral("saved"), true},
                              {QStringLiteral("modified"), false}}));
+                return;
+            }
+            if (reviewFixture_ && parameters.value(QStringLiteral("operation")).toString() ==
+                                      QStringLiteral("study.edit_demand")) {
+                const auto attrs = parameters.value(QStringLiteral("attributes")).toObject();
+                const auto ids = parameters.value(QStringLiteral("semantic_ids")).toArray();
+                if (ids != QJsonArray{QStringLiteral("L35")} ||
+                    attrs.value(QStringLiteral("scenario")).toString() != QStringLiteral("Base") ||
+                    attrs.value(QStringLiteral("p_kw")).toString() != QStringLiteral("45") ||
+                    attrs.value(QStringLiteral("q_kvar")).toString() != QStringLiteral("18") ||
+                    attrs.value(QStringLiteral("baseline")).toString() !=
+                        QString(64, QLatin1Char('a')) ||
+                    attrs.value(QStringLiteral("reviewed")).toString() !=
+                        QString(64, QLatin1Char('b'))) {
+                    writeControl(failure(requestId, QStringLiteral("INVALID_REQUEST"),
+                                         QStringLiteral("Expected reviewed L35 demand.")));
+                    return;
+                }
+                ++drawingRevision_;
+                writeControl(success(requestId, {
+                    {QStringLiteral("status"), QStringLiteral("accepted")},
+                    {QStringLiteral("revision"), QString::number(drawingRevision_)},
+                    {QStringLiteral("drawing_scene"), drawingScene()}}));
                 return;
             }
             const QJsonArray points = parameters.value(QStringLiteral("points")).toArray();
@@ -374,6 +427,7 @@ class MockConnection final : public QObject {
     bool authenticated_{false};
     bool workerRunning_{false};
     quint64 inspectionRevision_{7};
+    bool reviewFixture_{false};
     bool drawingOpen_{false};
     quint64 drawingRevision_{1};
     quint64 savedDrawingRevision_{1};
