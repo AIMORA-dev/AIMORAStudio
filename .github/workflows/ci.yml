@@ -86,7 +86,17 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
+      - name: Check out the reviewed proposal helper for the Studio dialog test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: AIMORA-dev/AIMORASkills
+          ref: 5f5aec028146865ee45f95a25ddb5e0c5afcdfc2
+          path: review-tools
+          sparse-checkout: skills/aimora-studio/scripts
+          persist-credentials: false
       - name: Test
+        env:
+          AIMORA_TEST_PROPOSAL: ${{ github.workspace }}/review-tools/skills/aimora-studio/scripts/propose.py
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Run light and dark shell smoke
         run: cmake --build build --config Release --target aimora_studio_smoke

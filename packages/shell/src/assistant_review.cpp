@@ -123,7 +123,12 @@ void StudioMainWindow::reviewAssistantProposal() {
     folder.setReadOnly(true);
     folder.setPlaceholderText(tr("Copy this folder path to the assistant after starting."));
     form.addRow(tr("Review folder"), &folder);
+    QLabel overview;
+    overview.setAccessibleName(tr("Current drawing overview with proposed annotation"));
+    overview.hide();
+    form.addRow(&overview);
     QLabel image;
+    image.setAccessibleName(tr("Proposed annotation detail"));
     image.setObjectName(QStringLiteral("review.image"));
     image.hide();
     form.addRow(&image);
@@ -214,12 +219,31 @@ void StudioMainWindow::reviewAssistantProposal() {
                 guidance.setText(tr("Cannot preview this annotation in the current drawing."));
                 return;
             }
+            auto* surface = drawingWorkspace_->sceneSurface();
+            QImage scene = surface->renderReferenceImage(surface->size());
+            if (!scene.isNull()) {
+                QPainter pen{&scene};
+                const auto color = surface->renderPalette().selection;
+                pen.setPen(QPen{color, 3.0, Qt::DashLine});
+                const auto point = [&](int i) {
+                    const QPointF pos{proposal.at(i).toDouble(), proposal.at(i + 1).toDouble()};
+                    return drawingWorkspace_->precisionViewport().pixelPoint(pos, scene.size());
+                };
+                if (line)
+                    pen.drawLine(point(3), point(5));
+                else
+                    pen.drawRect(QRectF{point(3), point(5)}.normalized());
+                pen.end();
+                overview.setPixmap(QPixmap::fromImage(
+                    scene.scaled(424, 148, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+                overview.show();
+            }
             image.setPixmap(QPixmap::fromImage(rendered));
             image.show();
             const auto shape = line
                                    ? tr("Line") : tr("Rectangle");
             guidance.setText(tr("%1 from (%2, %3) to (%4, %5) in drawing units. "
-                                "Dashed preview only. No electrical connection.")
+                                "Dashed preview. No electrical connection will be created.")
                                  .arg(shape)
                                  .arg(proposal.at(3).toInt()).arg(proposal.at(4).toInt())
                                  .arg(proposal.at(5).toInt()).arg(proposal.at(6).toInt()));

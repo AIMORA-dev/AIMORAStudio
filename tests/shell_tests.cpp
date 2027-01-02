@@ -34,6 +34,7 @@
 #include <QPainter>
 #include <QPair>
 #include <QPrinter>
+#include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -673,6 +674,21 @@ class ShellTests final : public QObject {
                     if (choice == Choice::Expire) {
                         timeout->start(1);
                         completed = true;
+                        return;
+                    }
+                    const auto helper = qEnvironmentVariable("AIMORA_TEST_PROPOSAL");
+                    if (!helper.isEmpty()) {
+#ifdef Q_OS_WIN
+                        const auto python = QStringLiteral("python");
+#else
+                        const auto python = QStringLiteral("python3");
+#endif
+                        const QStringList args{QStringLiteral("-I"), helper, directory,
+                                               QStringLiteral("line"), QStringLiteral("0"),
+                                               QStringLiteral("0"), QStringLiteral("40"),
+                                               QStringLiteral("0")};
+                        if (QProcess::execute(python, args) != 0)
+                            dialog->reject();
                         return;
                     }
                     const QJsonArray reply{row.at(0), row.at(1), QStringLiteral("line"),
