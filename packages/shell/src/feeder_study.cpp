@@ -235,8 +235,10 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
                                  .toBool();
     if (suggestion && (!edit || phase || !loadPreview ||
                        !projectClient_->capabilities().contains(
-                           QStringLiteral("calculator.branch"))))
+                           QStringLiteral("calculator.branch")))) {
+        statusBar()->showMessage(tr("The load preview service is unavailable."));
         return;
+    }
     if (loadPreview &&
         projectClient_->capabilities().contains(QStringLiteral("calculator.branch"))) {
         calculate.setObjectName(QStringLiteral("feeder.calculate"));
@@ -420,8 +422,13 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
     });
     if (suggestion) {
         scenario.setCurrentIndex(scenario.findText(proposedCase));
-        if (scenario.currentIndex() < 0 || loads.count() != 1 || loads.currentText() != loadId)
+        if (scenario.currentIndex() < 0 || loads.count() != 1 || loads.currentText() != loadId) {
+            disconnect(&conductors, nullptr, &dialog, nullptr);
+            disconnect(&loads, nullptr, &dialog, nullptr);
+            disconnect(&scenario, nullptr, &dialog, nullptr);
+            statusBar()->showMessage(tr("The requested load or scenario is unavailable."));
             return;
+        }
         scenario.setEnabled(false);
         loads.setEnabled(false);
         const auto beforeP = active.text();
@@ -442,11 +449,15 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
     disconnect(&conductors, nullptr, &dialog, nullptr);
     disconnect(&loads, nullptr, &dialog, nullptr);
     disconnect(&scenario, nullptr, &dialog, nullptr);
+    if (choice != QDialog::Accepted)
+        return;
     if (suggestion && (review.isEmpty() || semanticDrawingViewId_ != originalView ||
                        originalClient != projectClient_ || !pendingProjectOpen_.isEmpty() ||
-                       !pendingProjectSave_.isEmpty()))
+                       !pendingProjectSave_.isEmpty())) {
+        statusBar()->showMessage(tr("The drawing changed. Start a fresh review."));
         return;
-    if (choice != QDialog::Accepted || (reviewing && review.isEmpty()))
+    }
+    if (reviewing && review.isEmpty())
         return;
     if (project != semanticProjectId_ || revision != semanticRevision_ ||
         projectClient_ == nullptr || !projectClient_->isReady() ||

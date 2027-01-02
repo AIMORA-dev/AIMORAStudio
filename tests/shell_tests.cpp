@@ -602,6 +602,123 @@ class ShellTests final : public QObject {
                  aimora::studio::themes::darkThemeTokens().textPrimary);
     }
 
+    void assistantReviewRequiresOperatorAndCurrentProject() {
+        using namespace aimora::studio::protocol;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto projectPath = root.filePath(QStringLiteral("project.aimora.yaml"));
+        QFile project{projectPath};
+        QVERIFY(project.open(QIODevice::WriteOnly));
+        project.close();
+        QSettings settings{root.filePath(QStringLiteral("save-recovery.ini")),
+                           QSettings::IniFormat};
+        aimora::studio::themes::ThemeSettings themeSettings{settings};
+        aimora::studio::themes::ThemeController controller{*qApp, themeSettings};
+        aimora::studio::shell::StudioMainWindow window{controller, settings};
+        ServiceLaunchConfiguration configuration;
+        configuration.program = QCoreApplication::applicationDirPath() +
+                                QStringLiteral("/aimora_studio_mock_service") +
+#ifdef Q_OS_WIN
+                                QStringLiteral(".exe");
+#else
+                                QString{};
+#endif
+        configuration.allowedRoots = {root.path()};
+        configuration.maximumAutomaticRestarts = 0;
+        ServiceProcess service{configuration};
+        service.start();
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), ServiceProcess::State::Ready, 10000);
+        auto* client = service.client();
+        if (client == nullptr) {
+            QFAIL("Missing ready project service client.");
+        }
+        window.bindProjectService(client);
+        window.show();
+        QVERIFY(window.openDrawingProject(projectPath));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.semanticRevision().isEmpty(), 10000);
+        enum class Choice { Cancel, Expire, Apply, Stale };
+        const auto run = [&](Choice choice) {
+            bool started = false;
+            bool completed = false;
+            QString directory;
+            QTimer driver;
+            int attempts = 0;
+            connect(&driver, &QTimer::timeout, &window, [&]() {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (dialog == nullptr)
+                    return;
+                if (++attempts > 100) {
+                    dialog->reject();
+                    return;
+                }
+                auto* start = dialog->findChild<QPushButton*>(QStringLiteral("review.start"));
+                auto* apply = dialog->findChild<QPushButton*>(QStringLiteral("review.apply"));
+                auto* folder = dialog->findChild<QLineEdit*>(QStringLiteral("review.folder"));
+                auto* timeout = dialog->findChild<QTimer*>(QStringLiteral("review.timeout"));
+                if (!start || !apply || !folder || !timeout)
+                    return;
+                if (!started) {
+                    started = true;
+                    start->click();
+                    directory = folder->text();
+                    if (directory.isEmpty() || apply->isEnabled())
+                        return;
+                    QFile context{directory + QStringLiteral("/context.json")};
+                    if (!context.open(QIODevice::ReadOnly))
+                        return;
+                    const auto row = QJsonDocument::fromJson(context.readAll()).array();
+                    context.close();
+                    if (row.at(2).toString() != window.semanticRevision())
+                        return;
+                    if (choice == Choice::Expire) {
+                        timeout->start(1);
+                        completed = true;
+                        return;
+                    }
+                    const QJsonArray reply{row.at(0), row.at(1), QStringLiteral("line"),
+                                           0, 0, 40, 0};
+                    QFile file{directory + QStringLiteral("/proposal.json")};
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                        return;
+                    file.write(QJsonDocument(reply).toJson());
+                    return;
+                }
+                if (!apply->isEnabled())
+                    return;
+                if (timeout->isActive() || !folder->text().isEmpty())
+                    return;
+                completed = true;
+                if (choice == Choice::Cancel) {
+                    dialog->reject();
+                    return;
+                }
+                if (choice == Choice::Stale)
+                    window.bindSemanticEditService(client, QStringLiteral("project.drafting"),
+                                                   QStringLiteral("changed"));
+                apply->click();
+            });
+            driver.start(40);
+            window.reviewAssistantProposal();
+            driver.stop();
+            QVERIFY(started);
+            QVERIFY(completed);
+            QVERIFY(!QFileInfo::exists(directory));
+        };
+        const auto original = window.semanticRevision();
+        run(Choice::Cancel);
+        run(Choice::Expire);
+        QCOMPARE(window.semanticRevision(), original);
+        QVERIFY(!window.isWindowModified());
+        run(Choice::Apply);
+        QTRY_VERIFY_WITH_TIMEOUT(window.isWindowModified(), 10000);
+        QVERIFY(window.semanticRevision() != original);
+        QVERIFY(window.saveDrawingProject());
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isWindowModified(), 10000);
+        run(Choice::Stale);
+        QVERIFY(!window.isWindowModified());
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("changed")));
+    }
+
     void interruptedSaveKeepsTheDrawingAndOffersTheOriginalPath() {
         using namespace aimora::studio::protocol;
         QTemporaryDir root;

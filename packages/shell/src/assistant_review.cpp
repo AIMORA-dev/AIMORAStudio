@@ -3,6 +3,9 @@
 #include "aimora/studio/shell/assistant_proposal.hpp"
 #include "aimora/studio/shell/studio_shell.hpp"
 
+#include "aimora/studio/renderer/scene_surface.hpp"
+
+#include <QAction>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -12,6 +15,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
@@ -20,6 +24,34 @@
 #include <QUuid>
 
 namespace aimora::studio::shell {
+namespace {
+QImage annotationImage(const renderer::SceneSurface& surface, const QJsonArray& row) {
+    const auto scene = surface.scene();
+    const QPointF a{row.at(3).toDouble(), row.at(4).toDouble()};
+    const QPointF b{row.at(5).toDouble(), row.at(6).toDouble()};
+    commands::PrecisionViewport viewport;
+    const QSize size{424, 218};
+    if (!scene || !viewport.fitBounds(QRectF{a, b}.normalized().adjusted(-8, -8, 8, 8), size))
+        return {};
+    const auto& palette = surface.renderPalette();
+    QImage image = canvas::PainterSceneRenderer{}.renderReferenceImage(
+        *scene, canvas::ViewportState{viewport.center, viewport.zoom}, size, palette);
+    if (image.isNull())
+        return {};
+    QPainter painter{&image};
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen{palette.selection, 3.0, Qt::DashLine});
+    const auto start = viewport.pixelPoint(a, size);
+    const auto end = viewport.pixelPoint(b, size);
+    if (row.at(2).toString() == QStringLiteral("line"))
+        painter.drawLine(start, end);
+    else
+        painter.drawRect(QRectF{start, end}.normalized());
+    painter.end();
+    return image;
+}
+} // namespace
+
 void StudioMainWindow::reviewAssistantProposal() {
     const auto revision = semanticRevision_;
     const auto view = semanticDrawingViewId_;
@@ -68,20 +100,36 @@ void StudioMainWindow::reviewAssistantProposal() {
     identity.setReadOnly(true);
     identity.setText(view + QStringLiteral(" / ") + revision);
     form.addRow(tr("View / revision"), &identity);
+    const auto viewport = drawingWorkspace_->precisionViewport();
+    const QSizeF size = drawingWorkspace_->sceneSurface()->size();
+    const QPointF first = viewport.scenePoint({}, size);
+    const QPointF last = viewport.scenePoint({size.width(), size.height()}, size);
+    const QJsonArray bounds{first.x(), first.y(), last.x(), last.y()};
+    QLineEdit visible;
+    visible.setReadOnly(true);
+    visible.setText(QString::fromUtf8(QJsonDocument(bounds).toJson(QJsonDocument::Compact)));
+    form.addRow(tr("Visible corners"), &visible);
     QLabel guidance;
     guidance.setTextFormat(Qt::PlainText);
     guidance.setWordWrap(true);
-    guidance.setText(tr("Share only the view, revision and selected values shown above with "
+    guidance.setText(tr("Share the view, revision, visible corners and selected values with "
                         "a local assistant for five minutes. Nothing is sent over the network."));
     form.addRow(&guidance);
     QPushButton start{tr("Start local review")};
+    start.setObjectName(QStringLiteral("review.start"));
     form.addRow(&start);
     QLineEdit folder;
+    folder.setObjectName(QStringLiteral("review.folder"));
     folder.setReadOnly(true);
     folder.setPlaceholderText(tr("Copy this folder path to the assistant after starting."));
     form.addRow(tr("Review folder"), &folder);
+    QLabel image;
+    image.setObjectName(QStringLiteral("review.image"));
+    image.hide();
+    form.addRow(&image);
     QDialogButtonBox buttons{QDialogButtonBox::Cancel};
     auto* accept = buttons.addButton(tr("Apply annotation"), QDialogButtonBox::AcceptRole);
+    accept->setObjectName(QStringLiteral("review.apply"));
     accept->setEnabled(false);
     accept->setAutoDefault(false);
     form.addRow(&buttons);
@@ -91,9 +139,13 @@ void StudioMainWindow::reviewAssistantProposal() {
     QTemporaryDir directory{QDir::temp().filePath(QStringLiteral("aimora-review-XXXXXX"))};
     const auto nonce = QUuid::createUuid().toString(QUuid::Id128);
     QTimer poll;
-    QTimer timeout;
+    QTimer timeout{&dialog};
+    timeout.setObjectName(QStringLiteral("review.timeout"));
     timeout.setSingleShot(true);
-    connect(&timeout, &QTimer::timeout, &dialog, &QDialog::reject);
+    connect(&timeout, &QTimer::timeout, &dialog, [&]() {
+        statusBar()->showMessage(tr("Review expired. Start a new proposal."));
+        dialog.reject();
+    });
     QJsonArray proposal;
     QStringList chosen;
     connect(&start, &QPushButton::clicked, &dialog, [&]() {
@@ -101,15 +153,17 @@ void StudioMainWindow::reviewAssistantProposal() {
         target.setEnabled(false);
         chosen = target.currentData().toStringList();
         const QJsonArray context{proposalVersion(), nonce, revision, view, chosen.value(0),
-                                 chosen.value(1), chosen.value(2), chosen.value(3)};
+                                 chosen.value(1), chosen.value(2), chosen.value(3), bounds};
         const auto bytes = QJsonDocument(context).toJson(QJsonDocument::Compact);
         if (!directory.isValid() || !current() || bytes.size() > 4096) {
+            statusBar()->showMessage(tr("Cannot start a review for this drawing."));
             dialog.reject();
             return;
         }
         QFile file{directory.filePath(QStringLiteral("context.json"))};
         if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
             file.write(bytes) != bytes.size() || !file.flush()) {
+            statusBar()->showMessage(tr("Cannot write the temporary review context."));
             dialog.reject();
             return;
         }
@@ -123,6 +177,7 @@ void StudioMainWindow::reviewAssistantProposal() {
     });
     connect(&poll, &QTimer::timeout, &dialog, [&]() {
         if (!current()) {
+            statusBar()->showMessage(tr("The drawing changed. Start a fresh review."));
             dialog.reject();
             return;
         }
@@ -130,11 +185,15 @@ void StudioMainWindow::reviewAssistantProposal() {
         if (!info.exists())
             return;
         poll.stop();
+        timeout.stop();
         QFile input{info.filePath()};
         const bool load = !chosen.isEmpty();
         if (info.isFile() && !info.isSymLink() && info.size() <= 4096 &&
             input.open(QIODevice::ReadOnly))
             proposal = parseProposal(input.read(4097), nonce, load);
+        input.close();
+        directory.remove();
+        folder.clear();
         if (proposal.isEmpty()) {
             guidance.setText(tr("Invalid or expired proposal. Cancel and start a new review."));
             return;
@@ -146,10 +205,21 @@ void StudioMainWindow::reviewAssistantProposal() {
                                       proposal.at(4).toString()));
             accept->setText(tr("Review demand…"));
         } else {
-            const auto shape = proposal.at(2).toString() == QStringLiteral("line")
+            const bool line = proposal.at(2).toString() == QStringLiteral("line");
+            auto* command = commandAction(line ? QStringView{u"draw.line"}
+                                               : QStringView{u"draw.rectangle"});
+            const auto rendered = annotationImage(*drawingWorkspace_->sceneSurface(), proposal);
+            if (!command || !command->isEnabled() || rendered.isNull()) {
+                proposal = {};
+                guidance.setText(tr("Cannot preview this annotation in the current drawing."));
+                return;
+            }
+            image.setPixmap(QPixmap::fromImage(rendered));
+            image.show();
+            const auto shape = line
                                    ? tr("Line") : tr("Rectangle");
             guidance.setText(tr("%1 from (%2, %3) to (%4, %5) in drawing units. "
-                                "No electrical connection will be created.")
+                                "Dashed preview only. No electrical connection.")
                                  .arg(shape)
                                  .arg(proposal.at(3).toInt()).arg(proposal.at(4).toInt())
                                  .arg(proposal.at(5).toInt()).arg(proposal.at(6).toInt()));
@@ -159,8 +229,12 @@ void StudioMainWindow::reviewAssistantProposal() {
     const int choice = dialog.exec();
     poll.stop();
     timeout.stop();
-    if (choice != QDialog::Accepted || proposal.isEmpty() || !current())
+    if (choice != QDialog::Accepted || proposal.isEmpty())
         return;
+    if (!current()) {
+        statusBar()->showMessage(tr("The drawing changed. Start a fresh review."));
+        return;
+    }
     if (!chosen.isEmpty()) {
         chooseFeederCase(true, chosen[0], chosen[1], proposal.at(3).toString(),
                          proposal.at(4).toString());
