@@ -476,6 +476,11 @@ int main(int argc, char* argv[]) {
         for (QAction* menuAction : window.menuBar()->actions()) {
             if (menuAction->menu() &&
                 menuAction->text().remove(QLatin1Char('&')) == QObject::tr("Tools")) {
+                auto* proposal =
+                    menuAction->menu()->addAction(QObject::tr("Review AI proposal…"));
+                proposal->setObjectName(QStringLiteral("aimora.review-proposal"));
+                QObject::connect(proposal, &QAction::triggered, &window,
+                                 &StudioMainWindow::reviewAssistantProposal);
                 QAction* setup =
                     menuAction->menu()->addAction(QObject::tr("Configure AIMORA Service..."));
                 QAction* editPreferences =

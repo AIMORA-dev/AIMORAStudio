@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "aimora/studio/canvas/painter_scene_renderer.hpp"
 #include "aimora/studio/protocol/service_process.hpp"
+#include "aimora/studio/shell/assistant_proposal.hpp"
 #include "aimora/studio/shell/command_completion.hpp"
 #include "aimora/studio/shell/command_input_focus.hpp"
 #include "aimora/studio/shell/compact_window_chrome.hpp"
@@ -102,6 +103,30 @@ class ShellTests final : public QObject {
     Q_OBJECT
 
   private slots:
+    void assistantProposalIsBoundedAndSinglePurpose() {
+        using namespace aimora::studio::shell;
+        const auto nonce = QStringLiteral("session");
+        const auto proposal = [&](const QByteArray& values, bool load = false) {
+            return parseProposal("[\"aimora-review-v1\",\"session\"," + values + "]", nonce, load);
+        };
+        QVERIFY(!proposal(R"("line",0,1,1,1)").isEmpty());
+        QVERIFY(!proposal(R"("rectangle",0,0,1,1)").isEmpty());
+        QVERIFY(!proposal(R"("demand","45","-0.1")", true).isEmpty());
+        QVERIFY(proposal(R"("study.run",0,0,1,1)").isEmpty());
+        QVERIFY(proposal(R"("rectangle",0,0,0,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,0,0)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,0.5,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,1000001,1)").isEmpty());
+        QVERIFY(proposal(R"("line",0,0,1,1)", true).isEmpty());
+        QVERIFY(proposal(R"("demand","45","18")").isEmpty());
+        QVERIFY(proposal(R"("demand","-1","1")", true).isEmpty());
+        QVERIFY(proposal(R"("demand","1","NaN")", true).isEmpty());
+        QVERIFY(proposal(R"("demand","1","1","extra")", true).isEmpty());
+        QVERIFY(parseProposal(R"(["aimora-review-v1","old","line",1,2,3,4])",
+                              nonce, false).isEmpty());
+        QVERIFY(parseProposal(QByteArray(4097, 'x'), nonce, false).isEmpty());
+    }
+
     void paperInkAndLineweights() {
         using namespace aimora::studio::shell;
         const QJsonObject line{

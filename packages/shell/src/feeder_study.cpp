@@ -162,7 +162,12 @@ void StudioMainWindow::switchFeederLink() {
         statusBar()->showMessage(tr("Check cable access and project connection."));
 }
 
-void StudioMainWindow::chooseFeederCase(bool edit, QString loadId) {
+void StudioMainWindow::chooseFeederCase(bool edit, QString loadId,
+                                       const QString& proposedCase, const QString& proposedP,
+                                       const QString& proposedQ) {
+    const bool suggestion = !proposedCase.isEmpty();
+    const auto originalView = semanticDrawingViewId_;
+    const auto* originalClient = projectClient_;
     const auto cases = feederScenarios();
     const bool phase = hasConductorStudy();
     const QString revision = semanticRevision_;
@@ -228,6 +233,10 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId) {
                                  .toObject()
                                  .value(QStringLiteral("nominal_load_preview"))
                                  .toBool();
+    if (suggestion && (!edit || phase || !loadPreview ||
+                       !projectClient_->capabilities().contains(
+                           QStringLiteral("calculator.branch"))))
+        return;
     if (loadPreview &&
         projectClient_->capabilities().contains(QStringLiteral("calculator.branch"))) {
         calculate.setObjectName(QStringLiteral("feeder.calculate"));
@@ -409,11 +418,34 @@ void StudioMainWindow::chooseFeederCase(bool edit, QString loadId) {
         dialog.resize(dialog.width(), form.totalHeightForWidth(dialog.width()));
         form.activate();
     });
+    if (suggestion) {
+        scenario.setCurrentIndex(scenario.findText(proposedCase));
+        if (scenario.currentIndex() < 0 || loads.count() != 1 || loads.currentText() != loadId)
+            return;
+        scenario.setEnabled(false);
+        loads.setEnabled(false);
+        const auto beforeP = active.text();
+        const auto beforeQ = reactive.text();
+        active.setText(proposedP);
+        reactive.setText(proposedQ);
+        active.setReadOnly(true);
+        reactive.setReadOnly(true);
+        guidance.setText(tr("Current demand is %1 kW and %2 kvar. Review the proposed "
+                            "three-phase totals above. Check typed labels after editing.")
+                             .arg(beforeP, beforeQ));
+        accept->setEnabled(false);
+        accept->setAutoDefault(false);
+        calculate.click();
+    }
     dialog.resize(390, dialog.sizeHint().height());
     const int choice = dialog.exec();
     disconnect(&conductors, nullptr, &dialog, nullptr);
     disconnect(&loads, nullptr, &dialog, nullptr);
     disconnect(&scenario, nullptr, &dialog, nullptr);
+    if (suggestion && (review.isEmpty() || semanticDrawingViewId_ != originalView ||
+                       originalClient != projectClient_ || !pendingProjectOpen_.isEmpty() ||
+                       !pendingProjectSave_.isEmpty()))
+        return;
     if (choice != QDialog::Accepted || (reviewing && review.isEmpty()))
         return;
     if (project != semanticProjectId_ || revision != semanticRevision_ ||

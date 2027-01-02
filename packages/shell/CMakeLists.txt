@@ -10,6 +10,7 @@ add_library(
     src/studio_main_window.cpp
     src/cable_calculator.cpp
     src/feeder_study.cpp
+    src/assistant_review.cpp
     src/sheet_dialogs.cpp
     src/sheet_plot.cpp
     src/model_plot_dialog.cpp
